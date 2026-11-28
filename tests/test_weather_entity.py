@@ -2245,7 +2245,7 @@ class TestAddedToHass:
 
         await ent.async_added_to_hass()
 
-        current.async_add_listener.assert_called_once_with(ent._handle_secondary_update)
+        current.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
         open_meteo.async_add_listener.assert_called_once_with(
             ent._handle_secondary_update
         )
@@ -2282,9 +2282,48 @@ class TestAddedToHass:
 
         await ent.async_added_to_hass()
 
-        current.async_add_listener.assert_called_once_with(ent._handle_secondary_update)
+        current.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
         nwp.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
         nowcast.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
+        forecast_coord.async_add_listener.assert_not_called()
+
+    async def test_nowcast_pushes_forecasts_on_tawes_and_nwp_updates(self, forecast_coord):
+        current, nwp = MagicMock(), MagicMock()
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=current,
+            forecast_coordinator=forecast_coord,
+            entry_id="x",
+            model="nowcast-v1-15min-1km",
+            location_name="Test",
+            all_forecast_coordinators={
+                "nowcast-v1-15min-1km": forecast_coord,
+                "nwp-v2-1h-1km": nwp,
+            },
+        )
+
+        await ent.async_added_to_hass()
+
+        current.async_add_listener.assert_called_once_with(ent._handle_secondary_update)
+        nwp.async_add_listener.assert_called_once_with(ent._handle_secondary_update)
+        forecast_coord.async_add_listener.assert_not_called()
+
+    async def test_nowcast_without_tawes_still_listens_to_nwp(self, forecast_coord):
+        nwp = MagicMock()
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=None,
+            forecast_coordinator=forecast_coord,
+            entry_id="x",
+            model="nowcast-v1-15min-1km",
+            location_name="Test",
+            all_forecast_coordinators={
+                "nowcast-v1-15min-1km": forecast_coord,
+                "nwp-v2-1h-1km": nwp,
+            },
+        )
+
+        await ent.async_added_to_hass()
+
+        nwp.async_add_listener.assert_called_once_with(ent._handle_secondary_update)
         forecast_coord.async_add_listener.assert_not_called()
 
 
@@ -2523,3 +2562,26 @@ class TestStaleCoordinatorData:
 
         assert ent._model_data("nwp") == []
         assert ent._prepare_nowcast_tcc_context()[0] is None
+
+    async def test_stale_primary_forecast_returns_none_from_async_forecasts(
+        self, forecast_coord
+    ):
+        om = _om_coordinator([_om_day(i) for i in range(14)])
+        om.last_update_success = True
+        forecast_coord.data = [_future_entry(hours_ahead=h) for h in range(1, 25)]
+        forecast_coord.last_update_success = False
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=None,
+            forecast_coordinator=forecast_coord,
+            entry_id="x",
+            model="nwp-v2-1h-1km",
+            location_name="Test",
+            lon=16.37,
+            open_meteo_coordinator=om,
+            open_meteo_forecast_days=14,
+        )
+
+        assert ent.available is False
+        assert ent._forecast_raw == []
+        assert await ent.async_forecast_hourly() is None
+        assert await ent.async_forecast_daily() is None

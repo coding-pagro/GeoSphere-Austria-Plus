@@ -26,6 +26,7 @@ from custom_components.geosphere_austria_plus.const import (
     AIR_QUALITY_MAX_CACHE_AGE,
     CURRENT_MAX_CACHE_AGE,
     FORECAST_MAX_CACHE_AGE,
+    NOWCAST_MAX_CACHE_AGE,
     OPEN_METEO_MAX_CACHE_AGE,
     WARNINGS_MAX_CACHE_AGE,
 )
@@ -47,6 +48,7 @@ def _make_coordinator(cls, **kwargs):
     coord._last_good_time = _utcnow()
     coord._max_cache_age = timedelta(minutes=60)
     coord._serving_cache = False
+    coord._expiry_logged = False
     coord._retry_step = 0
     coord._cancel_retry = None
     coord._pending_retry_task = None
@@ -723,6 +725,36 @@ class TestCacheMaxAge:
             with pytest.raises(_UpdateFailed):
                 await coord._async_update_data()
 
+    @pytest.mark.asyncio
+    async def test_expired_warning_logged_once_until_recovery(self):
+        """Nach Ablauf nur einmal als WARNING loggen, danach als DEBUG bis zur Erholung."""
+        coord = _make_coordinator(GeoSphereCurrentCoordinator, station_id="11035")
+        coord._last_good_data = {"TL": 18.5}
+        _age_cache(coord, 90)
+        coord._api.get_current = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        with patch.object(coordinator_module, "_LOGGER") as mock_logger:
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+            assert mock_logger.warning.call_count == 1
+            assert mock_logger.debug.call_count == 0
+
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+            assert mock_logger.warning.call_count == 1
+            assert mock_logger.debug.call_count == 1
+
+            # Erholung setzt das Flag zurück
+            coord._api.get_current = AsyncMock(return_value={"TL": 20.0})
+            await coord._async_update_data()
+            assert coord._expiry_logged is False
+
+            _age_cache(coord, 90)
+            coord._api.get_current = AsyncMock(side_effect=GeoSphereApiError("down"))
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+            assert mock_logger.warning.call_count == 2
+
 
 class TestCacheMaxAgePerSource:
     """Jeder Coordinator bekommt das Höchstalter seiner Datenquelle aus const.py."""
@@ -732,6 +764,7 @@ class TestCacheMaxAgePerSource:
         [
             (lambda h: GeoSphereCurrentCoordinator(h, "11035"), CURRENT_MAX_CACHE_AGE),
             (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37), FORECAST_MAX_CACHE_AGE),
+            (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37, "nowcast-v1-15min-1km"), NOWCAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereWarningsCoordinator(h, 48.2, 16.37), WARNINGS_MAX_CACHE_AGE),
             (lambda h: GeoSphereAirQualityCoordinator(h, 48.2, 16.37), AIR_QUALITY_MAX_CACHE_AGE),
             (lambda h: GeoSphereOpenMeteoDailyCoordinator(h, 48.2, 16.37), OPEN_METEO_MAX_CACHE_AGE),
@@ -742,11 +775,13 @@ class TestCacheMaxAgePerSource:
         assert coord._max_cache_age == timedelta(minutes=minutes)
         assert coord._last_good_time is None
         assert coord._serving_cache is False
+        assert coord._expiry_logged is False
         assert coord.data_age is None
 
     def test_start_values(self):
         assert CURRENT_MAX_CACHE_AGE == 60
         assert WARNINGS_MAX_CACHE_AGE == 120
+        assert NOWCAST_MAX_CACHE_AGE == 120
         assert AIR_QUALITY_MAX_CACHE_AGE == 360
         assert FORECAST_MAX_CACHE_AGE == 360
         assert OPEN_METEO_MAX_CACHE_AGE == 1440
@@ -757,6 +792,8 @@ class TestCacheMaxAgePerSource:
         [
             (GeoSphereForecastCoordinator, {"lat": 48.2, "lon": 16.37, "model": "nwp-v2-1h-1km"},
              "get_forecast", FORECAST_MAX_CACHE_AGE, [{"t2m": 1.0}]),
+            (GeoSphereForecastCoordinator, {"lat": 48.2, "lon": 16.37, "model": "nowcast-v1-15min-1km"},
+             "get_forecast", NOWCAST_MAX_CACHE_AGE, [{"t2m": 1.0}]),
             (GeoSphereAirQualityCoordinator, {"lat": 48.2, "lon": 16.37},
              "get_air_quality", AIR_QUALITY_MAX_CACHE_AGE, {"timestamps": []}),
         ],

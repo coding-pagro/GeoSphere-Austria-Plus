@@ -379,7 +379,7 @@ class GeoSphereWeatherEntity(
 
     @property
     def _forecast_raw(self) -> list[dict[str, Any]]:
-        return self.coordinator.data or []
+        return cast("list[dict[str, Any]]", _valid_data(self.coordinator) or [])
 
     @property
     def _first_forecast_entry(self) -> dict[str, Any] | None:
@@ -672,6 +672,8 @@ class GeoSphereWeatherEntity(
 
     async def async_forecast_hourly(self) -> list[Forecast] | None:
         """Stündliche Vorhersage aus NWP-Daten."""
+        if not self.coordinator.last_update_success:
+            return None
         return self._build_hourly_forecasts()
 
     def _build_hourly_forecasts(self) -> list[Forecast]:
@@ -763,6 +765,8 @@ class GeoSphereWeatherEntity(
 
     async def async_forecast_daily(self) -> list[Forecast] | None:
         """Tägliche Zusammenfassung aus stündlichen NWP-Daten."""
+        if not self.coordinator.last_update_success:
+            return None
         return self._build_daily_forecasts()
 
     def _build_daily_forecasts(self) -> list[Forecast]:
@@ -1089,21 +1093,36 @@ class GeoSphereWeatherEntity(
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        is_nowcast = "nowcast" in self._model
         if self._current_coordinator is not None:
-            # Der TAWES-tcc-Proxy fließt in die Nowcast-Stundenkacheln ein; wird
-            # TAWES ungültig, müssen auch die Forecast-Abonnenten neu laden.
-            self.async_on_remove(
-                self._current_coordinator.async_add_listener(
-                    self._handle_secondary_update
-                )
+            # Der TAWES-tcc-Proxy fließt in die Nowcast-Stundenkacheln ein; für
+            # NWP/Ensemble ändert TAWES nur den aktuellen Zustand.
+            tawes_cb = (
+                self._handle_secondary_update
+                if is_nowcast
+                else self.async_write_ha_state
             )
-            # NWP (Gewitter-sy) und Nowcast (pt 3) fließen in die Stations-Condition
-            # ein; auf fremde Modell-Koordinatoren hören vermeidet Zeitversatz.
-            for name, coord in self._all_forecast_coordinators.items():
-                if coord is not self.coordinator and ("nwp" in name or "nowcast" in name):
-                    self.async_on_remove(
-                        coord.async_add_listener(self.async_write_ha_state)
-                    )
+            self.async_on_remove(
+                self._current_coordinator.async_add_listener(tawes_cb)
+            )
+        for name, coord in self._all_forecast_coordinators.items():
+            if coord is self.coordinator:
+                continue
+            if is_nowcast and "nwp" in name:
+                # NWP-tcc fließt in die Nowcast-Stundenkacheln (und ohne TAWES
+                # in die Bewölkung) ein — auch ohne konfigurierte Station.
+                self.async_on_remove(
+                    coord.async_add_listener(self._handle_secondary_update)
+                )
+            elif self._current_coordinator is not None and (
+                "nwp" in name or "nowcast" in name
+            ):
+                # NWP (Gewitter-sy) und Nowcast (pt 3) fließen in die
+                # Stations-Condition ein; auf fremde Modell-Koordinatoren
+                # hören vermeidet Zeitversatz.
+                self.async_on_remove(
+                    coord.async_add_listener(self.async_write_ha_state)
+                )
         if self._open_meteo_coordinator is not None:
             self.async_on_remove(
                 self._open_meteo_coordinator.async_add_listener(
@@ -1121,7 +1140,7 @@ class GeoSphereWeatherEntity(
 
     @callback
     def _handle_secondary_update(self) -> None:
-        """Update von TAWES oder Open-Meteo: State und Forecast-Abonnenten."""
+        """Update von TAWES, NWP (bei Nowcast) oder Open-Meteo: State und Forecast-Abonnenten."""
         self.async_write_ha_state()
         self._push_forecast_listeners()
 

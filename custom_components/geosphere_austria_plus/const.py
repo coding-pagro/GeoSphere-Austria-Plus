@@ -50,8 +50,9 @@ AIR_QUALITY_UPDATE_INTERVAL = 60  # Minuten (Modell aktualisiert stündlich)
 # und seine Entitäten werden „nicht verfügbar".
 CURRENT_MAX_CACHE_AGE = 60        # TAWES-Messwerte veralten schnell
 WARNINGS_MAX_CACHE_AGE = 120      # Warnungen können jederzeit enden oder neu kommen
+NOWCAST_MAX_CACHE_AGE = 120       # ~2–3 h Horizont (15-min-Schritte)
 AIR_QUALITY_MAX_CACHE_AGE = 360   # stündliche Reihe, deckt mehrere Stunden ab
-FORECAST_MAX_CACHE_AGE = 360      # ~60 h Vorhersage, Modelllauf alle 3 h
+FORECAST_MAX_CACHE_AGE = 360      # ~60 h Vorhersage (NWP/Ensemble), Modelllauf alle 3 h
 OPEN_METEO_MAX_CACHE_AGE = 1440   # Tagesverlängerung ab Tag 3, ändert sich langsam
 
 # GeoSphere API

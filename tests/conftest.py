@@ -54,13 +54,8 @@ class _MockCoordinatorEntity:
 
     @property
     def available(self) -> bool:
-        """Mirror real CoordinatorEntity: unavailable when coordinator has no data.
-
-        Real HA: returns ``self.coordinator.last_update_success and super().available``.
-        For tests, the closest pragmatic stand-in is "data is populated" — most
-        tests set coordinator.data = None to mean unavailable.
-        """
-        return self.coordinator.data is not None
+        """Mirror real CoordinatorEntity: unavailable on failed update or missing data."""
+        return bool(self.coordinator.last_update_success) and self.coordinator.data is not None
 
     async def async_added_to_hass(self):
         pass

@@ -426,18 +426,18 @@ class _AirQualityBase(
 
     def __init__(self, coordinator: GeoSphereAirQualityCoordinator) -> None:
         super().__init__(coordinator)
-        # Cache: ((id(data), Stunde), index). Wird invalidiert, sobald
+        # Cache: (data-Objekt, Stunde, index). Wird invalidiert, sobald
         # coordinator.data ein neues Objekt referenziert (= neuer Update-Zyklus)
         # oder eine neue Stunde beginnt — liefert der Coordinator bei einem
         # Ausfall denselben Cache weiter, rückt der Index trotzdem vor. Die
         # Stunde als Schlüssel setzt chem-Zeitstempel zur vollen Stunde voraus.
-        self._cached_idx: tuple[tuple[int, datetime], int | None] | None = None
+        self._cached_idx: tuple[Any, datetime, int | None] | None = None
 
     def _current_index(self) -> int | None:
         """Index des ersten aktuellen/zukünftigen Vorhersagepunkts.
 
         None, wenn die Reihe keinen solchen Zeitschritt mehr enthält (alle
-        Zeitstempel älter als eine Stunde, z. B. nach längerem API-Ausfall).
+        Zeitstempel mindestens eine Stunde alt, z. B. nach längerem API-Ausfall).
 
         Innerhalb eines Update-Zyklus wird das Ergebnis gecacht, weil
         `native_value` und `extra_state_attributes` denselben Wert je
@@ -445,9 +445,13 @@ class _AirQualityBase(
         """
         data = self.coordinator.data
         now = datetime.now(timezone.utc)
-        key = (id(data), now.replace(minute=0, second=0, microsecond=0))
-        if self._cached_idx is not None and self._cached_idx[0] == key:
-            return self._cached_idx[1]
+        hour = now.replace(minute=0, second=0, microsecond=0)
+        if (
+            self._cached_idx is not None
+            and self._cached_idx[0] is data
+            and self._cached_idx[1] == hour
+        ):
+            return self._cached_idx[2]
 
         timestamps: list[str] = (data or {}).get("timestamps", [])
         idx: int | None = None
@@ -456,11 +460,11 @@ class _AirQualityBase(
                 dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
             except ValueError:
                 continue
-            if dt >= now - timedelta(hours=1):
+            if dt > now - timedelta(hours=1):
                 idx = i
                 break
 
-        self._cached_idx = (key, idx)
+        self._cached_idx = (data, hour, idx)
         return idx
 
 

@@ -588,3 +588,27 @@ class TestAirQualityExpiredSeries:
             # Auch der letzte Schritt ist älter als eine Stunde → kein Wert
             assert sensor.native_value is None
 
+    def test_exact_full_hour_advances_instead_of_caching_previous_hour(self):
+        """Exakt zur vollen Stunde darf der 1 h alte Schritt nicht für die neue
+        Stunde gecacht werden."""
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        data = {
+            "timestamps": [(hour0 + timedelta(hours=h)).isoformat() for h in range(2)],
+            "no2surf": [1.0, 2.0],
+        }
+        sensor = _make_aq_sensor("no2surf", data=data)
+
+        def _at(offset: timedelta):
+            return patch(
+                "custom_components.geosphere_austria_plus.sensor.datetime",
+                wraps=datetime,
+                **{"now.return_value": hour0 + offset},
+            )
+
+        with _at(timedelta(hours=1)):
+            assert sensor.native_value == 2.0
+        with _at(timedelta(hours=1, minutes=30)):
+            assert sensor.native_value == 2.0
+        with _at(timedelta(hours=2)):
+            assert sensor.native_value is None
+

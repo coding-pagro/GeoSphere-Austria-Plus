@@ -18,6 +18,7 @@ from .const import (
     AIR_QUALITY_MAX_CACHE_AGE,
     CURRENT_MAX_CACHE_AGE,
     FORECAST_MAX_CACHE_AGE,
+    NOWCAST_MAX_CACHE_AGE,
     OPEN_METEO_MAX_CACHE_AGE,
     WARNINGS_MAX_CACHE_AGE,
     CURRENT_UPDATE_INTERVAL,
@@ -62,6 +63,7 @@ class _RetryMixin:
     _last_good_time: datetime | None
     _max_cache_age: timedelta
     _serving_cache: bool
+    _expiry_logged: bool
 
     if TYPE_CHECKING:
         # Nur für mypy: Zur Laufzeit stünde die Methode in der MRO vor
@@ -72,6 +74,7 @@ class _RetryMixin:
         self._max_cache_age = timedelta(minutes=max_cache_age_minutes)
         self._last_good_time = None
         self._serving_cache = False
+        self._expiry_logged = False
         self._retry_step: int = 0
         self._cancel_retry: Any = None
         self._pending_retry_task: asyncio.Task[Any] | None = None
@@ -100,6 +103,7 @@ class _RetryMixin:
         self._last_good_data = data
         self._last_good_time = _utcnow()
         self._serving_cache = False
+        self._expiry_logged = False
         return data
 
     @property
@@ -137,10 +141,12 @@ class _RetryMixin:
         delay = _RETRY_INTERVALS[self._retry_step]
         self._retry_step = min(self._retry_step + 1, len(_RETRY_INTERVALS) - 1)
         if expired:
-            _LOGGER.warning(
-                "%s nicht erreichbar, letzte Daten älter als %d min, Entitäten "
-                "nicht verfügbar (Retry in %d min): %s",
-                label, self._max_cache_age.total_seconds() // 60, delay, err,
+            log = _LOGGER.debug if self._expiry_logged else _LOGGER.warning
+            self._expiry_logged = True
+            log(
+                "%s nicht erreichbar, letzte Daten älter als %d min, Cache "
+                "abgelaufen (Retry in %d min): %s",
+                label, int(self._max_cache_age.total_seconds() // 60), delay, err,
             )
         else:
             _LOGGER.warning(
@@ -212,7 +218,9 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             name=f"{DOMAIN}_forecast_{model}_{lat}_{lon}",
             update_interval=timedelta(minutes=FORECAST_UPDATE_INTERVAL),
         )
-        self._retry_init(FORECAST_MAX_CACHE_AGE)
+        self._retry_init(
+            NOWCAST_MAX_CACHE_AGE if "nowcast" in model else FORECAST_MAX_CACHE_AGE
+        )
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         try:

@@ -197,8 +197,9 @@ Der Cache gilt nur begrenzt. Ist der letzte erfolgreiche Abruf älter als die Gr
 |---|---|
 | TAWES (aktuelle Messwerte) | **60 min** |
 | Wetterwarnungen | **2 h** |
+| Vorhersage (Nowcast) | **2 h** |
 | Luftqualität | **6 h** |
-| Vorhersage (NWP/Ensemble/Nowcast) | **6 h** |
+| Vorhersage (NWP/Ensemble) | **6 h** |
 | Open-Meteo (Tagesverlängerung) | **24 h** |
 
 Fällt TAWES länger als die Grenze aus, zeigt die Wetterentität die Werte und die Bedingung des ersten Vorhersagepunkts, wie ohne konfigurierte Station. Fällt Open-Meteo länger aus, endet die Tagesvorhersage mit den GeoSphere-Tagen. Auch innerhalb der Grenze zählt der Warnsensor nur Warnungen, deren Ende noch nicht erreicht ist, und die Luftqualitäts-Sensoren liefern keinen Wert mehr, sobald die Reihe keinen aktuellen Zeitschritt enthält.
