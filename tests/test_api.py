@@ -222,8 +222,8 @@ class TestExtractMissingParams:
 
     def test_extracts_multiple_params(self):
         from custom_components.geosphere_austria_plus.api import GeoSphereApi
-        result = GeoSphereApi._extract_missing_params("Parameters {'SH', 'FFX'} do not exist or access is denied")
-        assert result == {"SH", "FFX"}
+        result = GeoSphereApi._extract_missing_params("Parameters {'SCHNEE', 'FFX'} do not exist or access is denied")
+        assert result == {"SCHNEE", "FFX"}
 
     def test_no_braces_returns_empty(self):
         from custom_components.geosphere_austria_plus.api import GeoSphereApi
@@ -301,7 +301,7 @@ class TestGetCurrent:
             await api.get_current("11035")
 
     async def test_retries_without_unsupported_params_on_400(self):
-        """Station ohne FFX/SH liefert beim ersten Versuch HTTP 400, beim zweiten 200."""
+        """Station ohne FFX/SCHNEE liefert beim ersten Versuch HTTP 400, beim zweiten 200."""
         success_payload = {
             "features": [
                 {
@@ -313,7 +313,7 @@ class TestGetCurrent:
 
         resp_400 = AsyncMock()
         resp_400.status = 400
-        resp_400.json = AsyncMock(return_value={"detail": "Parameters {'SH', 'FFX'} do not exist or access is denied"})
+        resp_400.json = AsyncMock(return_value={"detail": "Parameters {'SCHNEE', 'FFX'} do not exist or access is denied"})
         resp_400.raise_for_status = MagicMock()
         resp_400.__aenter__ = AsyncMock(return_value=resp_400)
         resp_400.__aexit__ = AsyncMock(return_value=False)
@@ -332,9 +332,12 @@ class TestGetCurrent:
         result = await api.get_current("11389")
         assert result["TL"] == 12.0
         assert session.get.call_count == 2
-        # Zweiter Aufruf darf SH und FFX nicht enthalten
+        # Zweiter Aufruf darf SCHNEE und FFX nicht enthalten
+        first_url = session.get.call_args_list[0][0][0]
         second_url = session.get.call_args_list[1][0][0]
-        assert "SH" not in second_url
+        assert "SCHNEE" in first_url
+        assert "FFX" in first_url
+        assert "SCHNEE" not in second_url
         assert "FFX" not in second_url
 
 

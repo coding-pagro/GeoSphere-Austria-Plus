@@ -192,7 +192,7 @@ class GeoSphereApi:
                 "v10m": v10m,
                 "wind_gust_speed": entry.get("fx"),  # Nowcast liefert fx (skalare Böengeschwindigkeit)
                 "tcc": None,  # Nowcast liefert keine Wolkenbedeckung
-                # Roher Typ-Code; die aktuelle Condition liest daraus gefrierenden Regen
+                # Roher Typ-Code; Condition und stündliche Nowcast-Vorhersage lesen daraus gefrierenden Regen
                 "pt": pt_code,
             })
         return normalized

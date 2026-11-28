@@ -61,6 +61,12 @@ Integration die Feuchttemperatur und braucht keine Höhenkorrektur.
 
 - Die Referenz ist die Station selbst. Liegt der eigene Standort deutlich höher oder tiefer als
   die gewählte TAWES-Station, kann die Art dort abweichen.
+- Die Integration wertet Niederschlag erst ab `RR ≥ 0,2 mm/10 min` (= 1,2 mm/h) aus. Leichter
+  Schneefall liegt oft darunter; zusätzlich führen Schmelzverzögerung im beheizten Messgerät und
+  Windverfrachtung dazu, dass schwacher Schneefall gelegentlich bei `RR = 0,0–0,1 mm` bleibt.
+- In der SYNOP-Auswertung fehlt Code `67` (bei automatischen Stationen leichter Schneeregen, bei
+  bemannten starker gefrierender Regen). Leichter Schneeregen automatischer Stationen ist daher
+  unterrepräsentiert.
 - Gefrierender Regen braucht eine warme Schicht in der Höhe und ist am Boden nicht zu erkennen.
   Die Integration übernimmt ihn aus dem Nowcast-Typ `pt` 3. Mit SYNOP lässt sich das nicht
   prüfen, weil es keine historischen Nowcast-Daten gibt.

@@ -203,6 +203,14 @@ class TestConditionDerivation:
         self._set(current_coord, RR=0.5, TL=2.5, TP=None, RF=40.0)
         assert entity.condition == "snowy"
 
+    def test_station_pressure_p_affects_wet_bulb_not_pred(self, entity, current_coord):
+        # T 3 °C, TP −3 °C: auf 1013 hPa Tw ≈ 0,71 °C (Schneeregen),
+        # auf 700 hPa (Bergstation) Tw ≈ 0,20 °C (Schnee). PRED bleibt außen vor.
+        self._set(current_coord, RR=0.5, TL=3.0, TP=-3.0, P=1013.25, PRED=1013.25)
+        assert entity.condition == "snowy-rainy"
+        self._set(current_coord, RR=0.5, TL=3.0, TP=-3.0, P=700.0, PRED=1013.25)
+        assert entity.condition == "snowy"
+
     def test_missing_temperature_gives_rain(self, entity, current_coord):
         self._set(current_coord, RR=1.5, TL=None, TP=None)
         assert entity.condition == "pouring"
@@ -2255,6 +2263,30 @@ class TestAddedToHass:
 
         forecast_coord.async_add_listener.assert_not_called()
 
+    async def test_registers_listeners_on_sibling_nwp_and_nowcast_when_tawes_present(
+        self, forecast_coord
+    ):
+        current, nwp, nowcast = MagicMock(), MagicMock(), MagicMock()
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=current,
+            forecast_coordinator=forecast_coord,
+            entry_id="x",
+            model="ensemble-v2-1h-1km",
+            location_name="Test",
+            all_forecast_coordinators={
+                "ensemble-v2-1h-1km": forecast_coord,
+                "nwp-v2-1h-1km": nwp,
+                "nowcast-v1-15min-1km": nowcast,
+            },
+        )
+
+        await ent.async_added_to_hass()
+
+        current.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
+        nwp.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
+        nowcast.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
+        forecast_coord.async_add_listener.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # Gewitter (NWP-sy) und gefrierender Regen (Nowcast-pt) bei gemessenem Niederschlag
@@ -2298,6 +2330,36 @@ class TestPrecipitationSources:
         self._wet(current_coord, tl=-1.0, tp=-2.0)
         assert _precip_entity(current_coord, sy=31).condition == "lightning-rainy"
 
+    def test_thunder_symbol_wins_over_freezing_rain(self, current_coord):
+        self._wet(current_coord, tl=-2.0, tp=-2.5)
+        assert _precip_entity(current_coord, sy=27, pt=3).condition == "lightning-rainy"
+
+    @pytest.mark.parametrize("offset_min", [-70, 10])
+    def test_thunder_symbol_outside_current_hour_is_ignored(self, current_coord, offset_min):
+        self._wet(current_coord, tl=12.0, tp=10.0)
+        entity = _precip_entity(current_coord, sy=27)
+        entity.coordinator.data = [{"datetime": _stamp(offset_min), "sy": 27}]
+        assert entity.condition == "rainy"
+
+    def test_non_nwp_entity_reads_thunder_symbol_from_nwp_coordinator(self, current_coord):
+        self._wet(current_coord, tl=12.0, tp=10.0)
+        ensemble, nwp = MagicMock(), MagicMock()
+        ensemble.data = []
+        nwp.data = [{"datetime": _stamp(-10), "sy": 27}]
+        entity = GeoSphereWeatherEntity(
+            current_coordinator=current_coord,
+            forecast_coordinator=ensemble,
+            entry_id="test_entry",
+            model="ensemble-v2-1h-1km",
+            location_name="Test",
+            lon=16.37,
+            all_forecast_coordinators={
+                "ensemble-v2-1h-1km": ensemble,
+                "nwp-v2-1h-1km": nwp,
+            },
+        )
+        assert entity.condition == "lightning-rainy"
+
     def test_thunder_symbol_without_precipitation_is_ignored(self, current_coord):
         current_coord.data = {"RR": 0.0, "TL": 15.0, "TP": 5.0, "RF": 50.0, "FF": 2.0, "SO": 600}
         assert _precip_entity(current_coord, sy=27).condition != "lightning-rainy"
@@ -2323,6 +2385,7 @@ class TestPrecipitationSources:
         entity._all_forecast_coordinators["nowcast-v1-15min-1km"].data = [
             {"pt": 3},
             {"datetime": "kein Zeitstempel", "pt": 3},
+            {"datetime": "2026-11-28T06:00:00", "pt": 3},
             {"datetime": _stamp(0), "pt": "x"},
         ]
         assert entity.condition == "snowy"
@@ -2364,9 +2427,16 @@ class TestNowcastFreezingRain:
         conditions = [f["condition"] for f in entity._build_hourly_forecasts()]
         assert conditions[:2] == ["snowy-rainy", "rainy"]
 
+    def test_heavy_freezing_rain_overrides_pouring(self):
+        entity = self._entity([_future_entry(1, rain_acc=6.0, pt=3)])
+        assert entity.condition == "snowy-rainy"
+        assert entity._build_hourly_forecasts()[0]["condition"] == "snowy-rainy"
+
 
 class TestParseDt:
-    @pytest.mark.parametrize("value", [None, 12345, "kein Zeitstempel"])
+    @pytest.mark.parametrize(
+        "value", [None, 12345, "kein Zeitstempel", "2026-11-28T06:00:00"]
+    )
     def test_invalid_values_give_none(self, value):
         assert _parse_dt(value) is None
 

@@ -148,7 +148,8 @@ NOWCAST_PARAMS = "t2m,rh2m,ff,dd,fx,rr,pt"
 # Nowcast-Niederschlagstyp (pt). Fehlt in /metadata; von GeoSphere bestätigt:
 # https://github.com/Geosphere-Austria/dataset-api-docs/issues/71
 # 3 (gefrierender Regen) fällt flüssig und zählt in rain_acc/snow_acc daher
-# als Regen; die aktuelle Condition zeigt ihn als snowy-rainy.
+# als Regen; die aktuelle Condition und die stündliche Nowcast-Vorhersage
+# zeigen ihn als snowy-rainy.
 NOWCAST_PT_FREEZING_RAIN = 3
 NOWCAST_PT_SNOW = 5
 NOWCAST_PT_RAIN_AND_SNOW = 7

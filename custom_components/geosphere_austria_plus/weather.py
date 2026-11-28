@@ -134,9 +134,10 @@ def _parse_dt(ts: Any) -> datetime | None:
     if not isinstance(ts, str):
         return None
     try:
-        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
     except ValueError:
         return None
+    return dt if dt.tzinfo is not None else None
 
 
 def _coerce_sy(sy: Any) -> int | None:
@@ -1079,6 +1080,13 @@ class GeoSphereWeatherEntity(
             self.async_on_remove(
                 self._current_coordinator.async_add_listener(self.async_write_ha_state)
             )
+            # NWP (Gewitter-sy) und Nowcast (pt 3) fließen in die Stations-Condition
+            # ein; auf fremde Modell-Koordinatoren hören vermeidet Zeitversatz.
+            for name, coord in self._all_forecast_coordinators.items():
+                if coord is not self.coordinator and ("nwp" in name or "nowcast" in name):
+                    self.async_on_remove(
+                        coord.async_add_listener(self.async_write_ha_state)
+                    )
         if self._open_meteo_coordinator is not None:
             self.async_on_remove(
                 self._open_meteo_coordinator.async_add_listener(

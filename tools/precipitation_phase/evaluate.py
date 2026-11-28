@@ -96,7 +96,11 @@ def download(out: Path, winters: list[int]) -> None:
 
 def load(data_dir: Path) -> list[dict]:
     meta = json.loads((data_dir / "meta.json").read_text(encoding="utf-8"))
-    altitude = {s["id"]: s["altitude"] for s in meta["stations"]}
+    altitude = {
+        s["id"]: float(s["altitude"]) if s.get("altitude") is not None else math.nan
+        for s in meta["stations"]
+    }
+    es = pp._saturation_vapour_pressure
     rows = []
     for name in sorted(glob.glob(str(data_dir / "20??-??.csv"))):
         year, month = map(int, Path(name).stem.split("-"))
@@ -112,7 +116,6 @@ def load(data_dir: Path) -> list[dict]:
                 if td > t + 0.5:  # unplausibel
                     continue
                 p = float(r["Pg"]) if r["Pg"] else None
-                es = lambda x: 6.112 * math.exp(17.62 * x / (243.12 + x))  # noqa: E731
                 rows.append({
                     "winter": winter, "phase": phase, "t": t,
                     "rh": 100 * es(min(td, t)) / es(t),
@@ -161,6 +164,8 @@ def best_threshold(data: list[dict], var: str, lo: float, hi: float) -> float:
 def evaluate(data_dir: Path) -> None:
     rows = load(data_dir)
     winters = sorted({r["winter"] for r in rows})
+    if len(winters) < 2:
+        raise SystemExit("Mindestens zwei Winter im Datenordner nötig (Training + Test).")
     test_winter = winters[-1]
     train = [r for r in rows if r["winter"] != test_winter and r["phase"] != "freezing"]
     test = [r for r in rows if r["winter"] == test_winter and r["phase"] != "freezing"]
@@ -176,10 +181,17 @@ def evaluate(data_dir: Path) -> None:
         f"Tw: Schnee ≤ {pp.SNOW_MAX_WET_BULB_C}, Schneeregen ≤ {pp.SLEET_MAX_WET_BULB_C} °C (Integration)":
             bands("tw", pp.SNOW_MAX_WET_BULB_C, pp.SLEET_MAX_WET_BULB_C),
     }
-    print(f"{'Schema (Test-Winter)':62} {'Treffer':>8} {'HSS':>6} {'vertauscht':>10} {'Schneeregen':>11}")
+    print(
+        f"{'Schema (Test-Winter)':62} {'Treffer':>8} {'HSS':>6} {'vertauscht':>10}"
+        f" {'SR-Recall':>10} {'SR-Präz.':>9}"
+    )
     for name, predict in schemes.items():
         s = score(test, predict)
-        print(f"{name:62} {s['acc']:8.1%} {s['hss']:6.3f} {s['gross']:10.1%} {s['recall']['sleet']:11.1%}")
+        prec = f"{s['sleet_precision']:9.1%}" if not math.isnan(s["sleet_precision"]) else f"{'–':>9}"
+        print(
+            f"{name:62} {s['acc']:8.1%} {s['hss']:6.3f} {s['gross']:10.1%}"
+            f" {s['recall']['sleet']:10.1%} {prec}"
+        )
 
     print("\n50-%-Schwelle Schnee/Regen nach Stationshöhe (alle Winter):")
     for lo, hi in ((0, 400), (400, 800), (800, 1300), (1300, 4000)):
