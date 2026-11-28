@@ -534,12 +534,12 @@ class TestForecastPush:
         entity.async_update_listeners.assert_called_once_with(None)
         entity.hass.async_create_task.assert_called_once_with("push-coro")
 
-    def test_open_meteo_update_writes_state_and_pushes_forecast(self, entity):
+    def test_secondary_update_writes_state_and_pushes_forecast(self, entity):
         entity.hass = MagicMock()
         entity.async_write_ha_state = MagicMock()
         entity.async_update_listeners = MagicMock(return_value="push-coro")
 
-        entity._handle_open_meteo_update()
+        entity._handle_secondary_update()
 
         entity.async_write_ha_state.assert_called_once_with()
         entity.hass.async_create_task.assert_called_once_with("push-coro")
@@ -2245,9 +2245,9 @@ class TestAddedToHass:
 
         await ent.async_added_to_hass()
 
-        current.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
+        current.async_add_listener.assert_called_once_with(ent._handle_secondary_update)
         open_meteo.async_add_listener.assert_called_once_with(
-            ent._handle_open_meteo_update
+            ent._handle_secondary_update
         )
 
     async def test_without_optional_coordinators_registers_nothing(self, forecast_coord):
@@ -2282,7 +2282,7 @@ class TestAddedToHass:
 
         await ent.async_added_to_hass()
 
-        current.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
+        current.async_add_listener.assert_called_once_with(ent._handle_secondary_update)
         nwp.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
         nowcast.async_add_listener.assert_called_once_with(ent.async_write_ha_state)
         forecast_coord.async_add_listener.assert_not_called()

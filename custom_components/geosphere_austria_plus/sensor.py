@@ -429,7 +429,8 @@ class _AirQualityBase(
         # Cache: ((id(data), Stunde), index). Wird invalidiert, sobald
         # coordinator.data ein neues Objekt referenziert (= neuer Update-Zyklus)
         # oder eine neue Stunde beginnt — liefert der Coordinator bei einem
-        # Ausfall denselben Cache weiter, rückt der Index trotzdem vor.
+        # Ausfall denselben Cache weiter, rückt der Index trotzdem vor. Die
+        # Stunde als Schlüssel setzt chem-Zeitstempel zur vollen Stunde voraus.
         self._cached_idx: tuple[tuple[int, datetime], int | None] | None = None
 
     def _current_index(self) -> int | None:

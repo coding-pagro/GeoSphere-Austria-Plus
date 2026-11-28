@@ -372,13 +372,14 @@ class TestWarningSensorExpiredWarnings:
 
     def test_warning_expires_while_cache_is_served(self):
         """Gleiche Daten, später abgefragt: Nach Ablauf zählt die Warnung nicht mehr."""
-        sensor = _make_sensor(warnings=[_warning(level=2, end=_NOW_TS + 60)])
-        assert sensor.native_value == 2
-        later = datetime.now(timezone.utc) + timedelta(minutes=5)
+        now = datetime.now(timezone.utc)
+        sensor = _make_sensor(warnings=[_warning(level=2, end=int(now.timestamp()) + 60)])
         with patch(
             "custom_components.geosphere_austria_plus.sensor.datetime",
             wraps=datetime,
         ) as mock_dt:
-            mock_dt.now.return_value = later
+            mock_dt.now.return_value = now
+            assert sensor.native_value == 2
+            mock_dt.now.return_value = now + timedelta(minutes=5)
             assert sensor.native_value == 0
 

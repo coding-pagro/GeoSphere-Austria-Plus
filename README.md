@@ -201,7 +201,7 @@ Der Cache gilt nur begrenzt. Ist der letzte erfolgreiche Abruf älter als die Gr
 | Vorhersage (NWP/Ensemble/Nowcast) | **6 h** |
 | Open-Meteo (Tagesverlängerung) | **24 h** |
 
-Fällt TAWES aus, zeigt die Wetterentität die Werte und die Bedingung des ersten Vorhersagepunkts, wie ohne konfigurierte Station. Fällt Open-Meteo aus, endet die Tagesvorhersage mit den GeoSphere-Tagen. Auch innerhalb der Grenze zählt der Warnsensor nur Warnungen, deren Ende noch nicht erreicht ist, und die Luftqualitäts-Sensoren liefern keinen Wert mehr, sobald die Reihe keinen aktuellen Zeitschritt enthält.
+Fällt TAWES länger als die Grenze aus, zeigt die Wetterentität die Werte und die Bedingung des ersten Vorhersagepunkts, wie ohne konfigurierte Station. Fällt Open-Meteo länger aus, endet die Tagesvorhersage mit den GeoSphere-Tagen. Auch innerhalb der Grenze zählt der Warnsensor nur Warnungen, deren Ende noch nicht erreicht ist, und die Luftqualitäts-Sensoren liefern keinen Wert mehr, sobald die Reihe keinen aktuellen Zeitschritt enthält.
 
 Zusätzlich planen die Coordinatoren bei einem Fehler beschleunigte Wiederholversuche mit Fibonacci-Abständen: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (Maximum). Sie laufen auch nach Ablauf der Grenze weiter; der erste erfolgreiche Abruf macht die Entitäten wieder verfügbar. Sobald die API wieder antwortet, fällt der Backoff zurück auf das reguläre Polling-Intervall (10 min für TAWES, 60 min für Vorhersage).
 
@@ -299,7 +299,7 @@ automation:
 
 | Symptom | Ursache | Lösung |
 |---|---|---|
-| Sensoren bleiben auf "Nicht verfügbar" | API hat noch keinen erfolgreichen Refresh geschafft, oder der Ausfall dauert länger als das Höchstalter des Caches | Im Log nach `geosphere_austria_plus` filtern; der nächste Versuch folgt automatisch im regulären Abrufintervall (10 bis 60 min) |
+| Sensoren bleiben auf "Nicht verfügbar" | API hat noch keinen erfolgreichen Refresh geschafft, oder der Ausfall dauert länger als das Höchstalter des Caches | Im Log nach `geosphere_austria_plus` filtern; der nächste Versuch folgt automatisch (Wiederholversuche nach 1 bis 30 min, sonst im regulären Abrufintervall von 10 bis 60 min) |
 | Wetter-Entität fehlt | 0 Modelle in Konfiguration ausgewählt | In Optionen mindestens ein Forecast-Modell wählen |
 | TAWES-Sensoren fehlen | Keine TAWES-Station konfiguriert | In Optionen Station auswählen |
 | Forecast hat keine Daten | API-Modell antwortet zu langsam beim ersten Setup | Integration neu laden — `ConfigEntryNotReady` triggert automatischen Retry |

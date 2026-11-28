@@ -28,8 +28,10 @@ from custom_components.geosphere_austria_plus.const import AQI_BREAKPOINTS
 
 # Reihe ab der laufenden Stunde: Die Sensoren liefern nur Werte, solange die
 # Reihe einen aktuellen Zeitschritt enthält.
-_HOUR0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
-_TIMESTAMPS = [(_HOUR0 + timedelta(hours=h)).isoformat() for h in range(30)]
+# Ungerundeter Start: Der erste Schritt bleibt eine Stunde ab Modulimport aktuell,
+# auch wenn der Lauf eine volle Stunde überquert.
+_T0 = datetime.now(timezone.utc)
+_TIMESTAMPS = [(_T0 + timedelta(hours=h)).isoformat() for h in range(30)]
 
 _SAMPLE_RESPONSE = {
     "timestamps": _TIMESTAMPS,

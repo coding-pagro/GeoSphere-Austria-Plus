@@ -15,7 +15,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`.
 ### Data Flow
 
 1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings and air quality in `config_flow.py`
-2. `__init__.py` creates up to four coordinators (current, forecast×N, warnings, air quality) and registers the weather entity plus sensors
+2. `__init__.py` creates up to five coordinator kinds (current, forecast×N, warnings, air quality, Open-Meteo) and registers the weather entity plus sensors
 3. **`GeoSphereCurrentCoordinator`** (`coordinator.py`) — fetches real-time TAWES station data every **10 minutes**. Optional; only created if a station is configured.
 4. **`GeoSphereForecastCoordinator`** (`coordinator.py`) — fetches forecast data for the configured coordinates every **60 minutes**. One instance per selected model (NWP / Ensemble / Nowcast).
 5. **`GeoSphereWarningsCoordinator`** (`coordinator.py`) — fetches active weather warnings every **15 minutes** from `warnungen.zamg.at`.
@@ -25,7 +25,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`.
 
 ### Resilience layer
 
-All four coordinators inherit a `_RetryMixin` that:
+All five coordinator classes inherit a `_RetryMixin` that:
 - caches the last-known-good response (`_last_good_data`) so sensors stay at their previous values instead of going `unavailable` on transient API errors
 - serves that cache only up to a per-source maximum age (`*_MAX_CACHE_AGE` in `const.py`: TAWES 60 min, warnings 2 h, air quality 6 h, forecast 6 h, Open-Meteo 24 h, counted from `_last_good_time`); past it `_retry_on_failure` returns None, the coordinator raises `UpdateFailed` and its entities go `unavailable`. `coordinator.data` still holds the old value then, so the weather entity reads TAWES, Open-Meteo and other models' data only through `_valid_data` (checks `last_update_success`). The warning sensor drops warnings whose `end` has passed, the air-quality sensors return None once the series has no current step (index cache keyed by data object and hour)
 - on failure, schedules an accelerated retry on a Fibonacci backoff: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (capped at 30 min)
