@@ -162,9 +162,10 @@ class GeoSphereApi:
             rr = entry.get("rr") or 0.0
             pt_raw = entry.get("pt")
             try:
-                pt_int = int(pt_raw) if pt_raw is not None else 255
+                pt_code: int | None = int(pt_raw) if pt_raw is not None else None
             except (ValueError, TypeError):
-                pt_int = 255
+                pt_code = None
+            pt_int = pt_code if pt_code is not None else NOWCAST_PT_NO_PRECIPITATION
 
             if rr == 0 or pt_int == NOWCAST_PT_NO_PRECIPITATION:
                 rain_acc, snow_acc = 0.0, 0.0
@@ -191,6 +192,8 @@ class GeoSphereApi:
                 "v10m": v10m,
                 "wind_gust_speed": entry.get("fx"),  # Nowcast liefert fx (skalare Böengeschwindigkeit)
                 "tcc": None,  # Nowcast liefert keine Wolkenbedeckung
+                # Roher Typ-Code; Condition und stündliche Nowcast-Vorhersage lesen daraus gefrierenden Regen
+                "pt": pt_code,
             })
         return normalized
 

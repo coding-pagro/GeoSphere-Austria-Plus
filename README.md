@@ -38,12 +38,12 @@ Die Integration fragt die TAWES-Station alle **10 Minuten** ab – dieselbe Anfr
 | Humidity | RF | % |
 | Wind Direction | DD | ° |
 | Wind Speed | FF | m/s |
-| Wind Gust | FX | m/s |
+| Wind Gust | FFX | m/s |
 | Pressure | P | hPa |
 | Pressure (Reduced) | PRED | hPa |
 | Precipitation | RR | mm |
 | Sunshine Duration | SO | s / 10 min |
-| Snow Height | SH | cm |
+| Snow Height | SCHNEE | cm |
 | Global Radiation | GLOW | W/m² |
 | **Soil Temperature (10 cm)** | **TB1** | **°C** |
 
@@ -138,17 +138,25 @@ Die Condition wird aus den TAWES-Echtzeitdaten abgeleitet (Priorität höchste z
 
 | Priorität | Bedingung | Quelle |
 |---|---|---|
-| 1 | `snowy-rainy` (Schneeregen) | SH > 0,1 cm + RR ≥ 0,2 mm/10min |
-| 2 | `pouring` (Starkregen) | RR ≥ 1 mm/10min |
-| 3 | `rainy` (Regen) | RR ≥ 0,2 mm/10min |
-| 4 | `snowy` (Schnee) | SH > 0,1 cm |
-| 5 | `fog` (Nebel) | RF ≥ 97 % + FF < 2 m/s |
-| 6 | `cloudy` / `windy-variant` | SO < 12,5 % der möglichen Sonnenscheindauer |
-| 7 | `partlycloudy` | SO < 50 % |
-| 8 | `windy` | FF ≥ 10 m/s |
-| 9 | `sunny` / `clear-night` | Default |
+| 1 | `lightning-rainy` (Gewitter) | RR ≥ 0,2 mm/10min + GeoSphere-Symbol der laufenden NWP-Stunde 26–32 |
+| 2 | `snowy-rainy` (gefrierender Regen) | RR ≥ 0,2 mm/10min + Nowcast-Niederschlagstyp `pt` 3 |
+| 3 | `snowy` (Schnee) | RR ≥ 0,2 mm/10min + Feuchttemperatur ≤ 0,5 °C |
+| 4 | `snowy-rainy` (Schneeregen) | RR ≥ 0,2 mm/10min + Feuchttemperatur ≤ 1,0 °C |
+| 5 | `pouring` (Starkregen) | RR ≥ 1 mm/10min |
+| 6 | `rainy` (Regen) | RR ≥ 0,2 mm/10min |
+| 7 | `fog` (Nebel) | RF ≥ 97 % + FF < 2 m/s |
+| 8 | `cloudy` / `windy-variant` | SO < 12,5 % der möglichen Sonnenscheindauer |
+| 9 | `partlycloudy` | SO < 50 % |
+| 10 | `windy` | FF ≥ 10 m/s |
+| 11 | `sunny` / `clear-night` | Default |
 
-Die Sonnenscheindauer (SO) sagt nur etwas über die Bewölkung aus, solange die Sonne mindestens 5° über dem Horizont steht; darunter ist sie auch bei klarem Himmel null. Nachts, in der Dämmerung oder an Stationen ohne SO-Messung kommt die Bewölkung für Priorität 6 und 7 deshalb aus der laufenden Vorhersagestunde. Abschattung durch Berge erkennt die Integration nicht: Liegt die Station im Tal im Schatten, kann sie trotz klarem Himmel `cloudy` melden.
+**Niederschlagsart.** Ob es nass ist, misst die Station (RR). Die Art bestimmt die Feuchttemperatur, gerechnet aus Lufttemperatur (TL), Taupunkt (TP, ersatzweise Feuchte RF) und Luftdruck (P) der Station. Fallender Niederschlag kühlt durch Verdunstung auf die Feuchttemperatur ab, nicht auf die Lufttemperatur. In trockener Luft fällt daher Schnee auch bei einigen Plusgraden. Die Schwellen stammen aus drei Wintern SYNOP-Beobachtungen an 146 österreichischen Stationen. Dort vertauscht die Feuchttemperatur Regen und Schnee in 4,3 % der Fälle, eine reine Grenze von 1 °C Lufttemperatur in 7,1 %. Herleitung und Skript: [`tools/precipitation_phase/`](tools/precipitation_phase/README.md). Fehlen Temperatur oder Feuchte, gilt Niederschlag als Regen. Die Schneehöhe fließt nicht ein, denn sie misst liegenden Schnee, nicht Schneefall.
+
+Gewitter und gefrierender Regen sind am Boden nicht messbar. Gewitter kommt deshalb aus dem GeoSphere-Symbol der laufenden NWP-Stunde. Gefrierender Regen kommt aus dem Nowcast-Typ und erscheint als `snowy-rainy`, weil Home Assistant dafür keine eigene Bedingung hat. Beides wirkt nur, wenn das jeweilige Modell konfiguriert ist.
+
+Ohne TAWES-Station gilt die Feuchttemperatur nicht. Dann liefert das Vorhersagemodell die Art des Niederschlags aus seiner eigenen Rechnung über das ganze Höhenprofil: NWP über das Symbol, Ensemble über die Mengen von Regen und Schneefall, Nowcast über den Typ `pt`. Gefrierender Regen erscheint auch dort, in der aktuellen Bedingung und in der stündlichen Nowcast-Vorhersage, als `snowy-rainy`.
+
+Die Sonnenscheindauer (SO) sagt nur etwas über die Bewölkung aus, solange die Sonne mindestens 5° über dem Horizont steht; darunter ist sie auch bei klarem Himmel null. Nachts, in der Dämmerung oder an Stationen ohne SO-Messung kommt die Bewölkung für Priorität 8 und 9 deshalb aus der laufenden Vorhersagestunde. Abschattung durch Berge erkennt die Integration nicht: Liegt die Station im Tal im Schatten, kann sie trotz klarem Himmel `cloudy` melden.
 
 Ist keine TAWES-Station konfiguriert, werden alle aktuellen Werte (Condition, Temperatur, Feuchte, Wind, Niederschlag) aus dem ersten verfügbaren Vorhersagepunkt abgeleitet. Der Taupunkt bleibt leer, da die Modelle ihn nicht liefern; beim Nowcast fehlt zusätzlich der Luftdruck.
 
