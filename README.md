@@ -6,6 +6,8 @@
 [![HACS](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz)
 [![Quality Scale](https://img.shields.io/badge/quality_scale-platinum-e5e4e2.svg)](https://developers.home-assistant.io/docs/core/integration-quality-scale/)
 
+> **In English:** GeoSphere Austria Plus is a Home Assistant custom integration for weather in Austria, based on the public [GeoSphere Austria DataHub](https://dataset.api.hub.geosphere.at/) (no API key needed). It provides a weather entity with a derived current condition, hourly (48 h) and daily forecasts from the NWP, Ensemble or Nowcast models (optionally extended to 14 days with Open-Meteo), sensors from a nearby TAWES weather station, weather warnings and air quality. Install it via HACS as a custom repository (category *Integration*), restart Home Assistant, then add **GeoSphere Austria Plus** under *Settings → Devices & services*. The user interface is available in English and German; the full documentation below is in German.
+
 Custom Integration für Home Assistant mit vollständiger **Wetterbedingungen (Conditions)** und **Vorhersage (Forecast)** Unterstützung – basierend auf dem öffentlichen [GeoSphere Austria DataHub API](https://dataset.api.hub.geosphere.at/).
 
 > Die offizielle `zamg`-Integration liefert weder Conditions noch Forecasts. Diese Integration schließt beide Lücken.
