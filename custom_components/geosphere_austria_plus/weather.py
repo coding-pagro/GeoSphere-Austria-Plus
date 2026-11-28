@@ -557,7 +557,7 @@ class GeoSphereWeatherEntity(
             return self._forecast_raw
         for name, coord in self._all_forecast_coordinators.items():
             if family in name and coord.data:
-                return cast("list[dict[str, Any]]", coord.data)
+                return coord.data
         return []
 
     def _nowcast_pt_now(self) -> int | None:

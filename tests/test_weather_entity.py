@@ -15,6 +15,7 @@ from custom_components.geosphere_austria_plus.const import (
 )
 from custom_components.geosphere_austria_plus.weather import (
     GeoSphereWeatherEntity,
+    _parse_dt,
     async_setup_entry,
 )
 
@@ -2314,6 +2315,18 @@ class TestPrecipitationSources:
         self._wet(current_coord, tl=-2.0, tp=-2.5)
         assert _precip_entity(current_coord, pt=3, pt_age_min=40).condition == "snowy"
 
+    def test_unusable_nowcast_entries_are_skipped(self, current_coord):
+        # Einträge ohne/mit kaputtem Zeitstempel und ein nicht-numerischer pt
+        # ergeben keinen Typ → Art aus der Feuchttemperatur (kalt → Schnee)
+        self._wet(current_coord, tl=-2.0, tp=-2.5)
+        entity = _precip_entity(current_coord, pt=3)
+        entity._all_forecast_coordinators["nowcast-v1-15min-1km"].data = [
+            {"pt": 3},
+            {"datetime": "kein Zeitstempel", "pt": 3},
+            {"datetime": _stamp(0), "pt": "x"},
+        ]
+        assert entity.condition == "snowy"
+
     @pytest.mark.parametrize("pt", [1, 5, 7, 255])
     def test_other_pt_codes_leave_phase_to_wet_bulb(self, current_coord, pt):
         self._wet(current_coord, tl=8.0, tp=7.0)
@@ -2350,3 +2363,12 @@ class TestNowcastFreezingRain:
         ])
         conditions = [f["condition"] for f in entity._build_hourly_forecasts()]
         assert conditions[:2] == ["snowy-rainy", "rainy"]
+
+
+class TestParseDt:
+    @pytest.mark.parametrize("value", [None, 12345, "kein Zeitstempel"])
+    def test_invalid_values_give_none(self, value):
+        assert _parse_dt(value) is None
+
+    def test_z_suffix_is_utc(self):
+        assert _parse_dt("2026-11-28T06:00:00Z") == datetime(2026, 11, 28, 6, tzinfo=timezone.utc)
