@@ -2318,3 +2318,35 @@ class TestPrecipitationSources:
     def test_other_pt_codes_leave_phase_to_wet_bulb(self, current_coord, pt):
         self._wet(current_coord, tl=8.0, tp=7.0)
         assert _precip_entity(current_coord, pt=pt).condition == "rainy"
+
+
+@pytest.mark.usefixtures("sun_high")
+class TestNowcastFreezingRain:
+    """Ohne TAWES: gefrierender Regen (pt 3) wie in der Stations-Condition als snowy-rainy."""
+
+    def _entity(self, entries):
+        no_station = MagicMock()
+        no_station.data = {}
+        nowcast = MagicMock()
+        nowcast.data = entries
+        return _nowcast_entity(no_station, nowcast)
+
+    def test_current_condition_freezing_rain(self):
+        entity = self._entity([_future_entry(1, rain_acc=0.5, pt=3)])
+        assert entity.condition == "snowy-rainy"
+
+    def test_current_condition_plain_rain_unchanged(self):
+        entity = self._entity([_future_entry(1, rain_acc=0.5, pt=1)])
+        assert entity.condition == "rainy"
+
+    def test_freezing_rain_code_without_precipitation_is_ignored(self):
+        entity = self._entity([_future_entry(1, rain_acc=0.0, pt=3)])
+        assert entity.condition not in ("snowy-rainy", "rainy")
+
+    def test_hourly_forecast_freezing_rain(self):
+        entity = self._entity([
+            _future_entry(1, rain_acc=0.5, pt=3),
+            _future_entry(2, rain_acc=0.5, pt=1),
+        ])
+        conditions = [f["condition"] for f in entity._build_hourly_forecasts()]
+        assert conditions[:2] == ["snowy-rainy", "rainy"]

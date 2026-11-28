@@ -199,6 +199,18 @@ def nwp_to_condition(
     return base
 
 
+def _with_freezing_rain(condition: str | None, entry: dict[str, Any]) -> str | None:
+    """Gefrierender Regen (Nowcast-pt 3) als snowy-rainy, wie in der TAWES-Condition.
+
+    In rain_acc zählt er als Regen (er fällt flüssig); Home Assistant hat keine
+    eigene Bedingung dafür, snowy-rainy kommt der Glättegefahr am nächsten.
+    Nur Nowcast-Einträge tragen pt.
+    """
+    if entry.get("pt") == NOWCAST_PT_FREEZING_RAIN and (entry.get("rain_acc") or 0.0) > 0.1:
+        return "snowy-rainy"
+    return condition
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -599,7 +611,9 @@ class GeoSphereWeatherEntity(
             wind_speed = math.sqrt(u10**2 + v10**2)
             is_day = self._is_daytime()
             sy = entry.get("sy") if is_nwp else None
-            return nwp_to_condition(tcc, rain, snow, wind_speed, is_day, sy)
+            return _with_freezing_rain(
+                nwp_to_condition(tcc, rain, snow, wind_speed, is_day, sy), entry
+            )
         return None
 
     def _sunshine_is_measurable(self) -> bool:
@@ -690,7 +704,9 @@ class GeoSphereWeatherEntity(
             is_day = self._is_dt_daytime(dt + self._row_midpoint)
             # sy (symbol code) is only present in NWP model output.
             sy = entry.get("sy") if "nwp" in self._model else None
-            cond = nwp_to_condition(tcc, rain, snow, wind_speed, is_day, sy)
+            cond = _with_freezing_rain(
+                nwp_to_condition(tcc, rain, snow, wind_speed, is_day, sy), entry
+            )
             if cond is None:
                 cond = self.condition
 

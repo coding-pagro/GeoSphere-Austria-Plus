@@ -154,6 +154,8 @@ Die Condition wird aus den TAWES-Echtzeitdaten abgeleitet (Priorität höchste z
 
 Gewitter und gefrierender Regen sind am Boden nicht messbar. Gewitter kommt deshalb aus dem GeoSphere-Symbol der laufenden NWP-Stunde. Gefrierender Regen kommt aus dem Nowcast-Typ und erscheint als `snowy-rainy`, weil Home Assistant dafür keine eigene Bedingung hat. Beides wirkt nur, wenn das jeweilige Modell konfiguriert ist.
 
+Ohne TAWES-Station gilt die Feuchttemperatur nicht. Dann liefert das Vorhersagemodell die Art des Niederschlags aus seiner eigenen Rechnung über das ganze Höhenprofil: NWP über das Symbol, Ensemble über die Mengen von Regen und Schneefall, Nowcast über den Typ `pt`. Gefrierender Regen erscheint auch dort, in der aktuellen Bedingung und in der stündlichen Nowcast-Vorhersage, als `snowy-rainy`.
+
 Die Sonnenscheindauer (SO) sagt nur etwas über die Bewölkung aus, solange die Sonne mindestens 5° über dem Horizont steht; darunter ist sie auch bei klarem Himmel null. Nachts, in der Dämmerung oder an Stationen ohne SO-Messung kommt die Bewölkung für Priorität 8 und 9 deshalb aus der laufenden Vorhersagestunde. Abschattung durch Berge erkennt die Integration nicht: Liegt die Station im Tal im Schatten, kann sie trotz klarem Himmel `cloudy` melden.
 
 Ist keine TAWES-Station konfiguriert, werden alle aktuellen Werte (Condition, Temperatur, Feuchte, Wind, Niederschlag) aus dem ersten verfügbaren Vorhersagepunkt abgeleitet. Der Taupunkt bleibt leer, da die Modelle ihn nicht liefern; beim Nowcast fehlt zusätzlich der Luftdruck.
