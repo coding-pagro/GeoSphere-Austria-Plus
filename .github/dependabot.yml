@@ -30,3 +30,10 @@ updates:
     commit-message:
       prefix: "chore"
       include: "scope"
+    ignore:
+      # astral steht nur in requirements_test.txt, damit die Tests die
+      # Laufzeit von Home Assistant nachbilden. HA pinnt astral==2.2
+      # (Stand 2026.11.1); Tests gegen astral 3 prüften eine Version, die in
+      # HA nie läuft. Entfernen, sobald HA auf astral 3 wechselt.
+      - dependency-name: "astral"
+        update-types: ["version-update:semver-major"]
