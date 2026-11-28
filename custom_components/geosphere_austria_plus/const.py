@@ -64,7 +64,7 @@ AQI_BREAKPOINTS: dict[str, list[float]] = {
 
 # Aktuelle Messwerte (TAWES – 10-Minuten-Auflösung)
 TAWES_RESOURCE = "tawes-v1-10min"
-TAWES_PARAMS = "TL,TP,RF,DD,FF,FX,P,PRED,RR,SO,SH,GLOW,TB1"
+TAWES_PARAMS = "TL,TP,RF,DD,FF,FFX,P,PRED,RR,SO,SCHNEE,GLOW,TB1"
 
 # Vorhersagemodelle (gültige IDs – Bezeichnungen in den Übersetzungsdateien)
 # NWP und Ensemble basieren seit v2 auf C-LAEF AlpeAdria (1 km, Läufe alle 3 h).
@@ -147,7 +147,11 @@ NOWCAST_PARAMS = "t2m,rh2m,ff,dd,fx,rr,pt"
 
 # Nowcast-Niederschlagstyp (pt). Fehlt in /metadata; von GeoSphere bestätigt:
 # https://github.com/Geosphere-Austria/dataset-api-docs/issues/71
-# 3 (gefrierender Regen) fällt flüssig und zählt daher als Regen.
+# 3 (gefrierender Regen) fällt flüssig und zählt in rain_acc/snow_acc daher
+# als Regen; die aktuelle Condition zeigt ihn als snowy-rainy (HA hat keine
+# eigene Bedingung dafür).
+NOWCAST_PT_RAIN = 1
+NOWCAST_PT_FREEZING_RAIN = 3
 NOWCAST_PT_SNOW = 5
 NOWCAST_PT_RAIN_AND_SNOW = 7
 NOWCAST_PT_NO_PRECIPITATION = 255

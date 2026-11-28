@@ -124,7 +124,7 @@ class TestCurrentProperties:
         assert entity.native_wind_speed == 3.5
 
     def test_wind_gust(self, entity, current_coord):
-        current_coord.data = {"FX": 8.0}
+        current_coord.data = {"FFX": 8.0}
         assert entity.native_wind_gust_speed == 8.0
 
     def test_wind_bearing(self, entity, current_coord):
@@ -159,7 +159,7 @@ def sun_low(monkeypatch):
 @pytest.mark.usefixtures("sun_high")
 class TestConditionDerivation:
     def _set(self, coord, **kwargs):
-        defaults = {"RR": 0.0, "RF": 50.0, "FF": 2.0, "FX": 3.0, "SH": 0.0, "SO": 600}
+        defaults = {"RR": 0.0, "RF": 50.0, "FF": 2.0, "FFX": 3.0, "TL": 10.0, "SO": 600}
         defaults.update(kwargs)
         coord.data = defaults
 
@@ -176,55 +176,65 @@ class TestConditionDerivation:
         self._set(current_coord, RR=0.2)
         assert entity.condition == "rainy"
 
-    def test_snow_and_rain_gives_snowy_rainy(self, entity, current_coord):
-        # Snow+rain mix is checked before pure rain thresholds
-        self._set(current_coord, RR=0.5, SH=5.0)
-        assert entity.condition == "snowy-rainy"
-
-    def test_heavy_rain_with_snow_gives_snowy_rainy_not_pouring(self, entity, current_coord):
-        # Even with heavy rain, snow presence → snowy-rainy takes priority
-        self._set(current_coord, RR=2.0, SH=10.0)
-        assert entity.condition == "snowy-rainy"
-
-    def test_snowy_when_snow_present(self, entity, current_coord):
-        self._set(current_coord, RR=0.0, SH=5.0)
+    def test_snowy_when_precipitation_below_snow_temp(self, entity, current_coord):
+        self._set(current_coord, RR=0.5, TL=-1.0)
         assert entity.condition == "snowy"
 
-    def test_snowy_boundary_just_not_met(self, entity, current_coord):
-        # SH == 0.1 is NOT > threshold; no snow condition
-        self._set(current_coord, RR=0.0, SH=0.1)
-        cond = entity.condition
-        assert cond not in ("snowy", "snowy-rainy")
+    def test_snowy_boundary_at_snow_temp(self, entity, current_coord):
+        self._set(current_coord, RR=0.5, TL=1.0)
+        assert entity.condition == "snowy"
+
+    def test_heavy_precipitation_when_cold_stays_snowy(self, entity, current_coord):
+        self._set(current_coord, RR=2.0, TL=-3.0)
+        assert entity.condition == "snowy"
+
+    def test_rain_just_above_snow_temp_without_nowcast(self, entity, current_coord):
+        # Ohne pt gibt es keinen Schneeregen aus der Temperatur allein
+        self._set(current_coord, RR=0.5, TL=1.1)
+        assert entity.condition == "rainy"
+
+    def test_missing_temperature_gives_rain(self, entity, current_coord):
+        self._set(current_coord, RR=1.5, TL=None)
+        assert entity.condition == "pouring"
+
+    def test_lying_snow_without_precipitation_is_not_snowy(self, entity, current_coord):
+        # Liegender Schnee bei trockenem Wetter (SCHNEE > 0, RR = 0) ist kein Schneefall
+        self._set(current_coord, RR=0.0, TL=-2.0, SCHNEE=13.0)
+        assert entity.condition in ("sunny", "clear-night")
+
+    def test_cold_but_below_precipitation_threshold_is_not_snowy(self, entity, current_coord):
+        self._set(current_coord, RR=0.1, TL=-2.0)
+        assert entity.condition not in ("snowy", "snowy-rainy")
 
     def test_fog_when_high_humidity_low_wind(self, entity, current_coord):
-        self._set(current_coord, RR=0.0, RF=98.0, FF=1.0, SH=0.0)
+        self._set(current_coord, RR=0.0, RF=98.0, FF=1.0)
         assert entity.condition == "fog"
 
     def test_no_fog_when_wind_too_high(self, entity, current_coord):
-        self._set(current_coord, RR=0.0, RF=98.0, FF=3.0, SH=0.0, SO=400)
+        self._set(current_coord, RR=0.0, RF=98.0, FF=3.0, SO=400)
         assert entity.condition != "fog"
 
     def test_cloudy_when_no_sunshine(self, entity, current_coord):
         # SO = 0 → cloud_fraction = 1.0 ≥ 0.875
-        self._set(current_coord, RR=0.0, RF=50.0, FF=5.0, SH=0.0, SO=0)
+        self._set(current_coord, RR=0.0, RF=50.0, FF=5.0, SO=0)
         assert entity.condition == "cloudy"
 
     def test_windy_variant_when_overcast_and_windy(self, entity, current_coord):
-        self._set(current_coord, RR=0.0, RF=50.0, FF=11.0, SH=0.0, SO=0)
+        self._set(current_coord, RR=0.0, RF=50.0, FF=11.0, SO=0)
         assert entity.condition == "windy-variant"
 
     def test_partlycloudy_when_moderate_cloud_cover(self, entity, current_coord):
         # SO = 200 → cloud_fraction = 1 - 200/600 ≈ 0.667 (between 0.5 and 0.875)
-        self._set(current_coord, RR=0.0, RF=50.0, FF=2.0, SH=0.0, SO=200)
+        self._set(current_coord, RR=0.0, RF=50.0, FF=2.0, SO=200)
         assert entity.condition == "partlycloudy"
 
     def test_windy_when_clear_and_strong_wind(self, entity, current_coord):
         # SO = 400 → cloud_fraction ≈ 0.333 < 0.5; no cloud condition; strong wind
-        self._set(current_coord, RR=0.0, RF=50.0, FF=11.0, SH=0.0, SO=400)
+        self._set(current_coord, RR=0.0, RF=50.0, FF=11.0, SO=400)
         assert entity.condition == "windy"
 
     def test_day_night_returned_for_clear_sky(self, entity, current_coord):
-        self._set(current_coord, RR=0.0, RF=50.0, FF=2.0, SH=0.0, SO=400)
+        self._set(current_coord, RR=0.0, RF=50.0, FF=2.0, SO=400)
         cond = entity.condition
         assert cond in ("sunny", "clear-night")
 
@@ -263,7 +273,7 @@ class TestSunshineProxyAtLowSun:
         self, entity, current_coord, forecast_coord, forecast_tcc, expected
     ):
         """Nachts mit SO = 0: Die Bewölkung kommt aus der laufenden Vorhersagestunde."""
-        current_coord.data = {"RR": 0.0, "RF": 60.0, "FF": 2.0, "SH": 0.0, "SO": 0.0}
+        current_coord.data = {"RR": 0.0, "RF": 60.0, "FF": 2.0, "SO": 0.0}
         forecast_coord.data = [_future_entry(hours_ahead=0, tcc=forecast_tcc)]
         entity._is_daytime = lambda: False
 
@@ -287,7 +297,7 @@ class TestSunshineProxyAtLowSun:
 
     @pytest.mark.usefixtures("sun_low")
     def test_nowcast_night_current_condition_uses_nwp_cloud_cover(self, current_coord):
-        current_coord.data = {"RR": 0.0, "RF": 60.0, "FF": 2.0, "SH": 0.0, "SO": 0.0}
+        current_coord.data = {"RR": 0.0, "RF": 60.0, "FF": 2.0, "SO": 0.0}
         nowcast_coord = MagicMock()
         dt = datetime.now(timezone.utc) + timedelta(minutes=15)
         nowcast_coord.data = [{"datetime": dt.isoformat(), "t2m": 5.0}]
@@ -2231,3 +2241,95 @@ class TestAddedToHass:
         await ent.async_added_to_hass()
 
         forecast_coord.async_add_listener.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Niederschlagsart der aktuellen Condition: Nowcast-pt, Gewitter-sy, Temperatur
+# ---------------------------------------------------------------------------
+
+def _stamp(minutes: float) -> str:
+    return (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+
+
+def _precip_entity(current_coord, *, pt=None, pt_age_min=0.0, sy=None):
+    """NWP-Entität mit optionalem Nowcast-Koordinator (pt) und NWP-sy der laufenden Stunde."""
+    nwp = MagicMock()
+    nwp.data = [] if sy is None else [{"datetime": _stamp(-10), "sy": sy}]
+    coords = {"nwp-v2-1h-1km": nwp}
+    if pt is not None:
+        nowcast = MagicMock()
+        nowcast.data = [{"datetime": _stamp(-pt_age_min), "pt": pt}]
+        coords["nowcast-v1-15min-1km"] = nowcast
+    return GeoSphereWeatherEntity(
+        current_coordinator=current_coord,
+        forecast_coordinator=nwp,
+        entry_id="test_entry",
+        model="nwp-v2-1h-1km",
+        location_name="Test",
+        lon=16.37,
+        all_forecast_coordinators=coords,
+    )
+
+
+@pytest.mark.usefixtures("sun_high")
+class TestPrecipitationKind:
+    def _wet(self, coord, rr=0.5, tl=5.0):
+        coord.data = {"RR": rr, "TL": tl, "RF": 90.0, "FF": 2.0, "SO": 0}
+
+    def test_pt_snow_wins_over_warm_temperature(self, current_coord):
+        self._wet(current_coord, tl=2.5)
+        assert _precip_entity(current_coord, pt=5).condition == "snowy"
+
+    def test_pt_rain_and_snow_gives_snowy_rainy(self, current_coord):
+        self._wet(current_coord, tl=1.5)
+        assert _precip_entity(current_coord, pt=7).condition == "snowy-rainy"
+
+    def test_pt_freezing_rain_gives_snowy_rainy(self, current_coord):
+        self._wet(current_coord, tl=-2.0)
+        assert _precip_entity(current_coord, pt=3).condition == "snowy-rainy"
+
+    def test_pt_rain_stays_rain_when_cold(self, current_coord):
+        self._wet(current_coord, tl=0.0)
+        assert _precip_entity(current_coord, pt=1).condition == "rainy"
+
+    def test_pt_rain_heavy_gives_pouring(self, current_coord):
+        self._wet(current_coord, rr=1.5, tl=8.0)
+        assert _precip_entity(current_coord, pt=1).condition == "pouring"
+
+    def test_pt_no_precipitation_falls_back_to_temperature(self, current_coord):
+        # Station misst Niederschlag, Nowcast meldet 255 → Art aus TL
+        self._wet(current_coord, tl=0.0)
+        assert _precip_entity(current_coord, pt=255).condition == "snowy"
+
+    def test_unknown_pt_code_falls_back_to_temperature(self, current_coord):
+        self._wet(current_coord, tl=6.0)
+        assert _precip_entity(current_coord, pt=42).condition == "rainy"
+
+    def test_stale_nowcast_step_is_ignored(self, current_coord):
+        # Schritt 40 min alt → kein pt, Art aus TL (warm → Regen)
+        self._wet(current_coord, tl=6.0)
+        assert _precip_entity(current_coord, pt=5, pt_age_min=40).condition == "rainy"
+
+    def test_thunder_symbol_gives_lightning_rainy(self, current_coord):
+        self._wet(current_coord, tl=12.0)
+        assert _precip_entity(current_coord, sy=27).condition == "lightning-rainy"
+
+    def test_cold_snow_outranks_thunder_symbol(self, current_coord):
+        self._wet(current_coord, tl=0.5)
+        assert _precip_entity(current_coord, pt=5, sy=31).condition == "snowy"
+
+    def test_cold_rain_and_snow_loses_to_thunder(self, current_coord):
+        self._wet(current_coord, tl=0.5)
+        assert _precip_entity(current_coord, pt=7, sy=29).condition == "lightning-rainy"
+
+    def test_warm_pt_snow_loses_to_thunder(self, current_coord):
+        self._wet(current_coord, tl=3.0)
+        assert _precip_entity(current_coord, pt=5, sy=28).condition == "lightning-rainy"
+
+    def test_thunder_symbol_without_precipitation_is_ignored(self, current_coord):
+        current_coord.data = {"RR": 0.0, "TL": 15.0, "RF": 50.0, "FF": 2.0, "SO": 600}
+        assert _precip_entity(current_coord, sy=27).condition != "lightning-rainy"
+
+    def test_non_thunder_symbol_keeps_rain(self, current_coord):
+        self._wet(current_coord, tl=10.0)
+        assert _precip_entity(current_coord, sy=9).condition == "rainy"

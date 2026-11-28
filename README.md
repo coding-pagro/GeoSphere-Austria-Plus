@@ -38,12 +38,12 @@ Die Integration fragt die TAWES-Station alle **10 Minuten** ab – dieselbe Anfr
 | Humidity | RF | % |
 | Wind Direction | DD | ° |
 | Wind Speed | FF | m/s |
-| Wind Gust | FX | m/s |
+| Wind Gust | FFX | m/s |
 | Pressure | P | hPa |
 | Pressure (Reduced) | PRED | hPa |
 | Precipitation | RR | mm |
 | Sunshine Duration | SO | s / 10 min |
-| Snow Height | SH | cm |
+| Snow Height | SCHNEE | cm |
 | Global Radiation | GLOW | W/m² |
 | **Soil Temperature (10 cm)** | **TB1** | **°C** |
 
@@ -138,17 +138,20 @@ Die Condition wird aus den TAWES-Echtzeitdaten abgeleitet (Priorität höchste z
 
 | Priorität | Bedingung | Quelle |
 |---|---|---|
-| 1 | `snowy-rainy` (Schneeregen) | SH > 0,1 cm + RR ≥ 0,2 mm/10min |
-| 2 | `pouring` (Starkregen) | RR ≥ 1 mm/10min |
-| 3 | `rainy` (Regen) | RR ≥ 0,2 mm/10min |
-| 4 | `snowy` (Schnee) | SH > 0,1 cm |
-| 5 | `fog` (Nebel) | RF ≥ 97 % + FF < 2 m/s |
-| 6 | `cloudy` / `windy-variant` | SO < 12,5 % der möglichen Sonnenscheindauer |
-| 7 | `partlycloudy` | SO < 50 % |
-| 8 | `windy` | FF ≥ 10 m/s |
-| 9 | `sunny` / `clear-night` | Default |
+| 1 | `snowy` (Schnee) | RR ≥ 0,2 mm/10min + Nowcast-pt 5, oder TL ≤ 1 °C ohne pt-Art |
+| 2 | `lightning-rainy` (Gewitter) | RR ≥ 0,2 mm/10min + NWP-Symbol der laufenden Stunde 26–32 |
+| 3 | `snowy-rainy` (Schneeregen) | RR ≥ 0,2 mm/10min + Nowcast-pt 7 (Schnee und Regen) oder 3 (gefrierender Regen) |
+| 4 | `pouring` (Starkregen) | RR ≥ 1 mm/10min |
+| 5 | `rainy` (Regen) | RR ≥ 0,2 mm/10min |
+| 6 | `fog` (Nebel) | RF ≥ 97 % + FF < 2 m/s |
+| 7 | `cloudy` / `windy-variant` | SO < 12,5 % der möglichen Sonnenscheindauer |
+| 8 | `partlycloudy` | SO < 50 % |
+| 9 | `windy` | FF ≥ 10 m/s |
+| 10 | `sunny` / `clear-night` | Default |
 
-Die Sonnenscheindauer (SO) sagt nur etwas über die Bewölkung aus, solange die Sonne mindestens 5° über dem Horizont steht; darunter ist sie auch bei klarem Himmel null. Nachts, in der Dämmerung oder an Stationen ohne SO-Messung kommt die Bewölkung für Priorität 6 und 7 deshalb aus der laufenden Vorhersagestunde. Abschattung durch Berge erkennt die Integration nicht: Liegt die Station im Tal im Schatten, kann sie trotz klarem Himmel `cloudy` melden.
+Ob es gerade Niederschlag gibt, entscheidet die Station (RR). Die **Art** kommt aus dem Niederschlagstyp `pt` des laufenden Nowcast-Schritts (nur wenn das Nowcast-Modell konfiguriert ist): 5 Schnee, 7 Schnee und Regen, 3 gefrierender Regen, 1 Regen. Nennt `pt` keine Art (kein Nowcast, Schritt älter als 15 min, 255 trotz gemessenem Niederschlag), trennt die Lufttemperatur: bis 1 °C Schnee, darüber Regen; ohne Temperatur gilt Regen. Die Schneehöhe (`SCHNEE`) fließt nicht ein, denn sie misst liegenden Schnee, nicht Schneefall. Gewitter erkennt keine Messung; es kommt aus dem GeoSphere-Symbol `sy` der laufenden NWP-Stunde und nur, solange die Station Niederschlag misst. Kalter Schnee hat Vorrang vor einem Gewittersymbol, weil `lightning-rainy` Regen zeigt.
+
+Die Sonnenscheindauer (SO) sagt nur etwas über die Bewölkung aus, solange die Sonne mindestens 5° über dem Horizont steht; darunter ist sie auch bei klarem Himmel null. Nachts, in der Dämmerung oder an Stationen ohne SO-Messung kommt die Bewölkung für Priorität 7 und 8 deshalb aus der laufenden Vorhersagestunde. Abschattung durch Berge erkennt die Integration nicht: Liegt die Station im Tal im Schatten, kann sie trotz klarem Himmel `cloudy` melden.
 
 Ist keine TAWES-Station konfiguriert, werden alle aktuellen Werte (Condition, Temperatur, Feuchte, Wind, Niederschlag) aus dem ersten verfügbaren Vorhersagepunkt abgeleitet. Der Taupunkt bleibt leer, da die Modelle ihn nicht liefern; beim Nowcast fehlt zusätzlich der Luftdruck.
 
