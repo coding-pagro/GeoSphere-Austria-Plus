@@ -2442,3 +2442,84 @@ class TestParseDt:
 
     def test_z_suffix_is_utc(self):
         assert _parse_dt("2026-11-28T06:00:00Z") == datetime(2026, 11, 28, 6, tzinfo=timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# Abgelaufener Cache (#74): coordinator.data behält nach einem Fehler den
+# alten Wert, gültig ist er nur bei last_update_success.
+# ---------------------------------------------------------------------------
+
+class TestStaleCoordinatorData:
+    _STALE_TAWES = {"TL": 30.0, "RF": 99.0, "RR": 5.0, "FF": 0.5, "SO": 0}
+
+    def test_stale_tawes_values_not_used(self, entity, current_coord, forecast_coord):
+        current_coord.data = dict(self._STALE_TAWES)
+        current_coord.last_update_success = False
+        forecast_coord.data = [_future_entry(hours_ahead=0, t2m=12.0, rh2m=70.0)]
+
+        assert entity.native_temperature == 12.0
+        assert entity.humidity == 70.0
+        assert entity.native_dew_point is None
+
+    def test_stale_tawes_condition_falls_back_to_forecast(
+        self, entity, current_coord, forecast_coord
+    ):
+        current_coord.data = dict(self._STALE_TAWES)  # wäre "pouring"
+        current_coord.last_update_success = False
+        forecast_coord.data = [_future_entry(hours_ahead=0, sy=1)]
+
+        with patch.object(entity, "_is_daytime", return_value=True):
+            assert entity.condition == "sunny"
+
+    def test_valid_tawes_values_used(self, entity, current_coord, forecast_coord):
+        current_coord.data = dict(self._STALE_TAWES)
+        current_coord.last_update_success = True
+        forecast_coord.data = [_future_entry(hours_ahead=0, t2m=12.0)]
+
+        assert entity.native_temperature == 30.0
+        with patch.object(entity, "_nwp_sy_now", return_value=None), \
+             patch.object(entity, "_nowcast_pt_now", return_value=None):
+            assert entity.condition == "pouring"
+
+    def test_stale_tawes_sunshine_ignored(self, entity, current_coord):
+        current_coord.data = {"SO": 0}
+        current_coord.last_update_success = False
+        with patch.object(entity, "_sunshine_is_measurable", return_value=True):
+            assert entity._sunshine_cloud_fraction() is None
+
+    def test_stale_open_meteo_not_merged(self, forecast_coord):
+        om = _om_coordinator([_om_day(i) for i in range(14)])
+        om.last_update_success = False
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=None,
+            forecast_coordinator=forecast_coord,
+            entry_id="x",
+            model="nwp-v2-1h-1km",
+            location_name="Test",
+            lon=16.37,
+            open_meteo_coordinator=om,
+            open_meteo_forecast_days=14,
+        )
+        forecast_coord.data = []
+
+        assert "Open-Meteo" not in ent.attribution
+        assert ent._build_daily_forecasts() == []
+
+    def test_stale_other_model_not_used(self, current_coord):
+        nwp = MagicMock()
+        nwp.data = [_future_entry(hours_ahead=0, sy=27)]
+        nwp.last_update_success = False
+        nowcast = MagicMock()
+        nowcast.data = []
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=current_coord,
+            forecast_coordinator=nowcast,
+            entry_id="x",
+            model="nowcast-v1-15min-1km",
+            location_name="Test",
+            lon=16.37,
+            all_forecast_coordinators={"nwp-v2-1h-1km": nwp, "nowcast-v1-15min-1km": nowcast},
+        )
+
+        assert ent._model_data("nwp") == []
+        assert ent._prepare_nowcast_tcc_context()[0] is None

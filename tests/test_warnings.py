@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import pytest
-from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 
@@ -235,7 +235,13 @@ class TestWarningSensorIconTranslations:
 # GeoSphereWarningSensor – extra_state_attributes
 # ---------------------------------------------------------------------------
 
-def _warning(type_id=1, level=2, begin=1679896800, end=1679932800,
+# Laufende Warnung: begonnen vor einer Stunde, endet in sechs Stunden.
+_NOW_TS = int(datetime.now(timezone.utc).timestamp())
+_BEGIN_TS = _NOW_TS - 3600
+_END_TS = _NOW_TS + 6 * 3600
+
+
+def _warning(type_id=1, level=2, begin=_BEGIN_TS, end=_END_TS,
              text="Sturmwarnung", effects="Äste", recommendations="Vorsicht"):
     return {
         "type_id": type_id, "level": level,
@@ -271,10 +277,10 @@ class TestWarningSensorAttributes:
             assert attrs["type"] == WARNING_TYPES[type_id]
 
     def test_begin_end_converted_to_iso(self):
-        sensor = _make_sensor(warnings=[_warning(begin=1679896800, end=1679932800)])
+        sensor = _make_sensor(warnings=[_warning(begin=_BEGIN_TS, end=_END_TS)])
         attrs = sensor.extra_state_attributes["warnings"][0]
-        expected_begin = datetime.fromtimestamp(1679896800, tz=timezone.utc).isoformat()
-        expected_end = datetime.fromtimestamp(1679932800, tz=timezone.utc).isoformat()
+        expected_begin = datetime.fromtimestamp(_BEGIN_TS, tz=timezone.utc).isoformat()
+        expected_end = datetime.fromtimestamp(_END_TS, tz=timezone.utc).isoformat()
         assert attrs["begin"] == expected_begin
         assert attrs["end"] == expected_end
 
@@ -328,3 +334,51 @@ class TestWarningSensorMetadata:
     def test_device_info_name(self):
         sensor = _make_sensor()
         assert sensor._attr_device_info["name"] == "WIEN HOHE WARTE"
+
+
+# ---------------------------------------------------------------------------
+# GeoSphereWarningSensor – abgelaufene Warnungen (#74)
+# ---------------------------------------------------------------------------
+
+class TestWarningSensorExpiredWarnings:
+    """Liefert der Coordinator bei einem Ausfall den Cache weiter, dürfen
+    Warnungen, deren Ende erreicht ist, nicht mehr zählen."""
+
+    def test_expired_warning_not_counted(self):
+        sensor = _make_sensor(warnings=[_warning(level=3, end=_NOW_TS - 60)])
+        assert sensor.native_value == 0
+
+    def test_expired_warning_not_in_attributes(self):
+        sensor = _make_sensor(warnings=[_warning(level=3, end=_NOW_TS - 60)])
+        assert sensor.extra_state_attributes == {"warnings": []}
+
+    def test_only_active_warnings_drive_level(self):
+        sensor = _make_sensor(warnings=[
+            _warning(type_id=1, level=3, end=_NOW_TS - 60),
+            _warning(type_id=2, level=1),
+        ])
+        assert sensor.native_value == 1
+        attrs = sensor.extra_state_attributes["warnings"]
+        assert [w["level"] for w in attrs] == [1]
+
+    def test_upcoming_warning_counted(self):
+        """Kommende Warnungen (Beginn in der Zukunft) bleiben wie bisher aktiv."""
+        sensor = _make_sensor(warnings=[_warning(level=2, begin=_NOW_TS + 3600, end=_END_TS)])
+        assert sensor.native_value == 2
+
+    def test_warning_without_end_counted(self):
+        sensor = _make_sensor(warnings=[_warning(level=2, end=None)])
+        assert sensor.native_value == 2
+
+    def test_warning_expires_while_cache_is_served(self):
+        """Gleiche Daten, später abgefragt: Nach Ablauf zählt die Warnung nicht mehr."""
+        sensor = _make_sensor(warnings=[_warning(level=2, end=_NOW_TS + 60)])
+        assert sensor.native_value == 2
+        later = datetime.now(timezone.utc) + timedelta(minutes=5)
+        with patch(
+            "custom_components.geosphere_austria_plus.sensor.datetime",
+            wraps=datetime,
+        ) as mock_dt:
+            mock_dt.now.return_value = later
+            assert sensor.native_value == 0
+

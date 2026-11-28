@@ -140,6 +140,18 @@ def _parse_dt(ts: Any) -> datetime | None:
     return dt if dt.tzinfo is not None else None
 
 
+def _valid_data(coord: Any) -> Any:
+    """Daten eines Coordinators, solange sein letzter Abruf gültig war, sonst None.
+
+    Nach einem Fehler (auch nach Ablauf des Last-known-good-Caches) behält
+    coordinator.data den alten Wert; nur last_update_success zeigt, dass er
+    nicht mehr gilt.
+    """
+    if coord is None or not coord.last_update_success:
+        return None
+    return coord.data
+
+
 def _coerce_sy(sy: Any) -> int | None:
     """Coerce a raw sy value to int. Returns None for invalid or missing values."""
     if sy is None:
@@ -349,7 +361,7 @@ class GeoSphereWeatherEntity(
 
     @property
     def attribution(self) -> str | None:
-        if self._open_meteo_coordinator is not None and self._open_meteo_coordinator.data:
+        if _valid_data(self._open_meteo_coordinator):
             return f"{ATTRIBUTION}. {OPEN_METEO_ATTRIBUTION}"
         return ATTRIBUTION
 
@@ -359,9 +371,11 @@ class GeoSphereWeatherEntity(
 
     @property
     def _current(self) -> dict[str, Any]:
-        if self._current_coordinator is None:
-            return {}
-        return self._current_coordinator.data or {}
+        return cast("dict[str, Any]", _valid_data(self._current_coordinator) or {})
+
+    @property
+    def _open_meteo_data(self) -> list[dict[str, Any]]:
+        return cast("list[dict[str, Any]]", _valid_data(self._open_meteo_coordinator) or [])
 
     @property
     def _forecast_raw(self) -> list[dict[str, Any]]:
@@ -483,7 +497,7 @@ class GeoSphereWeatherEntity(
 
     @property
     def condition(self) -> str | None:
-        if self._current_coordinator is not None and self._current_coordinator.data:
+        if self._current:
             return self._condition_from_tawes()
         return self._condition_from_forecast()
 
@@ -557,8 +571,9 @@ class GeoSphereWeatherEntity(
         if family in self._model:
             return self._forecast_raw
         for name, coord in self._all_forecast_coordinators.items():
-            if family in name and coord.data:
-                return coord.data
+            data = _valid_data(coord)
+            if family in name and data:
+                return cast("list[dict[str, Any]]", data)
         return []
 
     def _nowcast_pt_now(self) -> int | None:
@@ -629,9 +644,7 @@ class GeoSphereWeatherEntity(
         None auch bei zu tiefer Sonne: Dann ist SO bei jedem Himmel 0 und
         ergäbe volle Bewölkung.
         """
-        if self._current_coordinator is None or not self._current_coordinator.data:
-            return None
-        so = self._current_coordinator.data.get("SO")
+        so = self._current.get("SO")
         if so is None or not self._sunshine_is_measurable():
             return None
         return 1.0 - min(float(so) / _SUN_SECONDS_MAX, 1.0)
@@ -908,7 +921,8 @@ class GeoSphereWeatherEntity(
         # --- Without Open-Meteo data: original behaviour (max 7 GeoSphere days) ---
         # Also applies while Open-Meteo has not delivered yet: incomplete
         # GeoSphere days must not be dropped when nothing can replace them.
-        if self._open_meteo_coordinator is None or not self._open_meteo_coordinator.data:
+        om_data = self._open_meteo_data
+        if not om_data:
             return [gs_days[k] for k in sorted(gs_days.keys())[:7]]
 
         # --- With Open-Meteo: drop incomplete GeoSphere days, then merge ---
@@ -927,7 +941,7 @@ class GeoSphereWeatherEntity(
 
         # Build Open-Meteo day lookup keyed by YYYY-MM-DD
         om_days: dict[str, dict[str, Any]] = {}
-        for om_entry in (self._open_meteo_coordinator.data or []):
+        for om_entry in om_data:
             dt_str = om_entry.get("datetime", "")
             try:
                 om_key = datetime.fromisoformat(dt_str).strftime("%Y-%m-%d")
@@ -965,8 +979,7 @@ class GeoSphereWeatherEntity(
         for name, coord in self._all_forecast_coordinators.items():
             if "nwp" not in name:
                 continue
-            if coord.data:
-                nwp_data = coord.data
+            nwp_data = cast("list[dict[str, Any]] | None", _valid_data(coord)) or None
             break
 
         # TAWES-tcc-Proxy aus aktueller Sonnenscheindauer (konstant pro Build)

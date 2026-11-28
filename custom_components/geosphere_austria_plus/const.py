@@ -45,6 +45,15 @@ FORECAST_UPDATE_INTERVAL = 60   # Minuten
 WARNINGS_UPDATE_INTERVAL = 15   # Minuten
 AIR_QUALITY_UPDATE_INTERVAL = 60  # Minuten (Modell aktualisiert stündlich)
 
+# Höchstalter des Last-known-good-Caches (Minuten): Bis dahin überbrückt ein
+# Coordinator API-Fehler mit den letzten Daten, danach meldet er den Fehler
+# und seine Entitäten werden „nicht verfügbar".
+CURRENT_MAX_CACHE_AGE = 60        # TAWES-Messwerte veralten schnell
+WARNINGS_MAX_CACHE_AGE = 120      # Warnungen können jederzeit enden oder neu kommen
+AIR_QUALITY_MAX_CACHE_AGE = 360   # stündliche Reihe, deckt mehrere Stunden ab
+FORECAST_MAX_CACHE_AGE = 360      # ~60 h Vorhersage, Modelllauf alle 3 h
+OPEN_METEO_MAX_CACHE_AGE = 1440   # Tagesverlängerung ab Tag 3, ändert sich langsam
+
 # GeoSphere API
 API_BASE = "https://dataset.api.hub.geosphere.at/v1"
 WARNINGS_API_BASE = "https://warnungen.zamg.at/wsapp/api"

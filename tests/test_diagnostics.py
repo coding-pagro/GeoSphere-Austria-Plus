@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import types
+from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
@@ -170,3 +171,35 @@ class TestDiagnosticsCoordinatorSnapshot:
         assert DATA_CURRENT not in result["coordinators"]
         assert DATA_WARNINGS not in result["coordinators"]
         assert DATA_AIR_QUALITY not in result["coordinators"]
+
+    @pytest.mark.asyncio
+    async def test_data_age_and_cache_state(self):
+        """Datenalter, Höchstalter und Cache-Auslieferung je Coordinator (#74)."""
+        entry = _make_entry(data={CONF_LATITUDE: 48.21, CONF_LONGITUDE: 16.37})
+        coord = _make_coordinator_stub("current", {"TL": 20.0})
+        coord.data_age = timedelta(minutes=25, seconds=3)
+        coord._max_cache_age = timedelta(minutes=60)
+        coord._serving_cache = True
+        hass = _make_hass({DATA_CURRENT: coord})
+
+        result = await async_get_config_entry_diagnostics(hass, entry)
+
+        snap = result["coordinators"][DATA_CURRENT]
+        assert snap["data_age_seconds"] == 1503
+        assert snap["max_cache_age_seconds"] == 3600
+        assert snap["serving_cached_data"] is True
+
+    @pytest.mark.asyncio
+    async def test_data_age_none_before_first_success(self):
+        entry = _make_entry(data={CONF_LATITUDE: 48.21, CONF_LONGITUDE: 16.37})
+        coord = _make_coordinator_stub("current", None)
+        coord.data_age = None
+        coord._serving_cache = False
+        hass = _make_hass({DATA_CURRENT: coord})
+
+        result = await async_get_config_entry_diagnostics(hass, entry)
+
+        snap = result["coordinators"][DATA_CURRENT]
+        assert snap["data_age_seconds"] is None
+        assert snap["serving_cached_data"] is False
+

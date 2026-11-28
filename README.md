@@ -26,7 +26,7 @@ Custom Integration für Home Assistant mit vollständiger **Wetterbedingungen (C
 | **Luftqualitätsindex (NO₂, O₃, PM10, PM2.5 + AQI)** | ✅ |
 | **UV-Index (Open-Meteo-Tagesverlängerung)** als Forecast-Attribut | ✅ |
 | 0–3 Vorhersagemodelle pro Station wählbar | ✅ |
-| **Robust gegen API-Ausfälle** (Last-known-good-Cache + Fibonacci-Backoff-Retry) | ✅ |
+| **Robust gegen API-Ausfälle** (zeitlich begrenzter Last-known-good-Cache + Fibonacci-Backoff-Retry) | ✅ |
 | Keine API-Key erforderlich | ✅ |
 
 ### TAWES-Sensoren
@@ -189,9 +189,25 @@ Zusätzlich zu den HA-Standardfeldern (Temperatur, Niederschlag, Wind, Böen, Lu
 
 ## Robustheit gegen API-Ausfälle
 
-Die GeoSphere-API ist gelegentlich nicht erreichbar. Damit Sensoren nicht für Stunden auf *„nicht verfügbar"* fallen, hat jeder Coordinator einen **Last-known-good-Cache**: Bei einem temporären API-Fehler werden die zuletzt erfolgreichen Daten weiter geliefert (eingefroren bis zum nächsten erfolgreichen Refresh).
+Die GeoSphere-API ist gelegentlich nicht erreichbar. Damit Sensoren bei kurzen Ausfällen nicht auf *„nicht verfügbar"* fallen, hat jeder Coordinator einen **Last-known-good-Cache**: Bei einem API-Fehler werden die zuletzt erfolgreichen Daten weiter geliefert (eingefroren bis zum nächsten erfolgreichen Refresh).
 
-Zusätzlich planen die Coordinatoren bei einem Fehler beschleunigte Wiederholversuche mit Fibonacci-Abständen: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (Maximum). Sobald die API wieder antwortet, fällt der Backoff zurück auf das reguläre Polling-Intervall (10 min für TAWES, 60 min für Vorhersage).
+Der Cache gilt nur begrenzt. Ist der letzte erfolgreiche Abruf älter als die Grenze der Datenquelle, meldet der Coordinator den Fehler und die Entitäten werden *„nicht verfügbar"*, statt alte Werte als aktuell anzuzeigen:
+
+| Datenquelle | Höchstalter des Caches |
+|---|---|
+| TAWES (aktuelle Messwerte) | **60 min** |
+| Wetterwarnungen | **2 h** |
+| Luftqualität | **6 h** |
+| Vorhersage (NWP/Ensemble/Nowcast) | **6 h** |
+| Open-Meteo (Tagesverlängerung) | **24 h** |
+
+Fällt TAWES aus, zeigt die Wetterentität die Werte und die Bedingung des ersten Vorhersagepunkts, wie ohne konfigurierte Station. Fällt Open-Meteo aus, endet die Tagesvorhersage mit den GeoSphere-Tagen. Auch innerhalb der Grenze zählt der Warnsensor nur Warnungen, deren Ende noch nicht erreicht ist, und die Luftqualitäts-Sensoren liefern keinen Wert mehr, sobald die Reihe keinen aktuellen Zeitschritt enthält.
+
+Zusätzlich planen die Coordinatoren bei einem Fehler beschleunigte Wiederholversuche mit Fibonacci-Abständen: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (Maximum). Sie laufen auch nach Ablauf der Grenze weiter; der erste erfolgreiche Abruf macht die Entitäten wieder verfügbar. Sobald die API wieder antwortet, fällt der Backoff zurück auf das reguläre Polling-Intervall (10 min für TAWES, 60 min für Vorhersage).
+
+Die Diagnose zeigt je Coordinator das Alter der Daten (`data_age_seconds`), die Grenze (`max_cache_age_seconds`) und ob gerade der Cache ausgeliefert wird (`serving_cached_data`).
+
+Die zeitliche Begrenzung der Rückfallwerte ist inspiriert von [GeoSphere Austria Next](https://github.com/slettmayer/ha-geosphere-next/blob/main/docs/tech/ARCHITECTURE.md) von [slettmayer](https://github.com/slettmayer), das Vorhersage, Ensemble und INCA-Niederschlag jeweils nur für eine begrenzte Zeit weiterverwendet. Die Umsetzung in Plus ist eigenständig.
 
 Schlägt schon der erste Abruf nach dem Start fehl, gibt es noch keine Daten zum Überbrücken. Die betroffenen Sensoren (TAWES, Warnungen, Luftqualität) sind dann *„nicht verfügbar"* und liefern Werte, sobald der nächste reguläre Abruf gelingt. Scheitert der erste Abruf der Vorhersage, wiederholt Home Assistant die Einrichtung von selbst.
 
@@ -209,7 +225,7 @@ Die Integration ist ein reines **Cloud-Polling**-Modul — sie hält keine offen
 | Luftqualität (chem-v2-1h-3km) | **60 Minuten** | Modell publiziert stündlich |
 | Open-Meteo (optional) | **60 Minuten** | Tagesverlängerung |
 
-Bei API-Fehlern liefern alle Koordinatoren die letzten erfolgreichen Daten weiter und versuchen einen beschleunigten Refresh mit Fibonacci-Backoff (siehe [Robustheit](#robustheit-gegen-api-ausfälle)).
+Bei API-Fehlern liefern alle Koordinatoren die letzten erfolgreichen Daten bis zu einem Höchstalter weiter und versuchen einen beschleunigten Refresh mit Fibonacci-Backoff (siehe [Robustheit](#robustheit-gegen-api-ausfälle)).
 
 ---
 
@@ -283,14 +299,14 @@ automation:
 
 | Symptom | Ursache | Lösung |
 |---|---|---|
-| Sensoren bleiben auf "Nicht verfügbar" | API hat noch keinen erfolgreichen Refresh geschafft | Im Log nach `geosphere_austria_plus` filtern; der nächste Versuch folgt automatisch im regulären Abrufintervall (10 bis 60 min) |
+| Sensoren bleiben auf "Nicht verfügbar" | API hat noch keinen erfolgreichen Refresh geschafft, oder der Ausfall dauert länger als das Höchstalter des Caches | Im Log nach `geosphere_austria_plus` filtern; der nächste Versuch folgt automatisch im regulären Abrufintervall (10 bis 60 min) |
 | Wetter-Entität fehlt | 0 Modelle in Konfiguration ausgewählt | In Optionen mindestens ein Forecast-Modell wählen |
 | TAWES-Sensoren fehlen | Keine TAWES-Station konfiguriert | In Optionen Station auswählen |
 | Forecast hat keine Daten | API-Modell antwortet zu langsam beim ersten Setup | Integration neu laden — `ConfigEntryNotReady` triggert automatischen Retry |
 | "Pressure (Reduced)" / "Global Radiation" / "Snow Height" / "Sunshine Duration" fehlen | Standardmäßig deaktiviert seit v2.10 | Im Entity-Register aktivieren (Einstellungen → Geräte & Dienste → Entität → Aktivieren) |
 | Repair-Hinweis "Veraltete Einzel-Modell-Konfiguration" | Eintrag stammt aus älterer Plugin-Version | In den Optionen einmal speichern → migriert automatisch |
 
-Für tiefergehende Analyse: **Einstellungen → Geräte & Dienste → GeoSphere Austria Plus → Diagnose herunterladen** liefert ein JSON mit Coordinator-Status, Retry-Counter und Endpunkt-Erreichbarkeit (ohne präzise Koordinaten).
+Für tiefergehende Analyse: **Einstellungen → Geräte & Dienste → GeoSphere Austria Plus → Diagnose herunterladen** liefert ein JSON mit Coordinator-Status, Datenalter, Retry-Counter und Endpunkt-Erreichbarkeit (ohne präzise Koordinaten).
 
 ---
 
