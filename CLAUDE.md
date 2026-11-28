@@ -15,7 +15,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`.
 ### Data Flow
 
 1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings and air quality in `config_flow.py`
-2. `__init__.py` creates up to four coordinators (current, forecast×N, warnings, air quality) and registers the weather entity plus sensors
+2. `__init__.py` creates up to five coordinator kinds (current, forecast×N, warnings, air quality, Open-Meteo) and registers the weather entity plus sensors
 3. **`GeoSphereCurrentCoordinator`** (`coordinator.py`) — fetches real-time TAWES station data every **10 minutes**. Optional; only created if a station is configured.
 4. **`GeoSphereForecastCoordinator`** (`coordinator.py`) — fetches forecast data for the configured coordinates every **60 minutes**. One instance per selected model (NWP / Ensemble / Nowcast).
 5. **`GeoSphereWarningsCoordinator`** (`coordinator.py`) — fetches active weather warnings every **15 minutes** from `warnungen.zamg.at`.
@@ -25,8 +25,9 @@ All integration code lives in `custom_components/geosphere_austria_plus/`.
 
 ### Resilience layer
 
-All four coordinators inherit a `_RetryMixin` that:
+All five coordinator classes inherit a `_RetryMixin` that:
 - caches the last-known-good response (`_last_good_data`) so sensors stay at their previous values instead of going `unavailable` on transient API errors
+- serves that cache only up to a per-source maximum age (`*_MAX_CACHE_AGE` in `const.py`: TAWES 60 min, warnings 2 h, Nowcast 2 h, air quality 6 h, NWP/Ensemble 6 h, Open-Meteo 24 h, counted from `_last_good_time`); past it `_retry_on_failure` returns None, the coordinator raises `UpdateFailed` and its entities go `unavailable`. `coordinator.data` still holds the old value then, so the weather entity reads TAWES, Open-Meteo and forecast data only through `_valid_data` (checks `last_update_success`) and returns `None` from `async_forecast_hourly`/`async_forecast_daily` when its primary coordinator failed. The warning sensor drops warnings whose `end` has passed, the air-quality sensors return None once the series has no current step (index cache keyed by data object and hour)
 - on failure, schedules an accelerated retry on a Fibonacci backoff: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (capped at 30 min)
 - on success, cancels any pending retry and resets the backoff counter
 
@@ -37,7 +38,7 @@ Optional sources (TAWES, warnings, air quality, Open-Meteo) keep their coordinat
 | File | Responsibility |
 |------|---------------|
 | `api.py` | Async aiohttp client. Handles three forecast models (NWP, Ensemble, Nowcast), parameter normalisation to internal names/units (`_normalize_v2_params`, `_normalize_nowcast_params`), and 400-error retry with parameter-removal fallback when an API model rejects an unknown parameter. |
-| `coordinator.py` | Four `DataUpdateCoordinator` subclasses + `_RetryMixin` (Fibonacci-backoff retry on transient failures). |
+| `coordinator.py` | Five `DataUpdateCoordinator` subclasses + `_RetryMixin` (Fibonacci-backoff retry on transient failures). |
 | `weather.py` | `WeatherEntity`, condition logic (TAWES + symbol-code `sy`), hourly/daily forecast building, snowlmt/cape/solar_irradiance forecast attributes. |
 | `sensor.py` | TAWES sensors (13 of them, including `soil_temperature_10cm`; TAWES names gust `FFX` and snow depth `SCHNEE` — `FX`/`SH` do not exist), air-quality sensors, AQI aggregation, warning-level sensor with all-warnings attributes. |
 | `config_flow.py` | Config UI, options flow, station validation. |
@@ -99,10 +100,10 @@ Beyond standard HA Forecast fields (`native_temperature`, `native_precipitation`
 
 ## Testing
 
-688 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
+740 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
 
 - `test_api.py` — HTTP client, parameter URL building, GeoJSON parsing, v2 + nowcast normalisation (names, units).
-- `test_coordinator.py` — Fibonacci-backoff retry, last-known-good caching.
+- `test_coordinator.py` — Fibonacci-backoff retry, last-known-good caching, cache maximum age.
 - `test_weather_entity.py` — condition derivation, hourly/daily forecast building, all forecast attributes (snow_altitude, cape, solar_irradiance, wind gust).
 - `test_sensor.py` — sensor descriptions, native_value extraction.
 - `test_conditions.py` — pure `nwp_to_condition` logic, including sy code mapping.

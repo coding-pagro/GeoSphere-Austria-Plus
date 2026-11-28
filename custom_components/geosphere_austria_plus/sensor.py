@@ -367,10 +367,23 @@ class GeoSphereWarningSensor(
         self._attr_unique_id = f"geosphere_plus_{entry_id}_warning_level"
         self._attr_device_info = _make_device_info(entry_id, location_name)
 
+    def _active_warnings(self) -> list[dict[str, Any]]:
+        """Warnungen, deren Ende noch nicht erreicht ist (ohne Ende: aktiv).
+
+        Die API liefert nur laufende und kommende Warnungen; der Filter greift,
+        wenn der Coordinator bei einem Ausfall noch zwischengespeicherte Daten
+        ausliefert.
+        """
+        now = datetime.now(timezone.utc).timestamp()
+        return [
+            w for w in (self.coordinator.data or [])
+            if w.get("end") is None or w["end"] > now
+        ]
+
     @property
     def native_value(self) -> int:
         """Höchste aktive Warnstufe (0 wenn keine Warnungen)."""
-        warnings = self.coordinator.data or []
+        warnings = self._active_warnings()
         if not warnings:
             return 0
         return int(max(w["level"] for w in warnings))
@@ -378,7 +391,7 @@ class GeoSphereWarningSensor(
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Alle aktiven Warnungen als strukturierte Attribute."""
-        warnings = self.coordinator.data or []
+        warnings = self._active_warnings()
         result = []
         for w in warnings:
             entry: dict[str, Any] = {
@@ -413,35 +426,45 @@ class _AirQualityBase(
 
     def __init__(self, coordinator: GeoSphereAirQualityCoordinator) -> None:
         super().__init__(coordinator)
-        # Cache: (id(data), index). Wird invalidiert sobald coordinator.data
-        # ein neues Objekt referenziert (= neuer Update-Zyklus).
-        self._cached_idx: tuple[int, int] | None = None
+        # Cache: (data-Objekt, Stunde, index). Wird invalidiert, sobald
+        # coordinator.data ein neues Objekt referenziert (= neuer Update-Zyklus)
+        # oder eine neue Stunde beginnt — liefert der Coordinator bei einem
+        # Ausfall denselben Cache weiter, rückt der Index trotzdem vor. Die
+        # Stunde als Schlüssel setzt chem-Zeitstempel zur vollen Stunde voraus.
+        self._cached_idx: tuple[Any, datetime, int | None] | None = None
 
-    def _current_index(self) -> int:
+    def _current_index(self) -> int | None:
         """Index des ersten aktuellen/zukünftigen Vorhersagepunkts.
+
+        None, wenn die Reihe keinen solchen Zeitschritt mehr enthält (alle
+        Zeitstempel mindestens eine Stunde alt, z. B. nach längerem API-Ausfall).
 
         Innerhalb eines Update-Zyklus wird das Ergebnis gecacht, weil
         `native_value` und `extra_state_attributes` denselben Wert je
         State-Update zweimal anfordern.
         """
         data = self.coordinator.data
-        data_id = id(data)
-        if self._cached_idx is not None and self._cached_idx[0] == data_id:
-            return self._cached_idx[1]
+        now = datetime.now(timezone.utc)
+        hour = now.replace(minute=0, second=0, microsecond=0)
+        if (
+            self._cached_idx is not None
+            and self._cached_idx[0] is data
+            and self._cached_idx[1] == hour
+        ):
+            return self._cached_idx[2]
 
         timestamps: list[str] = (data or {}).get("timestamps", [])
-        now = datetime.now(timezone.utc)
-        idx = 0
+        idx: int | None = None
         for i, ts_str in enumerate(timestamps):
             try:
                 dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
             except ValueError:
                 continue
-            if dt >= now - timedelta(hours=1):
+            if dt > now - timedelta(hours=1):
                 idx = i
                 break
 
-        self._cached_idx = (data_id, idx)
+        self._cached_idx = (data, hour, idx)
         return idx
 
 
@@ -473,7 +496,9 @@ class AirQualitySensor(_AirQualityBase):
         if not values:
             return None
         idx = self._current_index()
-        v = values[idx] if idx < len(values) else values[0]
+        if idx is None or idx >= len(values):
+            return None
+        v = values[idx]
         return round(v, 1) if v is not None else None
 
     @property
@@ -483,6 +508,8 @@ class AirQualitySensor(_AirQualityBase):
         timestamps: list[str] = data.get("timestamps", [])
         values: list[float | None] = data.get(self.entity_description.param, [])
         start = self._current_index()
+        if start is None:
+            return {"forecast": []}
         forecast = [
             {"time": ts, "value": round(v, 1)}
             for ts, v in zip(timestamps[start:start + 24], values[start:start + 24])
@@ -513,6 +540,8 @@ class AirQualityIndexSensor(_AirQualityBase):
         if not data:
             return None
         idx = self._current_index()
+        if idx is None:
+            return None
         indices = []
         for param in AQI_BREAKPOINTS:
             values = data.get(param)
@@ -526,6 +555,8 @@ class AirQualityIndexSensor(_AirQualityBase):
         data = self.coordinator.data or {}
         idx = self._current_index()
         attrs: dict[str, Any] = {}
+        if idx is None:
+            return attrs
         for param, attr_key in _AQI_ATTR_KEY.items():
             values = data.get(param)
             if values and idx < len(values):

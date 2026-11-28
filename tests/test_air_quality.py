@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import types
+from datetime import datetime, timedelta, timezone
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -25,9 +26,12 @@ from custom_components.geosphere_austria_plus.const import AQI_BREAKPOINTS
 # Helpers
 # ---------------------------------------------------------------------------
 
-_TIMESTAMPS = [
-    f"2026-03-31T{h:02d}:00:00+00:00" for h in range(8, 8 + 30)
-]
+# Reihe ab der laufenden Stunde: Die Sensoren liefern nur Werte, solange die
+# Reihe einen aktuellen Zeitschritt enthält.
+# Ungerundeter Start: Der erste Schritt bleibt eine Stunde ab Modulimport aktuell,
+# auch wenn der Lauf eine volle Stunde überquert.
+_T0 = datetime.now(timezone.utc)
+_TIMESTAMPS = [(_T0 + timedelta(hours=h)).isoformat() for h in range(30)]
 
 _SAMPLE_RESPONSE = {
     "timestamps": _TIMESTAMPS,
@@ -258,17 +262,17 @@ class TestAirQualitySensorAttributes:
 
     def test_forecast_contains_time_and_value_keys(self):
         sensor = _make_aq_sensor("no2surf", data={
-            "timestamps": ["2026-03-31T08:00:00+00:00"],
+            "timestamps": _TIMESTAMPS[:1],
             "no2surf": [1.8],
         })
         fc = sensor.extra_state_attributes["forecast"]
         assert len(fc) == 1
-        assert fc[0]["time"] == "2026-03-31T08:00:00+00:00"
+        assert fc[0]["time"] == _TIMESTAMPS[0]
         assert fc[0]["value"] == 1.8
 
     def test_forecast_limited_to_24_entries(self):
         data = {
-            "timestamps": [f"ts_{i}" for i in range(30)],
+            "timestamps": _TIMESTAMPS,
             "no2surf": [float(i) for i in range(30)],
         }
         sensor = _make_aq_sensor("no2surf", data=data)
@@ -277,7 +281,7 @@ class TestAirQualitySensorAttributes:
 
     def test_none_values_skipped(self):
         data = {
-            "timestamps": ["t1", "t2", "t3"],
+            "timestamps": _TIMESTAMPS[:3],
             "no2surf": [1.0, None, 3.0],
         }
         sensor = _make_aq_sensor("no2surf", data=data)
@@ -453,16 +457,15 @@ class TestMicrogramUnit:
 # ---------------------------------------------------------------------------
 
 class TestAirQualityIndexCurrentIndex:
-    def test_returns_zero_when_no_timestamps(self):
+    def test_returns_none_when_no_timestamps(self):
         sensor = _make_aqi_sensor(data={"timestamps": []})
-        assert sensor._current_index() == 0
+        assert sensor._current_index() is None
 
-    def test_returns_zero_when_all_timestamps_in_past(self):
-        from datetime import datetime, timezone, timedelta
+    def test_returns_none_when_all_timestamps_in_past(self):
         past = [(datetime.now(timezone.utc) - timedelta(hours=i + 2)).isoformat()
                 for i in range(5)]
         sensor = _make_aqi_sensor(data={"timestamps": past, "no2surf": [float(i) for i in range(5)]})
-        assert sensor._current_index() == 0
+        assert sensor._current_index() is None
 
     def test_returns_correct_index_for_current_hour(self):
         from datetime import datetime, timezone, timedelta
@@ -522,3 +525,119 @@ class TestAirQualityIndexCurrentIndex:
         # Alle Schadstoffe bei Index 1 sind Stufe 1
         assert attrs["no2_index"] == 1
         assert attrs["o3_index"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Abgelaufene Reihe (#74): kein aktueller Zeitschritt → kein Wert
+# ---------------------------------------------------------------------------
+
+def _past_series(hours: int = 5) -> dict:
+    """Reihe, deren jüngster Zeitstempel zwei Stunden zurückliegt."""
+    now = datetime.now(timezone.utc)
+    timestamps = [(now - timedelta(hours=hours + 1 - i)).isoformat() for i in range(hours)]
+    return {
+        "timestamps": timestamps,
+        "no2surf": [500.0] * hours,
+        "o3surf": [500.0] * hours,
+        "pm10surf": [500.0] * hours,
+        "pm25surf": [500.0] * hours,
+    }
+
+
+class TestAirQualityExpiredSeries:
+    def test_sensor_value_none(self):
+        sensor = _make_aq_sensor("no2surf", data=_past_series())
+        assert sensor.native_value is None
+
+    def test_sensor_forecast_empty(self):
+        sensor = _make_aq_sensor("no2surf", data=_past_series())
+        assert sensor.extra_state_attributes == {"forecast": []}
+
+    def test_index_sensor_value_none(self):
+        sensor = _make_aqi_sensor(data=_past_series())
+        assert sensor.native_value is None
+
+    def test_index_sensor_attributes_empty(self):
+        sensor = _make_aqi_sensor(data=_past_series())
+        assert sensor.extra_state_attributes == {}
+
+    def test_index_advances_with_unchanged_data(self):
+        """Liefert der Coordinator denselben Cache weiter, rückt der Index mit
+        der Uhr vor und endet mit der Reihe."""
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        data = {
+            "timestamps": [(hour0 + timedelta(hours=h)).isoformat() for h in range(3)],
+            "no2surf": [1.0, 2.0, 3.0],
+        }
+        sensor = _make_aq_sensor("no2surf", data=data)
+        assert sensor.native_value == 1.0
+
+        def _at(offset: timedelta):
+            return patch(
+                "custom_components.geosphere_austria_plus.sensor.datetime",
+                wraps=datetime,
+                **{"now.return_value": hour0 + offset},
+            )
+
+        with _at(timedelta(hours=1, minutes=30)):
+            assert sensor.native_value == 2.0
+        with _at(timedelta(hours=2, minutes=50)):
+            # Schritt +1 h liegt mehr als eine Stunde zurück → +2 h ist aktuell
+            assert sensor.native_value == 3.0
+        with _at(timedelta(hours=3, minutes=10)):
+            # Auch der letzte Schritt ist älter als eine Stunde → kein Wert
+            assert sensor.native_value is None
+
+    def test_exact_full_hour_advances_instead_of_caching_previous_hour(self):
+        """Exakt zur vollen Stunde darf der 1 h alte Schritt nicht für die neue
+        Stunde gecacht werden."""
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        data = {
+            "timestamps": [(hour0 + timedelta(hours=h)).isoformat() for h in range(2)],
+            "no2surf": [1.0, 2.0],
+        }
+        sensor = _make_aq_sensor("no2surf", data=data)
+
+        def _at(offset: timedelta):
+            return patch(
+                "custom_components.geosphere_austria_plus.sensor.datetime",
+                wraps=datetime,
+                **{"now.return_value": hour0 + offset},
+            )
+
+        with _at(timedelta(hours=1)):
+            assert sensor.native_value == 2.0
+        with _at(timedelta(hours=1, minutes=30)):
+            assert sensor.native_value == 2.0
+        with _at(timedelta(hours=2)):
+            assert sensor.native_value is None
+
+    def test_index_cache_tracks_data_object_identity(self):
+        """Ein neues data-Dict in derselben Stunde invalidiert den Index-Cache
+        über Objektidentität (is), nicht nur über den Stundenwechsel."""
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        first_data = {
+            "timestamps": [(hour0 - timedelta(hours=1)).isoformat(), hour0.isoformat()],
+            "no2surf": [1.0, 2.0],
+        }
+        second_data = {
+            "timestamps": [hour0.isoformat()],
+            "no2surf": [9.0],
+        }
+        sensor = _make_aq_sensor("no2surf", data=first_data)
+
+        with patch(
+            "custom_components.geosphere_austria_plus.sensor.datetime",
+            wraps=datetime,
+            **{"now.return_value": hour0 + timedelta(minutes=15)},
+        ):
+            assert sensor._current_index() == 1
+            assert sensor.native_value == 2.0
+            assert sensor._cached_idx is not None
+            assert sensor._cached_idx[0] is first_data
+
+            sensor.coordinator.data = second_data
+            assert sensor._current_index() == 0
+            assert sensor.native_value == 9.0
+            assert sensor._cached_idx[0] is second_data
+

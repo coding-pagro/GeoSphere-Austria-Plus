@@ -204,3 +204,9 @@ class TestAvailability:
             desc = next(d for d in SENSORS if d.key == key)
             sensor = _make_sensor(coordinator, desc)
             assert sensor.available is False, f"{key} should be unavailable"
+
+    def test_unavailable_when_last_update_failed_with_stale_data(self, coordinator):
+        """After cache expiry coordinator.data stays populated, but last_update_success is False."""
+        coordinator.last_update_success = False
+        sensor = _make_sensor(coordinator, SENSORS[0])
+        assert sensor.available is False

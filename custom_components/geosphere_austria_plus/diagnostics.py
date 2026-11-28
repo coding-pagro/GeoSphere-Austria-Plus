@@ -1,6 +1,7 @@
 """Diagnostics-Support für GeoSphere Austria Plus."""
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
@@ -31,6 +32,13 @@ def _round_coords(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _seconds(value: Any) -> int | None:
+    """timedelta als ganze Sekunden, sonst None."""
+    if isinstance(value, timedelta):
+        return round(value.total_seconds())
+    return None
+
+
 def _coordinator_snapshot(coord: Any) -> dict[str, Any]:
     """Minimaler Coordinator-State ohne Rohdaten (die enthalten ggf. Stationskoords)."""
     data = getattr(coord, "data", None)
@@ -44,6 +52,11 @@ def _coordinator_snapshot(coord: Any) -> dict[str, Any]:
         ),
         "retry_step": getattr(coord, "_retry_step", None),
         "has_cached_data": getattr(coord, "_last_good_data", None) is not None,
+        # Alter seit dem letzten erfolgreichen Abruf und ob der Coordinator
+        # gerade wegen eines API-Fehlers den Cache ausliefert (#74).
+        "data_age_seconds": _seconds(getattr(coord, "data_age", None)),
+        "max_cache_age_seconds": _seconds(getattr(coord, "_max_cache_age", None)),
+        "serving_cached_data": getattr(coord, "_serving_cache", None) is True,
         "data_present": data is not None,
     }
     # Typ-abhängige Größenangabe (Sensoren sind ggf. an exakter Datenform interessiert)

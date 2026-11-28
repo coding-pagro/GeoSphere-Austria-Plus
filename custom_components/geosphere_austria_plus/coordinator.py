@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -15,6 +16,12 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import GeoSphereApi, GeoSphereApiError
 from .const import (
     DOMAIN,
+    AIR_QUALITY_MAX_CACHE_AGE,
+    CURRENT_MAX_CACHE_AGE,
+    FORECAST_MAX_CACHE_AGE,
+    NOWCAST_MAX_CACHE_AGE,
+    OPEN_METEO_MAX_CACHE_AGE,
+    WARNINGS_MAX_CACHE_AGE,
     CURRENT_UPDATE_INTERVAL,
     FORECAST_UPDATE_INTERVAL,
     WARNINGS_UPDATE_INTERVAL,
@@ -30,6 +37,11 @@ _LOGGER = logging.getLogger(__name__)
 _RETRY_INTERVALS = (1, 2, 3, 5, 8, 13, 21, 30)
 
 
+def _monotonic() -> float:
+    """Monotone Zeit in Sekunden; immun gegen Sprünge der Systemuhr (NTP)."""
+    return time.monotonic()
+
+
 class _RetryMixin:
     """Fibonacci-Backoff-Retry für DataUpdateCoordinator-Subklassen.
 
@@ -37,6 +49,11 @@ class _RetryMixin:
     aufgerufen wird:
         self._last_good_data  – wird hier nicht initialisiert (Typ variiert)
         self.hass             – gesetzt durch DataUpdateCoordinator.__init__
+
+    Der Cache überbrückt Fehler nur bis zum Höchstalter max_cache_age (ab dem
+    letzten erfolgreichen Abruf). Danach liefert _retry_on_failure None, der
+    Aufrufer wirft UpdateFailed und die Entitäten werden „nicht verfügbar".
+    Die beschleunigten Retries laufen weiter.
     """
 
     # Type-only stubs for attributes / methods provided by DataUpdateCoordinator
@@ -44,13 +61,21 @@ class _RetryMixin:
     # adding a Protocol or making the mixin abstract.
     hass: HomeAssistant
     _last_good_data: Any
+    _last_good_time: float | None
+    _max_cache_age: timedelta
+    _serving_cache: bool
+    _expiry_logged: bool
 
     if TYPE_CHECKING:
         # Nur für mypy: Zur Laufzeit stünde die Methode in der MRO vor
         # DataUpdateCoordinator.async_refresh und machte jeden Aufruf zum No-op.
         async def async_refresh(self) -> None: ...
 
-    def _retry_init(self) -> None:
+    def _retry_init(self, max_cache_age_minutes: int) -> None:
+        self._max_cache_age = timedelta(minutes=max_cache_age_minutes)
+        self._last_good_time = None
+        self._serving_cache = False
+        self._expiry_logged = False
         self._retry_step: int = 0
         self._cancel_retry: Any = None
         self._pending_retry_task: asyncio.Task[Any] | None = None
@@ -77,29 +102,58 @@ class _RetryMixin:
         self._cancel_pending_retry()
         self._retry_step = 0
         self._last_good_data = data
+        self._last_good_time = _monotonic()
+        self._serving_cache = False
+        self._expiry_logged = False
         return data
 
-    def _retry_on_failure(self, label: str, err: Exception) -> Any | None:
-        """Nächsten Retry planen und gecachte Daten zurückgeben (oder None wenn kein Cache).
+    @property
+    def data_age(self) -> timedelta | None:
+        """Alter der zuletzt erfolgreich abgerufenen Daten (None ohne Abruf)."""
+        if self._last_good_time is None:
+            return None
+        return timedelta(seconds=_monotonic() - self._last_good_time)
 
-        Gibt None zurück wenn kein Cache vorhanden → Aufrufer soll UpdateFailed werfen.
+    def _cache_expired(self) -> bool:
+        age = self.data_age
+        return age is None or age > self._max_cache_age
+
+    def _retry_on_failure(self, label: str, err: Exception) -> Any | None:
+        """Nächsten Retry planen und gecachte Daten zurückgeben.
+
+        Gibt None zurück, wenn kein Cache vorhanden oder er älter als das
+        Höchstalter ist → Aufrufer soll UpdateFailed werfen.
         """
         self._cancel_pending_retry()
 
         if self._last_good_data is None:
+            self._serving_cache = False
             return None
+
+        expired = self._cache_expired()
+        self._serving_cache = not expired
+        cached = None if expired else self._last_good_data
 
         # Während HA-Shutdown keinen Retry mehr planen — sonst läuft der Refresh
         # auf einem zerstörten Coordinator.
         if self.hass.state == CoreState.stopping:
-            return self._last_good_data
+            return cached
 
         delay = _RETRY_INTERVALS[self._retry_step]
         self._retry_step = min(self._retry_step + 1, len(_RETRY_INTERVALS) - 1)
-        _LOGGER.warning(
-            "%s nicht erreichbar, verwende letzte bekannte Daten (Retry in %d min): %s",
-            label, delay, err,
-        )
+        if expired:
+            log = _LOGGER.debug if self._expiry_logged else _LOGGER.warning
+            self._expiry_logged = True
+            log(
+                "%s nicht erreichbar, letzte Daten älter als %d min, Cache "
+                "abgelaufen (Retry in %d min): %s",
+                label, int(self._max_cache_age.total_seconds() // 60), delay, err,
+            )
+        else:
+            _LOGGER.warning(
+                "%s nicht erreichbar, verwende letzte bekannte Daten (Retry in %d min): %s",
+                label, delay, err,
+            )
 
         # @callback ist Pflicht: ohne Markierung führt HA den Timer-Callback im
         # Executor-Thread aus, und async_create_task wirft dort RuntimeError (#53).
@@ -110,7 +164,7 @@ class _RetryMixin:
             self._pending_retry_task = self.hass.async_create_task(self.async_refresh())
 
         self._cancel_retry = async_call_later(self.hass, delay * 60, _trigger_retry)
-        return self._last_good_data
+        return cached
 
 
 class GeoSphereCurrentCoordinator(_RetryMixin, DataUpdateCoordinator[dict[str, Any]]):
@@ -126,7 +180,7 @@ class GeoSphereCurrentCoordinator(_RetryMixin, DataUpdateCoordinator[dict[str, A
             name=f"{DOMAIN}_current_{station_id}",
             update_interval=timedelta(minutes=CURRENT_UPDATE_INTERVAL),
         )
-        self._retry_init()
+        self._retry_init(CURRENT_MAX_CACHE_AGE)
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -165,7 +219,9 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             name=f"{DOMAIN}_forecast_{model}_{lat}_{lon}",
             update_interval=timedelta(minutes=FORECAST_UPDATE_INTERVAL),
         )
-        self._retry_init()
+        self._retry_init(
+            NOWCAST_MAX_CACHE_AGE if "nowcast" in model else FORECAST_MAX_CACHE_AGE
+        )
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         try:
@@ -197,7 +253,7 @@ class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             name=f"{DOMAIN}_warnings_{lat}_{lon}",
             update_interval=timedelta(minutes=WARNINGS_UPDATE_INTERVAL),
         )
-        self._retry_init()
+        self._retry_init(WARNINGS_MAX_CACHE_AGE)
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         try:
@@ -229,7 +285,7 @@ class GeoSphereAirQualityCoordinator(_RetryMixin, DataUpdateCoordinator[dict[str
             name=f"{DOMAIN}_air_quality_{lat}_{lon}",
             update_interval=timedelta(minutes=AIR_QUALITY_UPDATE_INTERVAL),
         )
-        self._retry_init()
+        self._retry_init(AIR_QUALITY_MAX_CACHE_AGE)
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -261,14 +317,15 @@ class GeoSphereOpenMeteoDailyCoordinator(_RetryMixin, DataUpdateCoordinator[list
             name=f"{DOMAIN}_open_meteo_{lat}_{lon}",
             update_interval=timedelta(minutes=OPEN_METEO_UPDATE_INTERVAL),
         )
-        self._retry_init()
+        self._retry_init(OPEN_METEO_MAX_CACHE_AGE)
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         try:
             data = await fetch_open_meteo_daily(self._session, self.lat, self.lon)
             self._retry_on_success(data)
             return data
-        except (aiohttp.ClientError, ValueError, KeyError) as err:
+        # TimeoutError (ClientTimeout total) ist kein aiohttp.ClientError.
+        except (aiohttp.ClientError, TimeoutError, ValueError, KeyError) as err:
             cached = self._retry_on_failure("Open-Meteo", err)
             if cached is not None:
                 return cast("list[dict[str, Any]]", cached)
