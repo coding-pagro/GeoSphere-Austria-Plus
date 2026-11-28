@@ -39,18 +39,22 @@ Optional sources (TAWES, warnings, air quality, Open-Meteo) keep their coordinat
 | `api.py` | Async aiohttp client. Handles three forecast models (NWP, Ensemble, Nowcast), parameter normalisation to internal names/units (`_normalize_v2_params`, `_normalize_nowcast_params`), and 400-error retry with parameter-removal fallback when an API model rejects an unknown parameter. |
 | `coordinator.py` | Four `DataUpdateCoordinator` subclasses + `_RetryMixin` (Fibonacci-backoff retry on transient failures). |
 | `weather.py` | `WeatherEntity`, condition logic (TAWES + symbol-code `sy`), hourly/daily forecast building, snowlmt/cape/solar_irradiance forecast attributes. |
-| `sensor.py` | TAWES sensors (13 of them, including `soil_temperature_10cm`), air-quality sensors, AQI aggregation, warning-level sensor with all-warnings attributes. |
+| `sensor.py` | TAWES sensors (13 of them, including `soil_temperature_10cm`; TAWES names gust `FFX` and snow depth `SCHNEE` — `FX`/`SH` do not exist), air-quality sensors, AQI aggregation, warning-level sensor with all-warnings attributes. |
 | `config_flow.py` | Config UI, options flow, station validation. |
 | `const.py` | API endpoints, parameter lists for each model, ensemble→NWP normalisation map, AQI breakpoints, condition thresholds, polling intervals. |
+| `precipitation_phase.py` | Pure (HA-free) psychrometric wet-bulb temperature and the snow/sleet/rain thresholds for the current condition. |
 | `daily_window.py` | `in_daily_window`: the 6–21 h local-solar window that daily aggregation uses for both GeoSphere days and Open-Meteo tail days (cloud cover is the window mean on both sides). |
 
 ### Weather Condition Derivation
 
 **Current conditions** (from TAWES parameters, priority order):
-- Snow+rain mix: SH > 0 AND RR ≥ 0.2 mm/10 min → `snowy-rainy`
-- Heavy rain: RR ≥ 1.0 mm/10 min → `pouring`
-- Rain: RR ≥ 0.2 mm/10 min → `rainy`
-- Snow: SH > 0.1 cm → `snowy`
+- Precipitation (RR ≥ 0.2 mm/10 min), kind in `_precipitation_condition`:
+  1. thunderstorm `sy` (26–32) of the current NWP hour → `lightning-rainy`
+  2. Nowcast `pt` 3 (freezing rain) of the step within 15 min of now → `snowy-rainy`
+  3. wet-bulb temperature from TL, TP (else RF) and P (`precipitation_phase.py`): ≤ 0.5 °C → `snowy`, ≤ 1.0 °C → `snowy-rainy`
+  4. else RR ≥ 1.0 → `pouring`, otherwise `rainy` (also when TL or humidity is missing)
+
+  Thresholds are calibrated on SYNOP `ww` observations (`tools/precipitation_phase/`). Snow depth (`SCHNEE`) is lying snow, not snowfall, and is not used.
 - Fog: RF ≥ 97% AND FF < 2 m/s → `fog`
 - Overcast / partly cloudy: based on SO (sunshine duration) while the sun is at least 5° high (`_SUNSHINE_MIN_ELEVATION_DEG`); below that SO is 0 under any sky, so the cloud cover of the current forecast hour is used instead. The Nowcast `tcc` blend uses the same rule (`_sunshine_cloud_fraction`).
 - Windy: FF ≥ 10 m/s
@@ -65,7 +69,7 @@ The three forecast models use different parameter naming and value semantics. `a
 - **NWP (`nwp-v2-1h-1km`, C-LAEF control run)**: requests `2t,2r,10u,10v,10fg,rain,sf,tcc,ssrd,sy,snowlmt,cape,msl`, renamed to internal names via `NWP_PARAM_MAP` (`t2m`, `rh2m`, `u10m`/`v10m`, `wind_gust_speed`, `rain_acc`/`snow_acc`, `tcc`, `grad`, `sy`, `snowlmt`, `cape`, `pressure`). All values are **per interval** (no accumulation since model start → no de-accumulation). Interval parameters (`10fg`, `rain`, `sf`, `ssrd`, `sy` — `V2_INTERVAL_KEYS`) cover the hour **ending** at their timestamp (null at the run's t0); `_normalize_v2_params` moves them one step forward so every entry describes the hour **starting** at its timestamp, and drops the last step. `tcc` is instantaneous but moves with them (`V2_SHIFTED_KEYS`): the cloud classes of `sy` bin `tcc` at `sy`'s own stamp, so condition and `cloud_coverage` of an entry agree. Unit conversions: `tcc` % → fraction 0–1, `msl` Pa → hPa. No `mxt2m`/`mnt2m` → daily extremes come from min/max of hourly `t2m`.
 - **Ensemble (`ensemble-v2-1h-1km`)**: requests the `_p50` (median) variants of the same parameters except `sy` (not offered). `ENSEMBLE_PARAM_MAP` is derived from `NWP_PARAM_MAP`; same normalisation as NWP.
 - **Legacy v1 models** (`nwp-v1-1h-2500m`, `ensemble-v1-1h-2500m`) were shut down by GeoSphere on 2026-11-04. `async_migrate_entry` (config entry VERSION 1 → 2) rewrites stored model IDs via `LEGACY_FORECAST_MODEL_MAP` and migrates the weather entities' unique IDs (`geosphere_plus_{entry_id}_{model}`) so entity IDs survive.
-- **Nowcast (`nowcast-v1-15min-1km`)**: requests `t2m,rh2m,ff,dd,fx,rr,pt`. Wind components are reconstructed from scalar `ff`/`dd`. Precipitation type `pt` (GeoSphere's table: 1 rain, 3 freezing rain, 5 snow, 7 rain and snow, 255 none — see `const.py`) splits the `rr` rate into the `rain_acc`/`snow_acc` slots that downstream code expects. `tcc` is unavailable (set to `None`).
+- **Nowcast (`nowcast-v1-15min-1km`)**: requests `t2m,rh2m,ff,dd,fx,rr,pt`. Wind components are reconstructed from scalar `ff`/`dd`. Precipitation type `pt` (GeoSphere's table: 1 rain, 3 freezing rain, 5 snow, 7 rain and snow, 255 none — see `const.py`) splits the `rr` rate into the `rain_acc`/`snow_acc` slots that downstream code expects; the raw code stays on the entry as `pt` (freezing rain for the current condition). `tcc` is unavailable (set to `None`).
 
 ### API Endpoints
 
@@ -95,13 +99,14 @@ Beyond standard HA Forecast fields (`native_temperature`, `native_precipitation`
 
 ## Testing
 
-629 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
+671 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
 
 - `test_api.py` — HTTP client, parameter URL building, GeoJSON parsing, v2 + nowcast normalisation (names, units).
 - `test_coordinator.py` — Fibonacci-backoff retry, last-known-good caching.
 - `test_weather_entity.py` — condition derivation, hourly/daily forecast building, all forecast attributes (snow_altitude, cape, solar_irradiance, wind gust).
 - `test_sensor.py` — sensor descriptions, native_value extraction.
 - `test_conditions.py` — pure `nwp_to_condition` logic, including sy code mapping.
+- `test_precipitation_phase.py` — wet-bulb temperature and phase thresholds.
 - `test_air_quality.py` — AQI aggregation, EU-index breakpoints.
 - `test_warnings.py` — warnings parser, level aggregation.
 - `test_init.py` — entry setup, options-flow data flow, v1 → v2 config entry migration.

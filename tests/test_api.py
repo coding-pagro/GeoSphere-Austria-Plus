@@ -222,8 +222,8 @@ class TestExtractMissingParams:
 
     def test_extracts_multiple_params(self):
         from custom_components.geosphere_austria_plus.api import GeoSphereApi
-        result = GeoSphereApi._extract_missing_params("Parameters {'SH', 'FX'} do not exist or access is denied")
-        assert result == {"SH", "FX"}
+        result = GeoSphereApi._extract_missing_params("Parameters {'SH', 'FFX'} do not exist or access is denied")
+        assert result == {"SH", "FFX"}
 
     def test_no_braces_returns_empty(self):
         from custom_components.geosphere_austria_plus.api import GeoSphereApi
@@ -301,7 +301,7 @@ class TestGetCurrent:
             await api.get_current("11035")
 
     async def test_retries_without_unsupported_params_on_400(self):
-        """Station ohne FX/SH liefert beim ersten Versuch HTTP 400, beim zweiten 200."""
+        """Station ohne FFX/SH liefert beim ersten Versuch HTTP 400, beim zweiten 200."""
         success_payload = {
             "features": [
                 {
@@ -313,7 +313,7 @@ class TestGetCurrent:
 
         resp_400 = AsyncMock()
         resp_400.status = 400
-        resp_400.json = AsyncMock(return_value={"detail": "Parameters {'SH', 'FX'} do not exist or access is denied"})
+        resp_400.json = AsyncMock(return_value={"detail": "Parameters {'SH', 'FFX'} do not exist or access is denied"})
         resp_400.raise_for_status = MagicMock()
         resp_400.__aenter__ = AsyncMock(return_value=resp_400)
         resp_400.__aexit__ = AsyncMock(return_value=False)
@@ -332,10 +332,10 @@ class TestGetCurrent:
         result = await api.get_current("11389")
         assert result["TL"] == 12.0
         assert session.get.call_count == 2
-        # Zweiter Aufruf darf SH und FX nicht enthalten
+        # Zweiter Aufruf darf SH und FFX nicht enthalten
         second_url = session.get.call_args_list[1][0][0]
         assert "SH" not in second_url
-        assert "FX" not in second_url
+        assert "FFX" not in second_url
 
 
 class TestGetForecast:
@@ -783,6 +783,14 @@ class TestGetStations:
 
 
 class TestNormalizeNowcastParams:
+    @pytest.mark.parametrize(("raw", "expected"), [
+        (3, 3), (7.0, 7), (255, 255), (None, None), ("x", None),
+    ])
+    def test_raw_pt_code_is_kept(self, raw, expected):
+        entries = [{"datetime": "2026-01-01T00:00:00Z", "rr": 1.0, "pt": raw,
+                    "ff": 0.0, "dd": 0.0, "t2m": 0.0, "rh2m": 90.0}]
+        assert GeoSphereApi._normalize_nowcast_params(entries)[0]["pt"] == expected
+
     def test_rain_type_1_goes_to_rain_acc(self):
         entries = [{"datetime": "2026-01-01T00:00:00Z", "rr": 2.0, "pt": 1,
                     "ff": 0.0, "dd": 0.0, "t2m": 5.0, "rh2m": 80.0}]

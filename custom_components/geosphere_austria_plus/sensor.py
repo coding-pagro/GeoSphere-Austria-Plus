@@ -126,7 +126,7 @@ SENSORS: tuple[TawesSensorDescription, ...] = (
     ),
     TawesSensorDescription(
         key="wind_gust",          translation_key="wind_gust",
-        param="FX",
+        param="FFX",
         native_unit_of_measurement=UnitOfSpeed.METERS_PER_SECOND,
         device_class=SensorDeviceClass.WIND_SPEED,
         state_class=SensorStateClass.MEASUREMENT,
@@ -166,7 +166,7 @@ SENSORS: tuple[TawesSensorDescription, ...] = (
     ),
     TawesSensorDescription(
         key="snow_height",        translation_key="snow_height",
-        param="SH",
+        param="SCHNEE",
         native_unit_of_measurement=UnitOfLength.CENTIMETERS,
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:snowflake",

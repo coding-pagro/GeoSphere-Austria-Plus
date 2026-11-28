@@ -18,12 +18,12 @@ def coordinator():
         "RF": 63.0,
         "DD": 270.0,
         "FF": 3.5,
-        "FX": 7.1,
+        "FFX": 7.1,
         "P": 1013.2,
         "PRED": 1018.4,
         "RR": 0.0,
         "SO": 480.0,
-        "SH": 0.0,
+        "SCHNEE": 0.0,
         "GLOW": 350.0,
         "TB1": 14.7,
     }
@@ -136,12 +136,12 @@ class TestNativeValue:
         ("humidity",        "RF",   63.0),
         ("wind_direction",  "DD",   270.0),
         ("wind_speed",      "FF",   3.5),
-        ("wind_gust",       "FX",   7.1),
+        ("wind_gust",       "FFX",   7.1),
         ("pressure",        "P",    1013.2),
         ("pressure_reduced","PRED", 1018.4),
         ("precipitation",   "RR",   0.0),
         ("sunshine_duration","SO",  480.0),
-        ("snow_height",     "SH",   0.0),
+        ("snow_height",     "SCHNEE",   0.0),
         ("global_radiation","GLOW", 350.0),
         ("soil_temperature_10cm", "TB1", 14.7),
     ])
@@ -175,7 +175,7 @@ class TestAvailability:
 
     def test_unavailable_when_param_absent_from_data(self, coordinator):
         """Station does not measure this parameter: key absent → unavailable."""
-        coordinator.data = {k: v for k, v in coordinator.data.items() if k != "FX"}
+        coordinator.data = {k: v for k, v in coordinator.data.items() if k != "FFX"}
         desc = next(d for d in SENSORS if d.key == "wind_gust")
         sensor = _make_sensor(coordinator, desc)
         assert sensor.available is False
@@ -188,16 +188,16 @@ class TestAvailability:
 
     def test_available_but_none_when_param_present_with_null(self, coordinator):
         """Param key exists in data but value is None: entity available, value unknown."""
-        coordinator.data = {"FX": None}
+        coordinator.data = {"FFX": None}
         desc = next(d for d in SENSORS if d.key == "wind_gust")
         sensor = _make_sensor(coordinator, desc)
         assert sensor.available is True
         assert sensor.native_value is None
 
     def test_optional_sensors_unavailable_when_station_lacks_them(self, coordinator):
-        """SH and TB1 show unavailable when the station has no snow or soil sensor."""
+        """SCHNEE and TB1 show unavailable when the station has no snow or soil sensor."""
         data_without_optional = {
-            k: v for k, v in coordinator.data.items() if k not in ("SH", "TB1")
+            k: v for k, v in coordinator.data.items() if k not in ("SCHNEE", "TB1")
         }
         coordinator.data = data_without_optional
         for key in ("snow_height", "soil_temperature_10cm"):

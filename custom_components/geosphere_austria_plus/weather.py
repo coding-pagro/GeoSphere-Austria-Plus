@@ -40,10 +40,12 @@ from .const import (
     DATA_OPEN_METEO_DAILY,
     DEFAULT_FORECAST_MODEL,
     FORECAST_MODEL_LABELS,
+    NOWCAST_PT_FREEZING_RAIN,
     OPEN_METEO_DAY_COVERAGE_HOUR,
     OPEN_METEO_FORECAST_DAYS_DEFAULT,
 )
 from .daily_window import in_daily_window
+from .precipitation_phase import phase_from_wet_bulb, wet_bulb_temperature
 from .coordinator import (
     GeoSphereCurrentCoordinator,
     GeoSphereForecastCoordinator,
@@ -60,7 +62,10 @@ PARALLEL_UPDATES = 0
 # Schwellenwerte für Conditions aus Stationsdaten
 _RAIN_THRESHOLD_MM = 0.2      # RR > 0.2 mm/10min → Regen
 _HEAVY_RAIN_MM = 1.0           # > 1.0 mm/10min → Starkregen
-_SNOW_THRESHOLD_CM = 0.1       # SH > 0 cm Schneehöhe
+# Die Art des Niederschlags kommt aus der Feuchttemperatur (precipitation_phase).
+# Die Schneehöhe (SCHNEE) misst liegenden Schnee, nicht Schneefall.
+_NOWCAST_STEP = timedelta(minutes=15)
+_THUNDER_SY = range(26, 33)    # sy 26–32: Gewitter
 _FOG_VISIBILITY_HUM = 97       # RF > 97 % → potentiell Nebel
 _WIND_STRONG_MS = 10.0         # FF > 10 m/s → windig
 _CLOUD_FULL = 0.875            # Als bewölkt gilt > 87.5 % SO-Ausfall
@@ -122,6 +127,16 @@ _SY_CONDITION_MAP: dict[int, str] = {
     31: "lightning-rainy",
     32: "lightning-rainy",
 }
+
+
+def _parse_dt(ts: Any) -> datetime | None:
+    """ISO-Zeitstempel der API (mit Z) in ein aware datetime umwandeln."""
+    if not isinstance(ts, str):
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def _coerce_sy(sy: Any) -> int | None:
@@ -426,7 +441,7 @@ class GeoSphereWeatherEntity(
 
     @property
     def native_wind_gust_speed(self) -> float | None:
-        v: float | None = self._current.get("FX")
+        v: float | None = self._current.get("FFX")
         if v is not None:
             return v
         entry = self._first_forecast_entry
@@ -464,29 +479,21 @@ class GeoSphereWeatherEntity(
         Ableitung der HA-Wetterbedingung aus TAWES-Messwerten.
 
         Priorität (höchste zuerst):
-          1. Starkregen (RR > Schwellenwert)
-          2. Normaler Regen (RR > minimaler Schwellenwert)
-          3. Schnee (SH vorhanden)
-          4. Nebel (RF sehr hoch)
-          5. Bewölkt / Teilweise bewölkt (über Sonnenscheindauer SO, bei zu
+          1. Niederschlag (RR ≥ minimaler Schwellenwert); die Art bestimmt
+             _precipitation_condition
+          2. Nebel (RF sehr hoch)
+          3. Bewölkt / Teilweise bewölkt (über Sonnenscheindauer SO, bei zu
              tiefer Sonne über die Bewölkung der laufenden Vorhersagestunde)
-          6. Windig
-          7. Sonnig / Klare Nacht
+          4. Windig
+          5. Sonnig / Klare Nacht
         """
         d = self._current
         rr = d.get("RR") or 0.0
         rf = d.get("RF") or 0.0
         ff = d.get("FF") or 0.0
-        sh = d.get("SH") or 0.0
 
-        if sh > _SNOW_THRESHOLD_CM and rr >= _RAIN_THRESHOLD_MM:
-            return "snowy-rainy"
-        if rr >= _HEAVY_RAIN_MM:
-            return "pouring"
         if rr >= _RAIN_THRESHOLD_MM:
-            return "rainy"
-        if sh > _SNOW_THRESHOLD_CM:
-            return "snowy"
+            return self._precipitation_condition(rr)
         if rf >= _FOG_VISIBILITY_HUM and ff < 2.0:
             return "fog"
         cloud_fraction = self._sunshine_cloud_fraction()
@@ -505,6 +512,68 @@ class GeoSphereWeatherEntity(
         if is_day:
             return "sunny"
         return "clear-night"
+
+    def _precipitation_condition(self, rr: float) -> str:
+        """Art des Niederschlags, den die Station gerade misst.
+
+        Gewitter sieht keine Messung; es kommt aus dem NWP-Symbol sy der
+        laufenden Stunde. Gefrierenden Regen erkennt die Bodenmessung ebenso
+        wenig (er braucht eine warme Schicht in der Höhe); er kommt aus dem
+        Nowcast-Typ pt 3 und wird zu snowy-rainy, der nächsten HA-Bedingung.
+        Sonst entscheidet die Feuchttemperatur aus TL, TP (oder RF) und P der
+        Station; ohne sie gilt Regen.
+        """
+        if self._nwp_sy_now() in _THUNDER_SY:
+            return "lightning-rainy"
+        if self._nowcast_pt_now() == NOWCAST_PT_FREEZING_RAIN:
+            return "snowy-rainy"
+        d = self._current
+        phase = phase_from_wet_bulb(
+            wet_bulb_temperature(d.get("TL"), d.get("TP"), d.get("RF"), d.get("P"))
+        )
+        if phase == "snow":
+            return "snowy"
+        if phase == "sleet":
+            return "snowy-rainy"
+        if rr >= _HEAVY_RAIN_MM:
+            return "pouring"
+        return "rainy"
+
+    def _model_data(self, family: str) -> list[dict[str, Any]]:
+        """Daten des ersten konfigurierten Modells einer Familie (nwp/nowcast)."""
+        if family in self._model:
+            return self._forecast_raw
+        for name, coord in self._all_forecast_coordinators.items():
+            if family in name and coord.data:
+                return cast("list[dict[str, Any]]", coord.data)
+        return []
+
+    def _nowcast_pt_now(self) -> int | None:
+        """pt-Code des Nowcast-Schritts, der jetzt am nächsten liegt (max. 15 min)."""
+        now = datetime.now(timezone.utc)
+        best: tuple[timedelta, Any] | None = None
+        for entry in self._model_data("nowcast"):
+            dt = _parse_dt(entry.get("datetime"))
+            if dt is None:
+                continue
+            gap = abs(dt - now)
+            if gap <= _NOWCAST_STEP and (best is None or gap < best[0]):
+                best = (gap, entry.get("pt"))
+        if best is None or best[1] is None:
+            return None
+        try:
+            return int(best[1])
+        except (TypeError, ValueError):
+            return None
+
+    def _nwp_sy_now(self) -> int | None:
+        """sy-Code der laufenden NWP-Stunde (Eintrag beschreibt die Stunde ab Zeitstempel)."""
+        now = datetime.now(timezone.utc)
+        for entry in self._model_data("nwp"):
+            dt = _parse_dt(entry.get("datetime"))
+            if dt is not None and dt <= now < dt + timedelta(hours=1):
+                return _coerce_sy(entry.get("sy"))
+        return None
 
     def _condition_from_forecast(self) -> str | None:
         """Aktuellen Zustand aus dem ersten verfügbaren Vorhersagepunkt ableiten."""
