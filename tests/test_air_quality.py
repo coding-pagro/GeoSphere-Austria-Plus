@@ -612,3 +612,32 @@ class TestAirQualityExpiredSeries:
         with _at(timedelta(hours=2)):
             assert sensor.native_value is None
 
+    def test_index_cache_tracks_data_object_identity(self):
+        """Ein neues data-Dict in derselben Stunde invalidiert den Index-Cache
+        über Objektidentität (is), nicht nur über den Stundenwechsel."""
+        hour0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        first_data = {
+            "timestamps": [(hour0 - timedelta(hours=1)).isoformat(), hour0.isoformat()],
+            "no2surf": [1.0, 2.0],
+        }
+        second_data = {
+            "timestamps": [hour0.isoformat()],
+            "no2surf": [9.0],
+        }
+        sensor = _make_aq_sensor("no2surf", data=first_data)
+
+        with patch(
+            "custom_components.geosphere_austria_plus.sensor.datetime",
+            wraps=datetime,
+            **{"now.return_value": hour0 + timedelta(minutes=15)},
+        ):
+            assert sensor._current_index() == 1
+            assert sensor.native_value == 2.0
+            assert sensor._cached_idx is not None
+            assert sensor._cached_idx[0] is first_data
+
+            sensor.coordinator.data = second_data
+            assert sensor._current_index() == 0
+            assert sensor.native_value == 9.0
+            assert sensor._cached_idx[0] is second_data
+
