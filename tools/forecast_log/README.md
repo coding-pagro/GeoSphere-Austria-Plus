@@ -10,8 +10,8 @@ Nur Python-Standardbibliothek.
 
 ## Was gesammelt wird
 
-Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ca. 3 KiB, rund 2 bis 3 MB pro Monat bei
-stündlichen Läufen) mit
+Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ca. 3 KiB, rund 6 bis 7 MB pro Monat bei
+Läufen alle 20 Minuten) mit
 
 | Inhalt | Quelle | Umfang |
 |---|---|---|
@@ -56,16 +56,32 @@ ein Vielfaches betragen, ist `rr` vermutlich eine Rate in mm/h statt einer Summe
 python tools/forecast_log/forecast_log.py collect --data-dir data
 ```
 
-Funktioniert nur, solange der Rechner an ist. Dauerhaft ohne PC:
+Die Daten liegen dann nur auf diesem Rechner. Empfohlen ist der Weg über GitHub Actions mit einer
+Windows-Aufgabe als Auslöser:
 
-## Ohne PC: GitHub Actions
+## GitHub Actions, ausgelöst von einer Windows-Aufgabe
 
-`.github/workflows/forecast-log.yml` startet den Lauf stündlich (Minute 7) auf GitHubs Servern und
-speichert die Dateien auf dem Branch `forecast-data` (wird beim ersten Lauf angelegt, `main` bleibt
-unberührt). In öffentlichen Repositories ist das kostenlos.
+`.github/workflows/forecast-log.yml` sammelt auf GitHubs Servern und speichert die Dateien auf dem
+Branch `forecast-data` (wird beim ersten Lauf angelegt, `main` bleibt unberührt). In öffentlichen
+Repositories ist das kostenlos.
 
-1. Workflow-Datei muss auf `main` liegen (Zeitpläne laufen nur vom Standard-Branch).
-2. Einmal manuell starten: *Actions → Forecast log → Run workflow*.
+**Der eingebaute Zeitplan allein reicht nicht.** Vom 25.10. bis 14.11.2026 hat GitHub nur 76 von
+468 geplanten Stundenläufen gestartet (16 %), meist im Abstand von 4–7 Stunden und im Median
+30 Minuten zu spät. Manuell ausgelöste Läufe (`workflow_dispatch`) starten dagegen sofort: Vom
+12. bis 14.11. kamen 100 von 100 durch. Deshalb löst eine Windows-Aufgabe den Workflow alle
+20 Minuten aus. Der Zeitplan bleibt als Reserve aktiv, die `concurrency`-Gruppe verhindert doppelte
+Läufe.
+
+1. Workflow-Datei liegt auf `main`; der Workflow muss unter *Actions → Forecast log* aktiviert sein
+   (auch für manuell ausgelöste Läufe).
+2. Windows-Aufgabe anlegen (PowerShell; `gh` muss im PATH liegen und angemeldet sein):
+
+   ```powershell
+   schtasks /Create /TN "GeoSphere Forecast-Log Dispatch" /SC MINUTE /MO 20 /TR "gh workflow run forecast-log.yml --repo coding-pagro/GeoSphere-Austria-Plus --ref main" /F
+   ```
+
+   Läufe gibt es nur, solange der Rechner an ist. Lücken sind für die Auswertung unkritisch: Jede
+   Prognose wird nur mit Messungen verglichen, die nach ihrem Abruf entstanden sind.
 3. Daten abholen:
 
    ```bash
@@ -76,13 +92,13 @@ unberührt). In öffentlichen Repositories ist das kostenlos.
 
 Zu beachten:
 
-* **Rate-Limit:** GeoSphere begrenzt Abfragen. GitHub-Server teilen sich IP-Adressen mit vielen
-  anderen Nutzern, einzelne Läufe können daher mit „API rate limit exceeded“ scheitern. Das Skript
-  wiederholt vier Mal mit Pausen; Lücken in den Daten sind danach möglich, aber unkritisch, weil die
-  Messungen jedes Laufs die letzten 2 Stunden überlappen. Der Lauf schlägt nur fehl (E-Mail von
-  GitHub), wenn gar nichts gesammelt werden konnte.
-* **Pünktlichkeit:** Geplante Läufe starten bei GitHub oft einige Minuten zu spät.
+* **Rate-Limit und Ausfälle:** GeoSphere begrenzt Abfragen, und GitHub-Server teilen sich
+  IP-Adressen mit vielen anderen Nutzern. Das Skript wiederholt vier Mal mit Pausen. Bis 14.11.
+  hatten 12 von 175 Läufen einen Teilausfall, alle beim NWP (Zeitüberschreitung oder HTTP 503),
+  keiner wegen Rate-Limit. Der Lauf schlägt nur fehl (E-Mail von GitHub), wenn gar nichts
+  gesammelt werden konnte.
 * **Abschaltung:** GitHub deaktiviert Zeitpläne in öffentlichen Repositories nach 60 Tagen ohne
-  Aktivität. Bei einem aktiven Repo unwahrscheinlich; sonst unter *Actions* wieder einschalten.
-* **Beenden:** Workflow-Datei löschen oder unter *Actions* deaktivieren. Der Branch `forecast-data`
-  kann danach gelöscht werden.
+  Aktivität. Manuell ausgelöste Läufe betrifft das nicht, solange der Workflow aktiviert ist.
+* **Beenden:** Windows-Aufgabe löschen (`schtasks /Delete /TN "GeoSphere Forecast-Log Dispatch" /F`)
+  und den Workflow unter *Actions* deaktivieren. Der Branch `forecast-data` kann danach gelöscht
+  werden.

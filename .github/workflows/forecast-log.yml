@@ -1,14 +1,17 @@
 name: Forecast log
 
-# Stuendlicher Mitschnitt von Nowcast-/NWP-Prognosen und TAWES-Messungen fuer den
-# spaeteren Modellvergleich (siehe tools/forecast_log/README.md). Die Daten landen
+# Mitschnitt von Nowcast-/NWP-Prognosen und TAWES-Messungen fuer den spaeteren
+# Modellvergleich (siehe tools/forecast_log/README.md). Ausgeloest wird er alle
+# 20 Minuten per workflow_dispatch von einer Windows-Aufgabe; der Zeitplan ist nur
+# Reserve, weil GitHub ihn unzuverlaessig startet (25.10.-14.11.2026: 76 von 468
+# geplanten Laeufen). Die Daten landen
 # auf dem Branch "forecast-data" (wird beim ersten Lauf angelegt) und beruehren main nicht.
 # Commits mit dem GITHUB_TOKEN loesen keine weiteren Workflows aus.
 on:
   schedule:
-    # Minute 7 statt 0: zur vollen Stunde ist bei GitHub am meisten los.
+    # Reserve. Minute 7 statt 0: zur vollen Stunde ist bei GitHub am meisten los.
     - cron: "7 * * * *"
-  workflow_dispatch: # Manuell startbar zum Testen
+  workflow_dispatch: # Hauptausloeser (Windows-Aufgabe, siehe README) und zum Testen
 
 permissions:
   contents: write

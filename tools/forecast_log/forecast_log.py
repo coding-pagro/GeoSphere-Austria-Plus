@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loggt GeoSphere-Prognosen (Nowcast, NWP) und TAWES-Messungen fuer einen spaeteren Vergleich.
 
-Gedacht fuer einen stuendlichen Lauf (siehe README.md). Jeder Lauf schreibt EINE Datei
+Gedacht fuer einen Lauf alle 20 Minuten (siehe README.md). Jeder Lauf schreibt EINE Datei
 ``<data-dir>/JJJJ/MM/TT/run_HHMM.json.gz`` mit
 
 * der aktuellen Nowcast-Prognose (Temperatur ``t2m``, Niederschlag ``rr``, Niederschlagstyp
