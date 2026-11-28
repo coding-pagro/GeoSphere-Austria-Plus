@@ -15,9 +15,18 @@ stündlichen Läufen) mit
 
 | Inhalt | Quelle | Umfang |
 |---|---|---|
-| Nowcast | `nowcast-v1-15min-1km`: `t2m` (Temperatur), `rr` (Niederschlag) | alle Schritte, ca. 3 h voraus |
-| NWP | `nwp-v2-1h-1km`: `2t`, `tp` | aktuelle Stunde + 6 h |
-| Messungen | `tawes-v1-10min`: `TL`, `RR` | letzte ca. 2 h |
+| Nowcast | `nowcast-v1-15min-1km`: `t2m` (Temperatur), `rr` (Niederschlag), `pt` (Niederschlagstyp) | alle Schritte, ca. 3 h voraus |
+| NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol) | aktuelle Stunde + 6 h |
+| Messungen | `tawes-v1-10min`: `TL`, `RR`, `TP` (Taupunkt), `P` (Luftdruck) | letzte ca. 2 h |
+
+`pt`, `sf`, `sy`, `TP` und `P` gibt es ab Dateiversion 2 (`"version": 2`, seit 2026-11-28). Sie
+dienen dem Vergleich der **Niederschlagsart**: Welche Art sagen Nowcast (`pt`) und NWP (`sy`, Anteil
+`sf` an `tp`) vorher, und was wurde beobachtet? Die beobachtete Art steht in den SYNOP-Meldungen
+(`synop-v1-1h`, Code `ww`). Die bleiben im Archiv der API abrufbar und werden deshalb nicht
+mitgeloggt. Von den 25 Stationen melden 15 auch SYNOP. `TP` und `P` erlauben, für dieselben
+Zeitpunkte die Feuchttemperatur der Station zu rechnen, die die Integration für die aktuelle
+Bedingung nutzt (siehe [`tools/precipitation_phase/`](../precipitation_phase/README.md)). Ältere
+Dateien ohne diese Felder bleiben auswertbar.
 
 für 25 Stationen (`stations.json`): gleichmäßig über die Höhe von 116 m bis 3437 m verteilt, dazu
 die Station des Users (11389, St. Pölten Landhaus). Neue Liste erzeugen:

@@ -4,9 +4,15 @@
 Gedacht fuer einen stuendlichen Lauf (siehe README.md). Jeder Lauf schreibt EINE Datei
 ``<data-dir>/JJJJ/MM/TT/run_HHMM.json.gz`` mit
 
-* der aktuellen Nowcast-Prognose (Temperatur ``t2m``, Niederschlag ``rr``) fuer alle Stationen,
-* der aktuellen NWP-Prognose (``2t``, ``tp``) fuer die naechsten 6 Stunden,
-* den TAWES-Messungen (``TL``, ``RR``) der letzten ~2 Stunden.
+* der aktuellen Nowcast-Prognose (Temperatur ``t2m``, Niederschlag ``rr``, Niederschlagstyp
+  ``pt``) fuer alle Stationen,
+* der aktuellen NWP-Prognose (``2t``, Niederschlag ``tp``, Schneefall ``sf``, Wettersymbol ``sy``)
+  fuer die naechsten 6 Stunden,
+* den TAWES-Messungen (``TL``, ``RR``, Taupunkt ``TP``, Luftdruck ``P``) der letzten ~2 Stunden.
+
+``pt``, ``sf`` und ``sy`` (ab Dateiversion 2) dienen dem spaeteren Vergleich der Niederschlagsart
+der Modelle mit beobachteten SYNOP-Meldungen; ``TP`` und ``P`` erlauben, fuer dieselben Zeitpunkte
+die Feuchttemperatur der Station zu rechnen.
 
 Ausgewertet wird spaeter mit ``analyze.py``: Prognosen eines Laufs gegen die Messungen,
 die erst NACH dem Lauf entstanden sind (faire Rueckschau, kein Nachrechnen mit bekannten Werten).
@@ -32,11 +38,14 @@ from pathlib import Path
 BASE = "https://dataset.api.hub.geosphere.at/v1"
 HERE = Path(__file__).resolve().parent
 
-# Modell -> (Ressource, Parameter: Temperatur, Niederschlag)
-NOWCAST = ("nowcast-v1-15min-1km", ("t2m", "rr"))
-NWP = ("nwp-v2-1h-1km", ("2t", "tp"))
+# Modell -> (Ressource, Parameter). Die ersten beiden sind Temperatur und Niederschlag.
+# pt: Niederschlagstyp (1 Regen, 3 gefrierender Regen, 5 Schnee, 7 Schneeregen, 255 keiner).
+# sf: Schneefall (Wasseraequivalent), sy: GeoSphere-Wettersymbol; beide gelten wie tp fuer die
+# Stunde, die am Zeitstempel endet.
+NOWCAST = ("nowcast-v1-15min-1km", ("t2m", "rr", "pt"))
+NWP = ("nwp-v2-1h-1km", ("2t", "tp", "sf", "sy"))
 NWP_STEPS = 7           # aktuelle Stunde + 6 Stunden
-OBS_PARAMS = "TL,RR"
+OBS_PARAMS = "TL,RR,TP,P"
 OBS_WINDOW_MIN = 130    # ueberlappt mit dem Vorlauf, damit ein verpasster Lauf keine Luecke hinterlaesst
 ALWAYS_INCLUDE = "11389"  # ST.POELTEN LANDHAUS, Station des Users
 USER_AGENT = "geosphere-forecast-log/1.0"
@@ -100,7 +109,7 @@ def collect(data_dir: Path, stations_file: Path) -> int:
     stations = json.loads(stations_file.read_text("utf-8"))
     now = datetime.now(timezone.utc)
     run: dict = {
-        "version": 1,
+        "version": 2,  # 2: pt, sf, sy, TP, P
         "fetched_at": now.isoformat(timespec="seconds"),
         "nowcast": None, "nwp": None, "obs": None, "errors": [],
     }
