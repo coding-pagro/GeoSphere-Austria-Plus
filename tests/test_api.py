@@ -879,3 +879,45 @@ class TestNormalizeNowcastParams:
                     "ff": 5.0, "dd": 0.0, "t2m": 10.0, "rh2m": 60.0}]
         result = GeoSphereApi._normalize_nowcast_params(entries)
         assert result[0]["wind_gust_speed"] is None
+
+
+class TestInvalidJsonRaisesApiError:
+    """Ungültiges JSON (z. B. HTML-Wartungsseite mit HTTP 200) muss als
+    GeoSphereApiError enden, damit Cache und Retry greifen."""
+
+    @staticmethod
+    def _bad_json_session(status: int = 200):
+        import json
+
+        resp = AsyncMock()
+        resp.status = status
+        resp.raise_for_status = MagicMock()
+        resp.json = AsyncMock(
+            side_effect=json.JSONDecodeError("Expecting value", "<html>", 0)
+        )
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        return session
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda api: api.get_stations(),
+            lambda api: api.get_current("11035"),
+            lambda api: api.get_forecast(48.21, 16.37, "nwp-v2-1h-1km"),
+            lambda api: api.get_warnings(48.21, 16.37),
+            lambda api: api.get_air_quality(48.21, 16.37),
+        ],
+        ids=["stations", "current", "forecast", "warnings", "air_quality"],
+    )
+    async def test_invalid_json_200_raises_api_error(self, call):
+        api = GeoSphereApi(self._bad_json_session(status=200))
+        with pytest.raises(GeoSphereApiError):
+            await call(api)
+
+    async def test_invalid_json_400_raises_api_error(self):
+        api = GeoSphereApi(self._bad_json_session(status=400))
+        with pytest.raises(GeoSphereApiError):
+            await api.get_current("11035")

@@ -19,7 +19,7 @@ from custom_components.geosphere_austria_plus.coordinator import (
     GeoSphereAirQualityCoordinator,
     GeoSphereOpenMeteoDailyCoordinator,
     _RETRY_INTERVALS,
-    _utcnow,
+    _monotonic,
 )
 from custom_components.geosphere_austria_plus import coordinator as coordinator_module
 from custom_components.geosphere_austria_plus.const import (
@@ -45,7 +45,7 @@ def _make_coordinator(cls, **kwargs):
     coord._last_good_data = None
     # Frischer Cache-Zeitstempel: Tests, die _last_good_data direkt setzen,
     # prüfen das Verhalten innerhalb der Altersgrenze.
-    coord._last_good_time = _utcnow()
+    coord._last_good_time = _monotonic()
     coord._max_cache_age = timedelta(minutes=60)
     coord._serving_cache = False
     coord._expiry_logged = False
@@ -437,6 +437,37 @@ class TestOpenMeteoCoordinatorErrorPaths:
         assert result == [{"datetime": "2026-05-16T00:00:00+00:00"}]
 
     @pytest.mark.asyncio
+    async def test_timeout_serves_cache_and_schedules_retry(self):
+        """ClientTimeout(total=…) wirft TimeoutError, das kein aiohttp.ClientError
+        ist. Unbehandelt setzte HA last_update_success auf False, und die
+        Wetterentität verwürfe die Open-Meteo-Tage trotz gültigem Cache."""
+        coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
+        coord._session = MagicMock()
+        cached = [{"datetime": "2026-11-28"}]
+        coord._last_good_data = cached
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily",
+            side_effect=TimeoutError(),
+        ):
+            await coord.async_refresh()
+
+        assert coord.last_update_success is True
+        assert coord.data == cached
+        assert coord._serving_cache is True
+        coord.hass.async_call_later.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_timeout_without_cache_raises_update_failed(self):
+        coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
+        coord._session = MagicMock()
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily",
+            side_effect=TimeoutError(),
+        ):
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+
+    @pytest.mark.asyncio
     async def test_key_error_without_cache_raises_update_failed(self):
         from custom_components.geosphere_austria_plus.coordinator import (
             GeoSphereOpenMeteoDailyCoordinator,
@@ -604,7 +635,7 @@ class TestCancelPendingRetryInsideRetryTask:
 
 def _age_cache(coord, minutes: float) -> None:
     """Letzten erfolgreichen Abruf um `minutes` in die Vergangenheit legen."""
-    coord._last_good_time = _utcnow() - timedelta(minutes=minutes)
+    coord._last_good_time = _monotonic() - minutes * 60
 
 
 class TestCacheMaxAge:
@@ -705,22 +736,22 @@ class TestCacheMaxAge:
 
     @pytest.mark.asyncio
     async def test_expiry_uses_clock(self):
-        """Die Grenze wird gegen die aktuelle Uhrzeit geprüft (Uhr per _utcnow)."""
+        """Die Grenze wird gegen die monotone Uhr geprüft (Uhr per _monotonic)."""
         coord = _make_coordinator(GeoSphereWarningsCoordinator, lat=48.2, lon=16.37)
         coord._max_cache_age = timedelta(minutes=WARNINGS_MAX_CACHE_AGE)
         coord._api.get_warnings = AsyncMock(return_value=[{"level": 2}])
         await coord._async_update_data()
         coord._api.get_warnings = AsyncMock(side_effect=GeoSphereApiError("down"))
 
-        start = _utcnow()
+        start = _monotonic()
         with patch.object(
-            coordinator_module, "_utcnow",
-            return_value=start + timedelta(minutes=WARNINGS_MAX_CACHE_AGE - 1),
+            coordinator_module, "_monotonic",
+            return_value=start + (WARNINGS_MAX_CACHE_AGE - 1) * 60,
         ):
             assert await coord._async_update_data() == [{"level": 2}]
         with patch.object(
-            coordinator_module, "_utcnow",
-            return_value=start + timedelta(minutes=WARNINGS_MAX_CACHE_AGE + 1),
+            coordinator_module, "_monotonic",
+            return_value=start + (WARNINGS_MAX_CACHE_AGE + 1) * 60,
         ):
             with pytest.raises(_UpdateFailed):
                 await coord._async_update_data()

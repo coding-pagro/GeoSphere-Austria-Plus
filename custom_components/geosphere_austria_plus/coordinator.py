@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+import time
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import aiohttp
@@ -36,9 +37,9 @@ _LOGGER = logging.getLogger(__name__)
 _RETRY_INTERVALS = (1, 2, 3, 5, 8, 13, 21, 30)
 
 
-def _utcnow() -> datetime:
-    """Aktuelle Zeit (UTC); eigene Funktion, damit Tests die Uhr stellen können."""
-    return datetime.now(timezone.utc)
+def _monotonic() -> float:
+    """Monotone Zeit in Sekunden; immun gegen Sprünge der Systemuhr (NTP)."""
+    return time.monotonic()
 
 
 class _RetryMixin:
@@ -60,7 +61,7 @@ class _RetryMixin:
     # adding a Protocol or making the mixin abstract.
     hass: HomeAssistant
     _last_good_data: Any
-    _last_good_time: datetime | None
+    _last_good_time: float | None
     _max_cache_age: timedelta
     _serving_cache: bool
     _expiry_logged: bool
@@ -101,7 +102,7 @@ class _RetryMixin:
         self._cancel_pending_retry()
         self._retry_step = 0
         self._last_good_data = data
-        self._last_good_time = _utcnow()
+        self._last_good_time = _monotonic()
         self._serving_cache = False
         self._expiry_logged = False
         return data
@@ -111,7 +112,7 @@ class _RetryMixin:
         """Alter der zuletzt erfolgreich abgerufenen Daten (None ohne Abruf)."""
         if self._last_good_time is None:
             return None
-        return _utcnow() - self._last_good_time
+        return timedelta(seconds=_monotonic() - self._last_good_time)
 
     def _cache_expired(self) -> bool:
         age = self.data_age
@@ -323,7 +324,8 @@ class GeoSphereOpenMeteoDailyCoordinator(_RetryMixin, DataUpdateCoordinator[list
             data = await fetch_open_meteo_daily(self._session, self.lat, self.lon)
             self._retry_on_success(data)
             return data
-        except (aiohttp.ClientError, ValueError, KeyError) as err:
+        # TimeoutError (ClientTimeout total) ist kein aiohttp.ClientError.
+        except (aiohttp.ClientError, TimeoutError, ValueError, KeyError) as err:
             cached = self._retry_on_failure("Open-Meteo", err)
             if cached is not None:
                 return cast("list[dict[str, Any]]", cached)

@@ -55,7 +55,7 @@ class GeoSphereApi:
             async with self._session.get(url, timeout=TIMEOUT) as resp:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             raise GeoSphereApiError(f"Fehler beim Abrufen der Stationsliste: {err}") from err
 
         stations = []
@@ -107,7 +107,7 @@ class GeoSphereApi:
                         )
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
-            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
                 raise GeoSphereApiError(f"Fehler beim Abrufen aktueller Daten: {err}") from err
             return self._parse_station_geojson(data, station_id)
 
@@ -312,7 +312,7 @@ class GeoSphereApi:
                         )
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
-            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
                 raise GeoSphereApiError(f"Fehler beim Abrufen der Vorhersage: {err}") from err
             result = self._parse_forecast_geojson(data)
             if "ensemble" in model:
@@ -387,7 +387,7 @@ class GeoSphereApi:
                 resp.raise_for_status()
                 # content_type=None: API liefert teils abweichende MIME-Types
                 data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             raise GeoSphereApiError(f"Fehler beim Abrufen der Warnungen: {err}") from err
 
         raw_warnings = data.get("properties", {}).get("warnings", [])
@@ -429,7 +429,7 @@ class GeoSphereApi:
             async with self._session.get(url, timeout=TIMEOUT) as resp:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der Schadstoffvorhersage: {err}"
             ) from err
