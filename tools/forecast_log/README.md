@@ -10,14 +10,14 @@ Nur Python-Standardbibliothek.
 
 ## Was gesammelt wird
 
-Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ca. 3 KiB, rund 6 bis 7 MB pro Monat bei
+Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ca. 4,5 KiB, rund 10 MB pro Monat bei
 Läufen alle 20 Minuten) mit
 
 | Inhalt | Quelle | Umfang |
 |---|---|---|
-| Nowcast | `nowcast-v1-15min-1km`: `t2m` (Temperatur), `rr` (Niederschlag), `pt` (Niederschlagstyp) | alle Schritte, ca. 3 h voraus |
-| NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol) | aktuelle Stunde + 6 h |
-| Messungen | `tawes-v1-10min`: `TL`, `RR`, `TP` (Taupunkt), `P` (Luftdruck) | letzte ca. 2 h |
+| Nowcast | `nowcast-v1-15min-1km`: `t2m` (Temperatur), `rr` (Niederschlag), `pt` (Niederschlagstyp), `fx` (Böe) | alle Schritte, ca. 3 h voraus |
+| NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol), `10fg` (Böe) | aktuelle Stunde + 6 h |
+| Messungen | `tawes-v1-10min`: `TL`, `RR`, `TP` (Taupunkt), `P` (Luftdruck), `FFX` (Windspitze) | letzte ca. 2 h |
 
 `pt`, `sf`, `sy`, `TP` und `P` gibt es ab Dateiversion 2 (`"version": 2`, seit 2026-11-28). Sie
 dienen dem Vergleich der **Niederschlagsart**: Welche Art sagen Nowcast (`pt`) und NWP (`sy`, Anteil
@@ -25,8 +25,23 @@ dienen dem Vergleich der **Niederschlagsart**: Welche Art sagen Nowcast (`pt`) u
 (`synop-v1-1h`, Code `ww`). Die bleiben im Archiv der API abrufbar und werden deshalb nicht
 mitgeloggt. Von den 25 Stationen melden 15 auch SYNOP. `TP` und `P` erlauben, für dieselben
 Zeitpunkte die Feuchttemperatur der Station zu rechnen, die die Integration für die aktuelle
-Bedingung nutzt (siehe [`tools/precipitation_phase/`](../precipitation_phase/README.md)). Ältere
-Dateien ohne diese Felder bleiben auswertbar.
+Bedingung nutzt (siehe [`tools/precipitation_phase/`](../precipitation_phase/README.md)).
+
+`fx`, `10fg` und `FFX` (alle in m/s) gibt es ab Dateiversion 3 (`"version": 3`). Damit lässt sich
+prüfen, wie gut die **Böenprognosen** je nach Vorlauf sind: Treffer, verpasste Böen und Fehlalarme.
+Das ist die Grundlage für die Entscheidung über die Böen-Sensoren aus
+[#67](https://github.com/coding-pagro/GeoSphere-Austria-Plus/issues/67). Für den Vergleich wichtig:
+
+* `FFX` ist die Windspitze der letzten 10 Minuten, `10fg` die höchste Böe der Stunde, die am
+  Zeitstempel endet. Vergleichswert für `10fg` ist also das Maximum der sechs `FFX`-Werte dieser
+  Stunde.
+* Bei `fx` gibt GeoSphere nicht an, ob der Wert für den Zeitstempel selbst oder ein Intervall gilt.
+* Wie alt ein Lauf beim Abruf war, ergibt sich aus `fetched_at` minus `ref`.
+* Die Station 11087 (Unterach am Attersee) liefert kein `FFX` (Stand 2026-11-29). Es bleiben 24
+  Stationen.
+
+`analyze.py` wertet Niederschlagsart und Böen noch nicht aus. Ältere Dateien ohne die neuen Felder
+bleiben auswertbar.
 
 für 25 Stationen (`stations.json`): gleichmäßig über die Höhe von 116 m bis 3437 m verteilt, dazu
 die Station des Users (11389, St. Pölten Landhaus). Neue Liste erzeugen:
