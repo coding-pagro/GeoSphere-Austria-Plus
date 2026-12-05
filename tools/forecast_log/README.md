@@ -10,14 +10,14 @@ Nur Python-Standardbibliothek.
 
 ## Was gesammelt wird
 
-Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ca. 3 KiB, rund 6 bis 7 MB pro Monat bei
-Läufen alle 20 Minuten) mit
+Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ca. 5,5 KiB, rund 12 MB pro Monat bei
+Läufen alle 20 Minuten; bis Dateiversion 2 ca. 3 KiB) mit
 
 | Inhalt | Quelle | Umfang |
 |---|---|---|
 | Nowcast | `nowcast-v1-15min-1km`: `t2m` (Temperatur), `rr` (Niederschlag), `pt` (Niederschlagstyp) | alle Schritte, ca. 3 h voraus |
-| NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol) | aktuelle Stunde + 6 h |
-| Messungen | `tawes-v1-10min`: `TL`, `RR`, `TP` (Taupunkt), `P` (Luftdruck) | letzte ca. 2 h |
+| NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol) | aktuelle Stunde + 24 h |
+| Messungen | `tawes-v1-10min`: `TL`, `RR`, `TP` (Taupunkt), `P` (Luftdruck) | letzte ca. 6 h |
 
 `pt`, `sf`, `sy`, `TP` und `P` gibt es ab Dateiversion 2 (`"version": 2`, seit 2026-11-28). Sie
 dienen dem Vergleich der **Niederschlagsart**: Welche Art sagen Nowcast (`pt`) und NWP (`sy`, Anteil
@@ -27,6 +27,12 @@ mitgeloggt. Von den 25 Stationen melden 15 auch SYNOP. `TP` und `P` erlauben, f�
 Zeitpunkte die Feuchttemperatur der Station zu rechnen, die die Integration für die aktuelle
 Bedingung nutzt (siehe [`tools/precipitation_phase/`](../precipitation_phase/README.md)). Ältere
 Dateien ohne diese Felder bleiben auswertbar.
+
+Ab Dateiversion 3 (seit 2026-12-05) reicht NWP 24 statt 6 Stunden voraus, und jeder Lauf enthält
+die Messungen der letzten 6 statt 2 Stunden. Der längere Vorlauf dient der Frage, wie schnell eine
+Angleichung der Vorhersage an die Stationsmessung abklingen soll (Issue #92). Das längere
+Messfenster schließt Lücken, wenn die Windows-Aufgabe nachts nicht läuft und nur der stündliche
+Reserve-Zeitplan einspringt.
 
 für 25 Stationen (`stations.json`): gleichmäßig über die Höhe von 116 m bis 3437 m verteilt, dazu
 die Station des Users (11389, St. Pölten Landhaus). Neue Liste erzeugen:
@@ -43,6 +49,10 @@ sind. Ausgegeben werden:
 
 * **Temperatur** je Modell, Vorlauf und Höhenklasse: Fehler roh, „angeglichen“ (letzte Messung +
   Modelltrend) und Persistenz („bleibt wie jetzt“).
+* **Abklingen der Angleichung** (nur NWP): Fehler, wenn der Versatz zwischen Messung und Modell mit
+  `exp(-Vorlauf/tau)` abklingt, für mehrere `tau` von „roh“ bis „konstant“, getrennt nach Tag und
+  Nacht (Sonne am Gültigkeitszeitpunkt über oder unter dem Horizont). Vorläufe über 6 h gibt es erst
+  mit Daten ab Dateiversion 3.
 * **Niederschlag** als Stundensumme: mittlerer Fehler, Bias sowie Trefferquote (POD),
   Fehlalarmquote (FAR) und CSI für Ereignisse ab 0,1 mm/h.
 
@@ -81,7 +91,10 @@ Läufe.
    ```
 
    Läufe gibt es nur, solange der Rechner an ist. Lücken sind für die Auswertung unkritisch: Jede
-   Prognose wird nur mit Messungen verglichen, die nach ihrem Abruf entstanden sind.
+   Prognose wird nur mit Messungen verglichen, die nach ihrem Abruf entstanden sind, und das
+   6-Stunden-Messfenster füllt Lücken bei Messungen nachträglich auf. Wer auch nachts Läufe will,
+   aktiviert in der Aufgabenplanung unter *Bedingungen* die Option „Computer zum Ausführen der
+   Aufgabe reaktivieren“ (wirkt nur aus dem Energiesparmodus, nicht bei ausgeschaltetem PC).
 3. Daten abholen:
 
    ```bash

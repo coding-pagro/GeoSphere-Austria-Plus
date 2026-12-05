@@ -7,8 +7,9 @@ Gedacht fuer einen Lauf alle 20 Minuten (siehe README.md). Jeder Lauf schreibt E
 * der aktuellen Nowcast-Prognose (Temperatur ``t2m``, Niederschlag ``rr``, Niederschlagstyp
   ``pt``) fuer alle Stationen,
 * der aktuellen NWP-Prognose (``2t``, Niederschlag ``tp``, Schneefall ``sf``, Wettersymbol ``sy``)
-  fuer die naechsten 6 Stunden,
-* den TAWES-Messungen (``TL``, ``RR``, Taupunkt ``TP``, Luftdruck ``P``) der letzten ~2 Stunden.
+  fuer die naechsten 24 Stunden (bis Dateiversion 2: 6 Stunden),
+* den TAWES-Messungen (``TL``, ``RR``, Taupunkt ``TP``, Luftdruck ``P``) der letzten ~6 Stunden
+  (bis Dateiversion 2: ~2 Stunden).
 
 ``pt``, ``sf`` und ``sy`` (ab Dateiversion 2) dienen dem spaeteren Vergleich der Niederschlagsart
 der Modelle mit beobachteten SYNOP-Meldungen; ``TP`` und ``P`` erlauben, fuer dieselben Zeitpunkte
@@ -44,9 +45,12 @@ HERE = Path(__file__).resolve().parent
 # Stunde, die am Zeitstempel endet.
 NOWCAST = ("nowcast-v1-15min-1km", ("t2m", "rr", "pt"))
 NWP = ("nwp-v2-1h-1km", ("2t", "tp", "sf", "sy"))
-NWP_STEPS = 7           # aktuelle Stunde + 6 Stunden
+NWP_STEPS = 25          # aktuelle Stunde + 24 Stunden (fuer das Abklingen der Angleichung, #92)
 OBS_PARAMS = "TL,RR,TP,P"
-OBS_WINDOW_MIN = 130    # ueberlappt mit dem Vorlauf, damit ein verpasster Lauf keine Luecke hinterlaesst
+# Ueberlappt mit dem Vorlauf, damit verpasste Laeufe keine Luecke hinterlassen. 6 h, weil die
+# Windows-Aufgabe nachts ausfallen kann (PC aus) und dann nur der stuendliche Reserve-Zeitplan
+# laeuft, den GitHub oft erst nach Stunden startet.
+OBS_WINDOW_MIN = 370
 ALWAYS_INCLUDE = "11389"  # ST.POELTEN LANDHAUS, Station des Users
 USER_AGENT = "geosphere-forecast-log/1.0"
 
@@ -109,7 +113,7 @@ def collect(data_dir: Path, stations_file: Path) -> int:
     stations = json.loads(stations_file.read_text("utf-8"))
     now = datetime.now(timezone.utc)
     run: dict = {
-        "version": 2,  # 2: pt, sf, sy, TP, P
+        "version": 3,  # 2: pt, sf, sy, TP, P; 3: NWP bis +24 h, Messungen der letzten 6 h
         "fetched_at": now.isoformat(timespec="seconds"),
         "nowcast": None, "nwp": None, "obs": None, "errors": [],
     }
