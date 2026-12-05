@@ -7,6 +7,9 @@ Temperatur: Fehler = Prognose - Messung (Grad C), je Modell, Vorlauf und Hoehenk
   roh        Modellwert unveraendert
   angegl.    letzte Stationsmessung + Modelltrend (Modell(t) - Modell(Zeit der Messung))
   Persist.   letzte Stationsmessung unveraendert ("bleibt wie jetzt")
+Abklingen: NWP-Fehler, wenn der Versatz der Angleichung (Messung - Modell zum Messzeitpunkt) mit
+  exp(-Vorlauf / tau) abklingt, je tau und Vorlauf, getrennt nach Tag und Nacht (Sonne am
+  Gueltigkeitszeitpunkt ueber oder unter dem Horizont). tau 0 = roh, tau unendlich = angegl.
 Niederschlag: Stundensummen (mm/h). Prognose (Nowcast: 4 x 15 min, NWP: tp) gegen TAWES RR (6 x 10 min),
   Ereignis = mindestens PRECIP_THRESHOLD mm/h. POD = Trefferquote, FAR = Fehlalarmquote,
   CSI = Treffer / (Treffer + verpasst + Fehlalarm).
@@ -28,7 +31,9 @@ from pathlib import Path
 
 # Modell -> (Temperatur-Parameter, Niederschlags-Parameter)
 MODELS = {"nowcast": ("t2m", "rr"), "nwp": ("2t", "tp")}
-LEAD_BUCKETS = [(0, 30), (30, 60), (60, 120), (120, 180), (180, 360)]  # Minuten
+LEAD_BUCKETS = [(0, 30), (30, 60), (60, 120), (120, 180), (180, 360), (360, 720), (720, 1440)]  # Minuten
+DECAY_TAUS_H = [0, 1, 2, 3, 6, 12, 24, math.inf]  # Stunden; 0 = roh, unendlich = konstanter Versatz
+DECAY_BUCKETS = [(0, 60), (60, 180), (180, 360), (360, 720), (720, 1440)]  # Minuten
 PRECIP_THRESHOLD = 0.1  # mm/h
 LOW, HIGH = "Flachland (<600 m)", "Berg (>=600 m)"
 USER_STATION = "11389"
@@ -131,6 +136,73 @@ def bias(errors):
     return sum(errors) / len(errors)
 
 
+def sun_up(t, lat, lon):
+    """Sonnenhoehe > 0 (einfache Naeherung, Genauigkeit ~1 Grad, reicht fuer Tag/Nacht)."""
+    doy = t.timetuple().tm_yday
+    decl = math.radians(23.44) * math.sin(2 * math.pi * (284 + doy) / 365)
+    hour = t.hour + t.minute / 60 + lon / 15  # mittlere Ortszeit
+    ha = math.radians(15 * (hour - 12))
+    la = math.radians(lat)
+    return math.sin(la) * math.sin(decl) + math.cos(la) * math.cos(decl) * math.cos(ha) > 0
+
+
+def decay_weight(lead_min, tau_h):
+    if tau_h == 0:
+        return 0.0
+    if math.isinf(tau_h):
+        return 1.0
+    return math.exp(-lead_min / (60 * tau_h))
+
+
+def eval_decay(runs, obs, stations):
+    """NWP: RMSE der Angleichung mit abklingendem Versatz, je Tag/Nacht, Vorlauf und tau."""
+    groups = defaultdict(list)  # (Tageszeit, Bucket) -> [(Vorlauf, Fehler roh, Versatz)]
+    for run in runs:
+        fc = run.get("nwp")
+        if not fc:
+            continue
+        fetched = run["_fetched"]
+        for st in stations:
+            values = fc["values"].get(st["id"], {}).get("2t")
+            series = obs.get(st["id"], {}).get("TL")
+            if not values or not series:
+                continue
+            last = last_obs(series, fetched)
+            base = interp(fc["_times"], values, last[0]) if last else None
+            if last is None or base is None:
+                continue
+            offset = last[1] - base
+            for t, v in zip(fc["_times"], values):
+                if v is None or t <= fetched:
+                    continue
+                truth = obs_at(series, t)
+                lead = (t - fetched).total_seconds() / 60
+                bucket = next(((lo, hi) for lo, hi in DECAY_BUCKETS if lo < lead <= hi), None)
+                if truth is None or bucket is None:
+                    continue
+                daytime = "Tag" if sun_up(t, st["lat"], st["lon"]) else "Nacht"
+                for part in ("alle", daytime):
+                    groups[(part, bucket)].append((lead, v - truth, offset))
+    print("\n=== NWP-Temperatur: Angleichung mit Abklingen exp(-Vorlauf/tau), RMSE in Grad C ===")
+    if not groups:
+        print("(noch keine passenden Daten)")
+        return
+    labels = ["roh" if tau == 0 else "konst." if math.isinf(tau) else f"{tau:g} h" for tau in DECAY_TAUS_H]
+    for part in ("alle", "Tag", "Nacht"):
+        keys = sorted(k for k in groups if k[0] == part)
+        if not keys:
+            continue
+        print(f"\n-- {part} --")
+        print("Vorlauf (min)       n | " + " ".join(f"{label:>6s}" for label in labels))
+        for _, (lo, hi) in keys:
+            rows = groups[(part, (lo, hi))]
+            cells = [
+                rmse([err + offset * decay_weight(lead, tau) for lead, err, offset in rows])
+                for tau in DECAY_TAUS_H
+            ]
+            print(f"{lo:4d}-{hi:<4d}     {len(rows):6d} | " + " ".join(f"{c:6.2f}" for c in cells))
+
+
 def eval_temperature(runs, obs, stations):
     groups = defaultdict(lambda: {"raw": [], "anch": [], "pers": []})
     for run in runs:
@@ -170,7 +242,7 @@ def eval_temperature(runs, obs, stations):
         for _, key, (lo, hi) in keys:
             g = groups[(cls, key, (lo, hi))]
             print(
-                f"{key:8s} {lo:3d}-{hi:<3d}        {len(g['raw']):5d} |"
+                f"{key:8s} {lo:4d}-{hi:<4d}      {len(g['raw']):5d} |"
                 f"  {rmse(g['raw']):9.2f} {bias(g['raw']):+5.2f} |"
                 f"  {rmse(g['anch']):10.2f} {bias(g['anch']):+5.2f} |"
                 f"  {rmse(g['pers']):12.2f}"
@@ -220,7 +292,7 @@ def eval_precip(runs, obs, stations):
             return f"{num / den:4.2f}" if den else "  - "
 
         print(
-            f"{key:8s} {lo:3d}-{hi:<3d}        {len(pairs):5d} |"
+            f"{key:8s} {lo:4d}-{hi:<4d}      {len(pairs):5d} |"
             f" {mae:8.3f} {bias([f - o for f, o in pairs]):+6.3f} |"
             f" {hits + miss:16d} |"
             f" {ratio(hits, hits + miss)}  {ratio(false, hits + false)}  {ratio(hits, hits + miss + false)}"
@@ -245,6 +317,7 @@ def main() -> int:
           f"{runs[0]['_fetched']:%Y-%m-%d %H:%M} bis {runs[-1]['_fetched']:%Y-%m-%d %H:%M} UTC, "
           f"{len(stations)} Stationen")
     eval_temperature(runs, obs, stations)
+    eval_decay(runs, obs, stations)
     eval_precip(runs, obs, stations)
     return 0
 
