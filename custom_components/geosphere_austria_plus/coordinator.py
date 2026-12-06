@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
@@ -29,6 +30,7 @@ from .const import (
     AIR_QUALITY_UPDATE_INTERVAL,
     DEFAULT_FORECAST_MODEL,
     OPEN_METEO_UPDATE_INTERVAL,
+    ALIGNMENT_SAME_POINT_DEG,
 )
 from .open_meteo_api import fetch_open_meteo_daily
 
@@ -344,7 +346,13 @@ class GeoSpherePrecipitationTodayCoordinator(
 
 
 class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):
-    """Koordinator für NWP/Ensemble-Vorhersagen."""
+    """Koordinator für NWP/Ensemble-Vorhersagen.
+
+    Mit station_point (Angleichung an TAWES, #92) holt er zusätzlich die
+    Vorhersage desselben Modells am Stationspunkt und hält sie in
+    station_forecast. Scheitert nur dieser Zusatzabruf, bleibt die Haupt-
+    vorhersage gültig und die letzte Stationsreihe erhalten.
+    """
 
     def __init__(
         self,
@@ -352,10 +360,13 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         lat: float,
         lon: float,
         model: str = DEFAULT_FORECAST_MODEL,
+        station_point: Callable[[], tuple[float, float] | None] | None = None,
     ) -> None:
         self.lat = lat
         self.lon = lon
         self.model = model
+        self._station_point = station_point
+        self.station_forecast: list[dict[str, Any]] | None = None
         self._api = GeoSphereApi(async_get_clientsession(hass))
         self._last_good_data: list[dict[str, Any]] | None = None
         super().__init__(
@@ -372,7 +383,6 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         try:
             data = await self._api.get_forecast(self.lat, self.lon, self.model)
             self._retry_on_success(data)
-            return data
         except GeoSphereApiError as err:
             cached = self._retry_on_failure(f"GeoSphere Vorhersage ({self.model})", err)
             if cached is not None:
@@ -382,6 +392,30 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
                 translation_key="forecast_api_error",
                 translation_placeholders={"model": self.model, "error": str(err)},
             ) from err
+        await self._update_station_forecast(data)
+        return data
+
+    async def _update_station_forecast(self, data: list[dict[str, Any]]) -> None:
+        """Vorhersage am Stationspunkt für die Angleichung an TAWES holen (#92)."""
+        station_point = getattr(self, "_station_point", None)
+        point = station_point() if station_point is not None else None
+        if point is None:
+            self.station_forecast = None
+            return
+        st_lat, st_lon = point
+        if (
+            abs(st_lat - self.lat) < ALIGNMENT_SAME_POINT_DEG
+            and abs(st_lon - self.lon) < ALIGNMENT_SAME_POINT_DEG
+        ):
+            self.station_forecast = data
+            return
+        try:
+            self.station_forecast = await self._api.get_forecast(st_lat, st_lon, self.model)
+        except GeoSphereApiError as err:
+            _LOGGER.debug(
+                "Vorhersage am Stationspunkt (%s) nicht abrufbar, letzte Reihe bleibt: %s",
+                self.model, err,
+            )
 
 
 class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):

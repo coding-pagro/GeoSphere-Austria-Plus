@@ -46,6 +46,16 @@ Optional sources (TAWES, warnings, air quality, Open-Meteo) keep their coordinat
 | `const.py` | API endpoints, parameter lists for each model, ensemble→NWP normalisation map, AQI breakpoints, condition thresholds, polling intervals. |
 | `precipitation_phase.py` | Pure (HA-free) psychrometric wet-bulb temperature and the snow/sleet/rain thresholds for the current condition. |
 | `daily_window.py` | `in_daily_window`: the 6–21 h local-solar window that daily aggregation uses for both GeoSphere days and Open-Meteo tail days (cloud cover is the window mean on both sides). |
+| `forecast_alignment.py` | Pure (HA-free) helpers for the experimental temperature alignment (#92): `temperature_series`, `interpolate`, `compute_alignment` (offset clamped to `ALIGNMENT_MAX_OFFSET`), `decay_weight`, `apply_alignment`. |
+
+### Forecast alignment (experimental, #92)
+
+Off by default (`CONF_FORECAST_ALIGNMENT`). When on, `GeoSphereWeatherEntity._aligned_forecast()` feeds `_build_hourly_forecasts` and `_build_daily_forecasts` (the current condition and `_first_forecast_entry` stay raw). The reference is picked in `current_alignment()`:
+1. own HA sensor (`CONF_REFERENCE_SENSOR`) if valid: numeric, −50..50 °C (°F/K converted), `last_reported` ≤ `ALIGNMENT_SENSOR_MAX_AGE`; offset against the model at the configured location
+2. else TAWES `TL` at `_time` (set by `_parse_station_geojson` from the response's last timestamp), only through `_valid_data`; offset against `GeoSphereForecastCoordinator.station_forecast`, the same model fetched at the station point (`station_point` getter passed from `__init__.py`; reuses the home series when the station is within `ALIGNMENT_SAME_POINT_DEG`; on failure the previous series stays)
+3. else no alignment
+
+The offset is added to `t2m` with weight exp(−lead / `ALIGNMENT_TAU_HOURS`). A measurement up to `ALIGNMENT_EDGE_TOLERANCE` before the first forecast step uses the edge value. With alignment on, TAWES updates go through `_handle_secondary_update`; sensor changes push forecasts at most every `ALIGNMENT_PUSH_INTERVAL` minutes (trailing push via `async_call_later`). `async_setup_entry` in `weather.py` stores the entities under `coordinators["_weather_entities"]` so `diagnostics.py` can show `alignment_diagnostics()`.
 
 ### Weather Condition Derivation
 
@@ -102,7 +112,7 @@ Beyond standard HA Forecast fields (`native_temperature`, `native_precipitation`
 
 ## Testing
 
-790 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
+838 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
 
 - `test_api.py` — HTTP client, parameter URL building, GeoJSON parsing, v2 + nowcast normalisation (names, units).
 - `test_coordinator.py` — Fibonacci-backoff retry, last-known-good caching, cache maximum age.
@@ -110,6 +120,7 @@ Beyond standard HA Forecast fields (`native_temperature`, `native_precipitation`
 - `test_sensor.py` — sensor descriptions, native_value extraction.
 - `test_conditions.py` — pure `nwp_to_condition` logic, including sy code mapping.
 - `test_precipitation_phase.py` — wet-bulb temperature and phase thresholds.
+- `test_forecast_alignment.py` — alignment helpers, reference selection (sensor/TAWES/none), decay, throttled push, station-point forecast, options and diagnostics.
 - `test_air_quality.py` — AQI aggregation, EU-index breakpoints.
 - `test_warnings.py` — warnings parser, level aggregation.
 - `test_init.py` — entry setup, options-flow data flow, v1 → v2 config entry migration.

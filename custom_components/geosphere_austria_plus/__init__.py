@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -24,6 +24,7 @@ from .const import (
     CONF_ENABLE_OPEN_METEO,
     DATA_CURRENT,
     DATA_PRECIPITATION_TODAY,
+    CONF_FORECAST_ALIGNMENT,
     DATA_FORECASTS,
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
@@ -185,9 +186,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry.data.get(CONF_ENABLE_OPEN_METEO, False),
     )
 
+    # Experimentelle Angleichung der Temperaturvorhersage (#92), Default = aus
+    enable_alignment: bool = entry.options.get(
+        CONF_FORECAST_ALIGNMENT,
+        entry.data.get(CONF_FORECAST_ALIGNMENT, False),
+    )
+
     coordinators: dict[str, Any] = {DATA_FORECASTS: {}}
 
     # TAWES-Koordinatoren nur wenn Station konfiguriert
+    current_coordinator: GeoSphereCurrentCoordinator | None = None
     if station_id:
         current_coordinator = GeoSphereCurrentCoordinator(hass, station_id)
         await _async_refresh_optional(current_coordinator, f"TAWES-Station {station_id}")
@@ -199,10 +207,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         coordinators[DATA_PRECIPITATION_TODAY] = precip_today_coordinator
 
+    # Für die Angleichung an TAWES braucht jeder Vorhersage-Koordinator auch
+    # die Modellreihe am Stationspunkt.
+    station_point = (
+        _station_point_getter(current_coordinator)
+        if enable_alignment and current_coordinator is not None
+        else None
+    )
+
     # Vorhersage-Koordinatoren (immer, basierend auf konfigurierten Koordinaten)
     # ConfigEntryNotReady propagiert hier bewusst – Forecasts sind Kernfunktionalität
     for model in models:
-        fc = GeoSphereForecastCoordinator(hass, lat, lon, model)
+        fc = GeoSphereForecastCoordinator(hass, lat, lon, model, station_point=station_point)
         await fc.async_config_entry_first_refresh()
         coordinators[DATA_FORECASTS][model] = fc
 
@@ -252,6 +268,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
+
+
+def _station_point_getter(
+    current: GeoSphereCurrentCoordinator,
+) -> Callable[[], tuple[float, float] | None]:
+    """Koordinaten der TAWES-Station aus der letzten Antwort (None ohne Daten)."""
+
+    def _point() -> tuple[float, float] | None:
+        data = current.data or {}
+        lat, lon = data.get("_lat"), data.get("_lon")
+        if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+            return float(lat), float(lon)
+        return None
+
+    return _point
 
 
 def _iter_coordinators(coordinators: dict[str, Any]) -> Iterator[Any]:

@@ -65,7 +65,21 @@ def _coordinator_snapshot(coord: Any) -> dict[str, Any]:
         snapshot["data_keys"] = sorted(data.keys())
     elif isinstance(data, list):
         snapshot["data_entries"] = len(data)
+    # Vorhersage am TAWES-Stationspunkt für die Angleichung (#92)
+    station_forecast = getattr(coord, "station_forecast", None)
+    if isinstance(station_forecast, list):
+        snapshot["station_forecast_entries"] = len(station_forecast)
     return snapshot
+
+
+def _alignment_snapshot(coordinators: dict[str, Any]) -> dict[str, Any]:
+    """Referenz, Versatz, Messzeitpunkt und Modellwert je Wetterentität."""
+    result: dict[str, Any] = {}
+    for entity in coordinators.get("_weather_entities", []):
+        getter = getattr(entity, "alignment_diagnostics", None)
+        if callable(getter):
+            result[getattr(entity, "_model", "?")] = getter()
+    return result
 
 
 async def async_get_config_entry_diagnostics(
@@ -109,4 +123,5 @@ async def async_get_config_entry_diagnostics(
             "options": async_redact_data(_round_coords(dict(entry.options)), TO_REDACT),
         },
         "coordinators": coord_diagnostics,
+        "forecast_alignment": _alignment_snapshot(coordinators),
     }
