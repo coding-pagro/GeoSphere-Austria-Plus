@@ -69,6 +69,14 @@ OPEN_METEO_MAX_CACHE_AGE = 1440   # Tagesverlängerung ab Tag 3, ändert sich la
 # ~100 min alt (Stunde + Publikationslatenz). 180 min lassen eine Stunde Luft.
 INCA_MAX_CACHE_AGE = 180
 
+# Tagessumme des Niederschlags (#101): Das letzte Intervall eines Tages trägt
+# den Zeitstempel der lokalen Mitternacht und erscheint erst danach. Die
+# Sensoren zeigen deshalb nach Mitternacht weiter die Vortagssumme, bis dieser
+# Wert veröffentlicht ist. Kommt er nicht, setzen sie so viele Minuten nach
+# Mitternacht trotzdem zurück.
+PRECIPITATION_TODAY_RESET_DEADLINE = 30   # TAWES: Wert meist nach 10–20 min da
+INCA_RESET_DEADLINE = 90                  # INCA: in Stichproben nach rund 40 min
+
 # Angleichung der Temperaturvorhersage (experimentell, #92). Versatz =
 # Messung − Modell zum Messzeitpunkt, klingt mit exp(−Vorlauf/tau) ab.
 # tau: Forecast-Log (25 Stationen, 25.10.–05.12.2026) bis 6 h Vorlauf am besten

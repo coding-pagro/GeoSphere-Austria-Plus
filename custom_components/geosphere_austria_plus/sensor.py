@@ -48,6 +48,7 @@ from .coordinator import (
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
     PrecipitationTodayData,
+    precipitation_day_is_current,
 )
 
 def _micrograms_per_cubic_meter() -> str:
@@ -373,6 +374,10 @@ class GeoSpherePrecipitationTodaySensor(
 ):
     """Tages-Niederschlagssumme (seit lokaler Mitternacht) der TAWES-Station.
 
+    Kurz nach Mitternacht zeigt der Sensor noch die Vortagssumme mit dem
+    `last_reset` des Vortags; der Koordinator setzt erst zurück, wenn das
+    letzte Intervall des Vortags veröffentlicht ist (#101).
+
     Hinweis: Gemessen wird am Standort der konfigurierten TAWES-Station,
     nicht an den konfigurierten Koordinaten.
     """
@@ -396,12 +401,21 @@ class GeoSpherePrecipitationTodaySensor(
         self._attr_device_info = _make_device_info(entry_id, location_name)
 
     def _current_day_data(self) -> PrecipitationTodayData | None:
-        """Koordinatordaten nur liefern, wenn sie vom aktuellen lokalen Tag stammen."""
+        """Koordinatordaten nur liefern, wenn sie jetzt gelten.
+
+        Das sind die Daten des laufenden lokalen Tages und, bis zur
+        Rücksetzfrist des Koordinators, die des Vortags: Nach Mitternacht
+        bleibt die Vortagssumme stehen, bis ihr letztes Intervall
+        veröffentlicht ist (#101).
+        """
         data: PrecipitationTodayData | None = getattr(self.coordinator, "data", None)
         if data is None:
             return None
-        today_start = dt_util.start_of_local_day(dt_util.as_local(dt_util.utcnow()))
-        if data["day_start"] != today_start:
+        if not precipitation_day_is_current(
+            data["day_start"],
+            dt_util.utcnow(),
+            self.coordinator.reset_deadline_minutes,
+        ):
             return None
         return data
 

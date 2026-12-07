@@ -500,16 +500,16 @@ class TestPrecipitationLocationConditional:
             mock_class.assert_not_called()
             assert DATA_PRECIPITATION_LOCATION not in coordinators
 
-    async def test_midnight_timer_started_and_unload_registered(self):
+    async def test_reset_timer_started_and_unload_registered(self):
         entry = _make_entry(data=_BASE_DATA)
 
         _, _, instance = await self._setup(entry)
 
-        instance.start_midnight_listener.assert_called_once()
+        instance.start_reset_listener.assert_called_once()
         unload_callbacks = [c.args[0] for c in entry.async_on_unload.call_args_list]
-        assert instance.cancel_midnight_listener in unload_callbacks
+        assert instance.cancel_reset_listener in unload_callbacks
 
-    async def test_both_precipitation_coordinators_get_a_midnight_timer(self):
+    async def test_both_precipitation_coordinators_get_a_reset_timer(self):
         entry = _make_entry(data={
             **_BASE_DATA,
             CONF_STATION_ID: "11035",
@@ -519,8 +519,8 @@ class TestPrecipitationLocationConditional:
         hass, _, instance = await self._setup(entry)
 
         station = hass.data[DOMAIN][entry.entry_id][DATA_PRECIPITATION_TODAY]
-        station.start_midnight_listener.assert_called_once()
-        instance.start_midnight_listener.assert_called_once()
+        station.start_reset_listener.assert_called_once()
+        instance.start_reset_listener.assert_called_once()
 
 
 class TestFirstRefreshFailure:
@@ -637,8 +637,8 @@ class TestFirstRefreshFailure:
             from custom_components.geosphere_austria_plus import async_setup_entry
             await async_setup_entry(hass, entry)
 
-    async def test_failed_forecast_setup_does_not_leak_midnight_timer(self):
-        """Scheitert der Forecast-Erstabruf, darf kein Mitternachts-Timer gestartet werden."""
+    async def test_failed_forecast_setup_does_not_leak_reset_timer(self):
+        """Scheitert der Forecast-Erstabruf, darf kein Rücksetz-Timer gestartet werden."""
         entry = _make_entry(data={
             **_BASE_DATA,
             CONF_STATION_ID: "11035",
@@ -661,9 +661,9 @@ class TestFirstRefreshFailure:
             from custom_components.geosphere_austria_plus import async_setup_entry
             await async_setup_entry(hass, entry)
 
-        precip_mock.start_midnight_listener.assert_not_called()
+        precip_mock.start_reset_listener.assert_not_called()
 
-    async def test_successful_setup_starts_midnight_timer_and_registers_unload(self):
+    async def test_successful_setup_starts_reset_timer_and_registers_unload(self):
         entry = _make_entry(data={
             **_BASE_DATA,
             CONF_STATION_ID: "11035",
@@ -683,9 +683,9 @@ class TestFirstRefreshFailure:
             from custom_components.geosphere_austria_plus import async_setup_entry
             await async_setup_entry(hass, entry)
 
-        precip_mock.start_midnight_listener.assert_called_once()
+        precip_mock.start_reset_listener.assert_called_once()
         unload_callbacks = [c.args[0] for c in entry.async_on_unload.call_args_list]
-        assert precip_mock.cancel_midnight_listener in unload_callbacks
+        assert precip_mock.cancel_reset_listener in unload_callbacks
 
     @staticmethod
     def _forward_to_sensor_platform(hass):
@@ -816,12 +816,12 @@ class TestAsyncUnloadEntry:
         top_coord._cancel_pending_retry.assert_called_once()
         nested_coord._cancel_pending_retry.assert_called_once()
 
-    async def test_unload_cancels_midnight_listener(self):
+    async def test_unload_cancels_reset_listener(self):
         entry = _make_entry(data=_BASE_DATA)
         hass = _make_hass()
         precip_coord = MagicMock()
         precip_coord._cancel_pending_retry = MagicMock()
-        precip_coord.cancel_midnight_listener = MagicMock()
+        precip_coord.cancel_reset_listener = MagicMock()
 
         hass.data = {DOMAIN: {entry.entry_id: {DATA_PRECIPITATION_TODAY: precip_coord}}}
         hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
@@ -830,7 +830,7 @@ class TestAsyncUnloadEntry:
         await async_unload_entry(hass, entry)
 
         precip_coord._cancel_pending_retry.assert_called_once()
-        precip_coord.cancel_midnight_listener.assert_called_once()
+        precip_coord.cancel_reset_listener.assert_called_once()
 
 
 class TestDeprecationIssue:
