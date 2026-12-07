@@ -15,9 +15,11 @@ from homeassistant.helpers.event import async_call_later, async_track_time_chang
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import GeoSphereApi, GeoSphereApiError
+from .api import GeoSphereApi, GeoSphereApiError, PrecipitationTodayReading
 from .const import (
     DOMAIN,
+    INCA_MAX_CACHE_AGE,
+    INCA_UPDATE_INTERVAL,
     AIR_QUALITY_MAX_CACHE_AGE,
     CURRENT_MAX_CACHE_AGE,
     FORECAST_MAX_CACHE_AGE,
@@ -224,7 +226,15 @@ class GeoSphereCurrentCoordinator(_RetryMixin, DataUpdateCoordinator[dict[str, A
 class GeoSpherePrecipitationTodayCoordinator(
     _RetryMixin, DataUpdateCoordinator[PrecipitationTodayData]
 ):
-    """Koordinator für die TAWES-Niederschlagssumme seit lokaler Mitternacht."""
+    """Koordinator für die TAWES-Niederschlagssumme seit lokaler Mitternacht.
+
+    Quelle, Bezeichnung und Fehlertext stehen als Klassenattribute bzw.
+    Methoden bereit, damit GeoSpherePrecipitationLocationCoordinator (INCA)
+    Tageswechsel, Cache und Frischeprüfung unverändert übernimmt.
+    """
+
+    _source_label = "GeoSphere Niederschlag heute"
+    _error_translation_key = "precipitation_today_api_error"
 
     def __init__(self, hass: HomeAssistant, station_id: str) -> None:
         self.station_id = station_id
@@ -279,19 +289,32 @@ class GeoSpherePrecipitationTodayCoordinator(
         )
         return (now_utc - freshness_ref) > self._max_cache_age
 
+    async def _fetch_reading(
+        self, day_start: datetime, now_utc: datetime
+    ) -> PrecipitationTodayReading:
+        """Summe seit `day_start` von der Quelle dieses Koordinators holen."""
+        return await self._api.get_precipitation_today(
+            self.station_id, day_start, now_utc
+        )
+
+    def _log_missing_rr(self) -> None:
+        _LOGGER.info(
+            "TAWES-Station %s liefert keinen Niederschlagsparameter (RR) — "
+            "Sensor 'Niederschlag heute' bleibt nicht verfügbar",
+            self.station_id,
+        )
+
     async def _async_update_data(self) -> PrecipitationTodayData:
         now_utc, day_start = _current_day_bounds()
         try:
-            reading = await self._api.get_precipitation_today(
-                self.station_id, day_start, now_utc
-            )
+            reading = await self._fetch_reading(day_start, now_utc)
         except GeoSphereApiError as err:
-            cached = self._retry_on_failure("GeoSphere Niederschlag heute", err)
+            cached = self._retry_on_failure(self._source_label, err)
             if cached is not None:
                 return cast("PrecipitationTodayData", cached)
             raise UpdateFailed(
                 translation_domain=DOMAIN,
-                translation_key="precipitation_today_api_error",
+                translation_key=self._error_translation_key,
                 translation_placeholders={"error": str(err)},
             ) from err
 
@@ -310,11 +333,7 @@ class GeoSpherePrecipitationTodayCoordinator(
 
         if not reading["has_rr"]:
             if not self._missing_rr_logged:
-                _LOGGER.info(
-                    "TAWES-Station %s liefert keinen Niederschlagsparameter (RR) — "
-                    "Sensor 'Niederschlag heute' bleibt nicht verfügbar",
-                    self.station_id,
-                )
+                self._log_missing_rr()
                 self._missing_rr_logged = True
             result = {
                 "value": None,
@@ -343,6 +362,49 @@ class GeoSpherePrecipitationTodayCoordinator(
         }
         self._retry_on_success(result)
         return result
+
+
+class GeoSpherePrecipitationLocationCoordinator(GeoSpherePrecipitationTodayCoordinator):
+    """Niederschlagssumme seit lokaler Mitternacht an den Koordinaten (INCA-Analyse).
+
+    INCA liefert Stundensummen, die erst einige Zeit nach der vollen Stunde
+    erscheinen (in Stichproben innerhalb von rund 40 min). Die Stunde, die um Mitternacht endet, erscheint deshalb erst
+    nach dem Tageswechsel und fehlt in der Summe des alten Tages.
+    """
+
+    _source_label = "GeoSphere INCA-Niederschlag heute"
+    _error_translation_key = "precipitation_location_api_error"
+
+    def __init__(self, hass: HomeAssistant, lat: float, lon: float) -> None:
+        self.lat = lat
+        self.lon = lon
+        self._api = GeoSphereApi(async_get_clientsession(hass))
+        self._last_good_data: PrecipitationTodayData | None = None
+        # Bewusst nicht super().__init__: Die Elternklasse erwartet eine Station.
+        DataUpdateCoordinator.__init__(
+            self,
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_precipitation_location_{lat}_{lon}",
+            update_interval=timedelta(minutes=INCA_UPDATE_INTERVAL),
+        )
+        self._retry_init(INCA_MAX_CACHE_AGE)
+        self._cancel_midnight_listener: CALLBACK_TYPE | None = None
+        self._missing_rr_logged: bool = False
+
+    async def _fetch_reading(
+        self, day_start: datetime, now_utc: datetime
+    ) -> PrecipitationTodayReading:
+        return await self._api.get_precipitation_today_location(
+            self.lat, self.lon, day_start, now_utc
+        )
+
+    def _log_missing_rr(self) -> None:
+        _LOGGER.info(
+            "INCA-Analyse liefert für %s, %s keinen Niederschlag (RR) — "
+            "Sensor 'Niederschlag heute (Standort)' bleibt nicht verfügbar",
+            self.lat, self.lon,
+        )
 
 
 # Marker: Stationsreihe wurde in diesem Lauf noch nicht abgerufen

@@ -11,6 +11,7 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_ENABLE_WARNINGS,
     CONF_ENABLE_AIR_QUALITY,
     CONF_ENABLE_OPEN_METEO,
+    CONF_ENABLE_PRECIPITATION_LOCATION,
     CONF_LATITUDE,
     CONF_LONGITUDE,
     CONF_STATION_ID,
@@ -18,6 +19,7 @@ from custom_components.geosphere_austria_plus.const import (
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
     DATA_CURRENT,
+    DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
     DATA_OPEN_METEO_DAILY,
     DOMAIN,
@@ -73,6 +75,20 @@ _BASE_DATA = {
     CONF_LONGITUDE: 16.37,
     CONF_FORECAST_MODELS: [DEFAULT_FORECAST_MODEL],
 }
+
+
+@pytest.fixture(autouse=True)
+def _mock_precipitation_location_coordinator():
+    """INCA-Koordinator standardmäßig mocken.
+
+    Ohne Station ist er per Default aktiv; ungemockt würde jeder Setup-Test
+    einen echten Koordinator anlegen. Tests, die ihn prüfen, patchen ihn selbst.
+    """
+    with patch(
+        f"{_PATCH_BASE}.GeoSpherePrecipitationLocationCoordinator",
+        side_effect=lambda *_args, **_kwargs: _make_coordinator_mock(),
+    ):
+        yield
 
 
 class TestWarningsCoordinatorConditional:
@@ -423,7 +439,88 @@ _OPTIONAL_SOURCES = [
     ("GeoSphereWarningsCoordinator", DATA_WARNINGS, {CONF_ENABLE_WARNINGS: True}),
     ("GeoSphereAirQualityCoordinator", DATA_AIR_QUALITY, {CONF_ENABLE_AIR_QUALITY: True}),
     ("GeoSphereOpenMeteoDailyCoordinator", DATA_OPEN_METEO_DAILY, {CONF_ENABLE_OPEN_METEO: True}),
+    (
+        "GeoSpherePrecipitationLocationCoordinator",
+        DATA_PRECIPITATION_LOCATION,
+        {CONF_ENABLE_PRECIPITATION_LOCATION: True},
+    ),
 ]
+
+
+class TestPrecipitationLocationConditional:
+    """INCA-Tagessumme (#97): ohne gespeicherte Auswahl an ohne Station, sonst aus."""
+
+    @staticmethod
+    async def _setup(entry):
+        hass = _make_hass()
+        instance = _make_coordinator_mock()
+        with (
+            patch(f"{_PATCH_BASE}.GeoSphereCurrentCoordinator", return_value=_make_coordinator_mock()),
+            patch(f"{_PATCH_BASE}.GeoSpherePrecipitationTodayCoordinator", return_value=_make_coordinator_mock()),
+            patch(f"{_PATCH_BASE}.GeoSphereForecastCoordinator", return_value=_make_coordinator_mock()),
+            patch(f"{_PATCH_BASE}.GeoSphereWarningsCoordinator", return_value=_make_coordinator_mock()),
+            patch(f"{_PATCH_BASE}.GeoSphereAirQualityCoordinator", return_value=_make_coordinator_mock()),
+            patch(
+                f"{_PATCH_BASE}.GeoSpherePrecipitationLocationCoordinator", return_value=instance
+            ) as mock_class,
+            patch(f"{_PATCH_BASE}.er") as mock_er,
+        ):
+            mock_er.async_entries_for_config_entry.return_value = []
+            from custom_components.geosphere_austria_plus import async_setup_entry
+            await async_setup_entry(hass, entry)
+        return hass, mock_class, instance
+
+    @pytest.mark.parametrize(
+        ("data", "options", "created"),
+        [
+            ({}, {}, True),                                                   # keine Station
+            ({CONF_STATION_ID: "11035"}, {}, False),                          # Station
+            ({CONF_STATION_ID: "11035", CONF_ENABLE_PRECIPITATION_LOCATION: True}, {}, True),
+            ({CONF_ENABLE_PRECIPITATION_LOCATION: False}, {}, False),
+            ({CONF_STATION_ID: "11035"}, {CONF_STATION_ID: ""}, True),        # Station per Options entfernt
+            ({}, {CONF_STATION_ID: "11035"}, False),                          # Station per Options gesetzt
+            (
+                {CONF_ENABLE_PRECIPITATION_LOCATION: True},
+                {CONF_ENABLE_PRECIPITATION_LOCATION: False},
+                False,                                                        # Options vor Data
+            ),
+        ],
+    )
+    async def test_created_only_when_effectively_enabled(self, data, options, created):
+        entry = _make_entry(data={**_BASE_DATA, **data}, options=options)
+
+        hass, mock_class, instance = await self._setup(entry)
+
+        coordinators = hass.data[DOMAIN][entry.entry_id]
+        if created:
+            mock_class.assert_called_once_with(hass, 48.21, 16.37)
+            instance.async_refresh.assert_awaited_once()
+            assert coordinators[DATA_PRECIPITATION_LOCATION] is instance
+        else:
+            mock_class.assert_not_called()
+            assert DATA_PRECIPITATION_LOCATION not in coordinators
+
+    async def test_midnight_timer_started_and_unload_registered(self):
+        entry = _make_entry(data=_BASE_DATA)
+
+        _, _, instance = await self._setup(entry)
+
+        instance.start_midnight_listener.assert_called_once()
+        unload_callbacks = [c.args[0] for c in entry.async_on_unload.call_args_list]
+        assert instance.cancel_midnight_listener in unload_callbacks
+
+    async def test_both_precipitation_coordinators_get_a_midnight_timer(self):
+        entry = _make_entry(data={
+            **_BASE_DATA,
+            CONF_STATION_ID: "11035",
+            CONF_ENABLE_PRECIPITATION_LOCATION: True,
+        })
+
+        hass, _, instance = await self._setup(entry)
+
+        station = hass.data[DOMAIN][entry.entry_id][DATA_PRECIPITATION_TODAY]
+        station.start_midnight_listener.assert_called_once()
+        instance.start_midnight_listener.assert_called_once()
 
 
 class TestFirstRefreshFailure:

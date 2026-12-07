@@ -19,6 +19,7 @@ Custom Integration für Home Assistant mit vollständiger **Wetterbedingungen (C
 | Feature | Status |
 |---|---|
 | **14 TAWES-Sensoren** (Temperatur, Feuchte, Druck, Wind, Niederschlag heute, Strahlung, Bodentemperatur, …) | ✅ |
+| **Niederschlag heute am Standort** (INCA-Analyse an den Koordinaten, auch ohne TAWES-Station) | ✅ |
 | **Wetterbedingungen (condition)** inkl. Gewitter-Erkennung über GeoSphere-Symbolcode | ✅ |
 | **Stündliche Vorhersage (hourly forecast, 48 h)** mit Solarstrahlung, Schneefallgrenze, CAPE, Böen | ✅ |
 | **Tägliche Vorhersage** (2–3 Tage GeoSphere, optional 3–14 Tage via Open-Meteo-Verlängerung) | ✅ |
@@ -53,6 +54,17 @@ Die Integration fragt die TAWES-Station alle **10 Minuten** ab – 13 aktuelle M
 Alle Sensoren teilen sich dasselbe Gerät (Wetterstation) mit der Wetterentität und stehen sofort in Automationen, Dashboards und dem Energiemanagement zur Verfügung.
 
 > **Hinweis zu „Niederschlag heute“:** Die Tagessumme wird **am Standort der konfigurierten TAWES-Station** gemessen, nicht an den konfigurierten Koordinaten. Bei großflächigem Landregen ist das meist eine gute Näherung; bei lokalen Schauern und Gewittern kann die Regenmenge durch Entfernung und Höhenunterschied zur Station deutlich abweichen. Zwischen `00:00` und dem ersten `00:10`-Messwert (~`00:12`) zeigt der Sensor `unknown`. Einzelne kurze Messlücken (< 60 min) innerhalb des Tages werden übersprungen; bleiben gültige Messwerte länger als 60 Minuten aus, wechselt der Sensor auf *„nicht verfügbar“*, statt einen veralteten Stand einzufrieren.
+
+### Niederschlag heute am Standort (INCA-Analyse)
+
+Der Sensor **Niederschlag heute (Standort)** liefert die Niederschlagssumme seit lokaler Mitternacht **an den konfigurierten Koordinaten**, auch ohne TAWES-Station. Quelle ist die GeoSphere-**INCA-Analyse** (`inca-v1-1h-1km`): ein 1-km-Raster, das Stationsmessungen, Wetterradar und Geländemodell kombiniert.
+
+- **Wann er angelegt wird:** Ohne TAWES-Station ist er standardmäßig an, mit Station standardmäßig aus. Umschalten lässt er sich in den Optionen und beim Rekonfigurieren (*„Tagesniederschlag am Standort aktivieren“*). Bei der Ersteinrichtung gibt es den Schalter nicht. Der stationsabhängige Standard gilt nur, bis die Optionen zum ersten Mal gespeichert werden; danach bleibt der gespeicherte Wert, auch wenn später eine Station hinzukommt oder entfällt.
+- **Eigene Entität:** Er ersetzt den Stationssensor *Niederschlag heute* nicht. Mit Station und aktivem Schalter gibt es beide nebeneinander.
+- **Analyse, keine Messung:** Die beiden Sensoren zeigen in der Regel unterschiedliche Werte. Im Vergleich an fünf Stationen über 30 Tage lag die INCA-Summe der Stationszelle bei drei Stationen innerhalb von 2 % der Messung, bei zwei rund 10 % darüber. Bei lokalen Schauern ist INCA näher am eigenen Standort als eine entfernte Station.
+- **Stündliche Schritte:** INCA liefert Stundensummen. Ein Wert gilt für die Stunde, die am Zeitstempel endet, und erschien in Stichproben innerhalb von rund 40 Minuten danach. Regen kurz nach einer vollen Stunde erscheint deshalb erst nach knapp zwei Stunden im Sensor (Rest der Stunde, Veröffentlichung, Abruf alle 15 Minuten).
+- **Nach Mitternacht:** Ab `00:00` zeigt der Sensor bis zum nächsten Abruf (höchstens 15 Minuten) `unknown`, danach `0,0 mm`, bis die erste Stunde des Tages veröffentlicht ist.
+- **Ausfall:** Liegt der letzte veröffentlichte Stundenwert mehr als 3 Stunden zurück, wechselt der Sensor auf *„nicht verfügbar“*. Außerhalb des INCA-Gebiets (Österreich und Grenzraum) bleibt er dauerhaft *„nicht verfügbar“*.
 
 > Die TAWES-Station ist optional. Ohne Station werden Temperatur, Feuchte, Windgeschwindigkeit, Windrichtung, Böen, Luftdruck und Niederschlag aus dem ersten Vorhersagepunkt des gewählten Modells abgeleitet. Der Taupunkt hat kein Modell-Äquivalent und bleibt in diesem Fall leer.
 
@@ -112,6 +124,7 @@ Es können auch **0 Modelle** gewählt werden – in diesem Fall wird keine Wett
 | Vorhersagemodelle | 0–3 Modelle (NWP, Ensemble, Nowcast) | NWP (Standard) |
 | Wetterwarnungen | Warnungs-Sensor aktivieren | ✅ (Standard) |
 | Luftqualität | Luftqualitäts-Sensoren aktivieren | ✅ (Standard) |
+| Tagesniederschlag am Standort | Sensor *Niederschlag heute (Standort)* aus der INCA-Analyse (nur Optionen und Rekonfigurieren) | ✅ ohne Station, ❌ mit Station |
 | Open-Meteo-Verlängerung | Tagesvorhersage über GeoSphere hinaus verlängern | ❌ (opt-in) |
 | Tage Open-Meteo | Anzahl Tage im Daily-Forecast (3–14) | 7 |
 | Angleichung an Messung | Temperaturvorhersage an eine aktuelle Messung angleichen (experimentell, siehe unten) | ❌ (opt-in) |
@@ -225,6 +238,7 @@ Der Cache gilt nur begrenzt. Ist der letzte erfolgreiche Abruf älter als die Gr
 |---|---|
 | TAWES (aktuelle Messwerte) | **60 min** |
 | TAWES (Niederschlag heute) | **60 min** (und nie über Mitternacht hinweg) |
+| INCA (Niederschlag heute am Standort) | **3 h** (und nie über Mitternacht hinweg) |
 | Wetterwarnungen | **2 h** |
 | Vorhersage (Nowcast) | **2 h** |
 | Luftqualität | **6 h** |
@@ -251,6 +265,7 @@ Die Integration ist ein reines **Cloud-Polling**-Modul — sie hält keine offen
 |---|---|---|
 | TAWES (aktuelle Messwerte) | **10 Minuten** | Stationsdaten ändern sich nicht häufiger |
 | TAWES (Niederschlag heute) | **10 Minuten** | Summiert 10-Minuten-Werte (`RR`) seit lokaler Mitternacht |
+| INCA (Niederschlag heute am Standort, optional) | **15 Minuten** | Summiert Stundenwerte (`RR`) seit lokaler Mitternacht; häufiger als stündlich, damit ein neuer Wert bald ankommt |
 | NWP/Ensemble/Nowcast (Vorhersage) | **60 Minuten** | NWP/Ensemble rechnen alle 3 h neu, Nowcast häufiger |
 | Wetterwarnungen | **15 Minuten** | Reaktiver Push für neue Warnungen ist nicht verfügbar |
 | Luftqualität (chem-v2-1h-3km) | **60 Minuten** | Modell publiziert stündlich |
@@ -322,7 +337,8 @@ automation:
 - **Nowcast hat kein Daily-Forecast:** Das Nowcast-Modell liefert nur 2–3 h Voraus — die Entität exponiert daher nur die stündliche Vorhersage, kein `forecast.daily`.
 - **Ensemble liefert kein Wettersymbol:** Ohne `sy` wird die Condition im Ensemble aus Bewölkung, Niederschlag und Wind abgeleitet; Gewitter (`lightning-rainy`) werden daher nur vom NWP-Modell erkannt.
 - **Niederschlag heute (Standort & Langzeitstatistiken):** Der Sensor misst am Standort der gewählten TAWES-Station (nicht an den konfigurierten Koordinaten). Abgeleitete Wochen- oder Monatsstatistiken in Home Assistant sind systembedingt nicht vollständig: Niederschlag nach dem letzten erfolgreichen Abruf vor Mitternacht (typischerweise 10–20 Minuten, bei API-Ausfällen auch mehr) fehlt in der Tages-Endsumme.
-- **API-Rate-Limits:** Die GeoSphere-API erlaubt 5 Anfragen pro Sekunde und 240 pro Stunde und nennt beide Grenzen in jedem Antwort-Header. Ein Standort mit Station (inkl. Tagessumme), einem Vorhersagemodell und Luftqualität verursacht rund 14 Anfragen pro Stunde; jedes weitere Modell eine zusätzliche.
+- **Niederschlag heute (Standort) – letzte Stunde des Tages fehlt:** Die INCA-Stunde, die um Mitternacht endet, erscheint erst nach dem Tageswechsel. Sie ist in der Tagessumme des alten Tages nie enthalten und zählt auch nicht zum neuen Tag. Der Endstand eines Tages und daraus abgeleitete Wochen- oder Monatsstatistiken enthalten daher den Niederschlag von 23 bis 24 Uhr nicht. Ob GeoSphere veröffentlichte Stundenwerte nachträglich korrigiert, ist noch nicht belegt (der Forecast-Log zeichnet das seit 2026-12-07 auf). Der Sensor rechnet die Summe bei jedem Abruf neu; eine Korrektur nach unten ließe sie im Tagesverlauf sinken.
+- **API-Rate-Limits:** Die GeoSphere-API erlaubt 5 Anfragen pro Sekunde und 240 pro Stunde und nennt beide Grenzen in jedem Antwort-Header. Ein Standort mit Station (inkl. Tagessumme), einem Vorhersagemodell und Luftqualität verursacht rund 14 Anfragen pro Stunde; jedes weitere Modell eine zusätzliche, der Sensor *Niederschlag heute (Standort)* vier weitere.
 - **Warnungs-API ist deutsch-only:** Die Warntexte aus `warnungen.zamg.at` sind ausschließlich deutsch.
 
 ---

@@ -5,7 +5,7 @@ import asyncio
 import logging
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, TypedDict
 from urllib.parse import quote
 
@@ -13,6 +13,8 @@ import aiohttp
 
 from .const import (
     API_BASE,
+    INCA_QUERY_LEAD_HOURS,
+    INCA_RESOURCE,
     TAWES_RESOURCE,
     TAWES_PARAMS,
     NWP_PARAMS,
@@ -191,6 +193,89 @@ class GeoSphereApi:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der Niederschlagssumme: {err}"
             ) from err
+
+    async def get_precipitation_today_location(
+        self,
+        lat: float,
+        lon: float,
+        start: datetime,
+        end: datetime,
+    ) -> PrecipitationTodayReading:
+        """INCA-Stundensummen (RR) an einem Punkt seit `start` summieren.
+
+        Jeder Wert deckt die Stunde ab, die am Zeitstempel endet; gezählt
+        werden daher Zeitstempel mit ``start < ts <= end``. Abgerufen wird ab
+        INCA_QUERY_LEAD_HOURS vor `start`, damit die Antwort auch kurz nach
+        Mitternacht Zeitstempel enthält.
+
+        Ist seit `start` noch keine Stunde veröffentlicht, ist die Summe 0,0
+        (bisher kein gemeldeter Niederschlag), nicht unbekannt. Ob die Daten
+        zu alt sind, entscheidet der Koordinator über `last_valid_ts`.
+        """
+        start_utc = start.astimezone(timezone.utc)
+        end_utc = end.astimezone(timezone.utc)
+        if start_utc > end_utc:
+            raise ValueError("start must not be after end")
+
+        query_start = start_utc - timedelta(hours=INCA_QUERY_LEAD_HOURS)
+        url = (
+            f"{API_BASE}/timeseries/historical/{INCA_RESOURCE}"
+            f"?parameters=RR"
+            f"&lat_lon={lat},{lon}"
+            f"&start={query_start.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            f"&end={end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            f"&output_format=geojson"
+        )
+        try:
+            async with self._session.get(url, timeout=TIMEOUT) as resp:
+                if resp.status == 400:
+                    # z. B. Punkt außerhalb des INCA-Gebiets
+                    body = await resp.json(content_type=None)
+                    detail = body.get("detail", "") if isinstance(body, dict) else ""
+                    raise GeoSphereApiError(
+                        f"Fehler beim Abrufen der INCA-Niederschlagssumme: HTTP 400 – {detail}"
+                    )
+                resp.raise_for_status()
+                data = await resp.json(content_type=None)
+            if not isinstance(data, dict):
+                raise GeoSphereApiError(
+                    "Fehler beim Abrufen der INCA-Niederschlagssumme: unerwartetes Antwortformat"
+                )
+            reading = self._parse_precipitation_history(data, start_utc, end_utc)
+            if (
+                reading["has_rr"]
+                and reading["total"] is None
+                and not self._has_timestamp_in_window(data, start_utc, end_utc)
+            ):
+                reading["total"] = 0.0
+            return reading
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            KeyError,
+        ) as err:
+            raise GeoSphereApiError(
+                f"Fehler beim Abrufen der INCA-Niederschlagssumme: {err}"
+            ) from err
+
+    @staticmethod
+    def _has_timestamp_in_window(
+        data: dict[str, Any], start_utc: datetime, end_utc: datetime
+    ) -> bool:
+        """Enthält die Antwort einen Zeitstempel mit ``start < ts <= end``?"""
+        for ts_str in data.get("timestamps", []):
+            try:
+                ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            if start_utc < ts <= end_utc:
+                return True
+        return False
 
     @staticmethod
     def _parse_precipitation_history(

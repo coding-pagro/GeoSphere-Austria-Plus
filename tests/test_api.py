@@ -914,8 +914,17 @@ class TestInvalidJsonRaisesApiError:
                 datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
                 datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
             ),
+            lambda api: api.get_precipitation_today_location(
+                48.21,
+                16.37,
+                datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
+            ),
         ],
-        ids=["stations", "current", "forecast", "warnings", "air_quality", "precipitation_today"],
+        ids=[
+            "stations", "current", "forecast", "warnings", "air_quality",
+            "precipitation_today", "precipitation_today_location",
+        ],
     )
     async def test_invalid_json_200_raises_api_error(self, call):
         api = GeoSphereApi(self._bad_json_session(status=200))
