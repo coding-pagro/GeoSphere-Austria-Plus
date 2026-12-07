@@ -7,8 +7,6 @@ from custom_components.geosphere_austria_plus.config_flow import (
     GeoSphereAustriaPlusConfigFlow,
 )
 from custom_components.geosphere_austria_plus.const import (
-    DEFAULT_FORECAST_MODEL,
-    FORECAST_MODELS,
     CONF_LATITUDE,
     CONF_LONGITUDE,
     CONF_NAME,
