@@ -16,6 +16,7 @@ from custom_components.geosphere_austria_plus.const import (
     ALIGNMENT_MAX_OFFSET,
     ALIGNMENT_PUSH_INTERVAL,
     ALIGNMENT_TAU_HOURS,
+    ALIGNMENT_TAWES_HOLD,
     CONF_FORECAST_ALIGNMENT,
     CONF_FORECAST_MODELS,
     CONF_LATITUDE,
@@ -230,7 +231,7 @@ class TestEntityReferenceSelection:
         [
             SimpleNamespace(state="unavailable", attributes={}, last_reported=None),
             SimpleNamespace(state="unknown", attributes={}, last_reported=None),
-            _sensor_state(-1.0, age_min=45),
+            _sensor_state(-1.0, age_min=150),
             _sensor_state(80.0),
             _sensor_state("abc"),
             _sensor_state(-1.0, unit="%"),
@@ -248,6 +249,61 @@ class TestEntityReferenceSelection:
         )
         al = ent.current_alignment()
         assert al is not None and al.source == "tawes"
+
+    def test_unchanged_sensor_stays_valid_and_refers_to_now(self):
+        """Sensor meldet nur bei Änderung: 45 min alter Stand gilt, Bezug ist jetzt."""
+        start = _now_hour() - timedelta(hours=3)
+        ent = _entity(
+            _hourly(start, [-8.0] * 30),
+            current=_tawes(-2.0),
+            station_forecast=_hourly(start, [-6.0] * 30),
+            sensor_state=_sensor_state(-1.0, age_min=45),
+        )
+        al = ent.current_alignment()
+        assert al is not None and al.source == "sensor"
+        assert datetime.now(timezone.utc) - al.reference_time < timedelta(minutes=1)
+
+    def test_tawes_gap_holds_last_alignment(self):
+        """Ein Zyklus ohne TL: der letzte Versatz gilt weiter."""
+        start = _now_hour() - timedelta(hours=1)
+        ent = _entity(
+            _hourly(start, [-8.0] * 30),
+            current=_tawes(-2.0),
+            station_forecast=_hourly(start, [-6.0] * 30),
+            sensor=None,
+        )
+        first = ent.current_alignment()
+        assert first is not None and first.offset == pytest.approx(4.0)
+        ent._current_coordinator.data = {**_tawes(None, minutes_ago=0.0)}
+        assert ent.current_alignment() is first
+
+    def test_tawes_hold_expires(self):
+        start = _now_hour() - timedelta(hours=1)
+        ent = _entity(
+            _hourly(start, [-8.0] * 30),
+            current=_tawes(None),
+            station_forecast=_hourly(start, [-6.0] * 30),
+            sensor=None,
+        )
+        ent._last_tawes_alignment = Alignment(
+            offset=4.0, measured=-2.0, model=-6.0, source="tawes",
+            reference_time=datetime.now(timezone.utc)
+            - timedelta(minutes=ALIGNMENT_TAWES_HOLD + 1),
+        )
+        assert ent.current_alignment() is None
+        assert ent._last_tawes_alignment is None
+
+    def test_tawes_hold_dropped_when_coordinator_failed(self):
+        start = _now_hour() - timedelta(hours=1)
+        ent = _entity(
+            _hourly(start, [-8.0] * 30),
+            current=_tawes(-2.0),
+            station_forecast=_hourly(start, [-6.0] * 30),
+            sensor=None,
+        )
+        assert ent.current_alignment() is not None
+        ent._current_coordinator.last_update_success = False
+        assert ent.current_alignment() is None
 
     def test_fahrenheit_sensor_converted(self):
         start = _now_hour() - timedelta(hours=1)
@@ -424,11 +480,79 @@ class TestStationForecast:
         assert coord.station_forecast == [{"t2m": -5.0}]
 
     @pytest.mark.asyncio
+    async def test_unexpected_error_does_not_propagate(self):
+        """Auch eine unerwartete Antwortform lässt die Hauptvorhersage gültig."""
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord.station_forecast = [{"t2m": -5.0}]
+        coord._api.get_forecast = AsyncMock(side_effect=TypeError("kaputt"))
+        await coord._update_station_forecast([])
+        assert coord.station_forecast == [{"t2m": -5.0}]
+        assert coord._station_forecast_stale is True
+
+    @pytest.mark.asyncio
     async def test_no_station_point_clears_series(self):
         coord = _forecast_coord(lambda: None)
         coord.station_forecast = [{"t2m": -5.0}]
         await coord._update_station_forecast([])
         assert coord.station_forecast is None
+        assert coord._station_forecast_stale is True
+
+    @pytest.mark.asyncio
+    async def test_retry_fetches_missing_series_and_notifies(self):
+        """TAWES hatte beim Start keine Daten: Reihe wird nachgeholt."""
+        point: list = [None]
+        coord = _forecast_coord(lambda: point[0])
+        home = [{"t2m": -8.0}]
+        coord.data, coord.last_update_success = home, True
+        coord.async_update_listeners = MagicMock()
+        station = [{"t2m": -6.0}]
+        coord._api.get_forecast = AsyncMock(return_value=station)
+        await coord._update_station_forecast(home)
+        assert coord._station_forecast_stale is True
+
+        point[0] = (48.3, 15.7)
+        await coord.async_retry_station_forecast()
+        assert coord.station_forecast == station
+        assert coord._station_forecast_stale is False
+        coord.async_update_listeners.assert_called_once()
+
+        # Aktuelle Reihe: kein weiterer Abruf
+        await coord.async_retry_station_forecast()
+        coord._api.get_forecast.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_retry_after_failed_fetch(self):
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord.data, coord.last_update_success = [{"t2m": -8.0}], True
+        coord.async_update_listeners = MagicMock()
+        coord._api.get_forecast = AsyncMock(side_effect=GeoSphereApiError("500"))
+        await coord._update_station_forecast(coord.data)
+        await coord.async_retry_station_forecast()
+        coord.async_update_listeners.assert_not_called()
+        coord._api.get_forecast = AsyncMock(return_value=[{"t2m": -6.0}])
+        await coord.async_retry_station_forecast()
+        assert coord.station_forecast == [{"t2m": -6.0}]
+        coord.async_update_listeners.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_retry_skipped_while_main_forecast_failed(self):
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord.data, coord.last_update_success = [{"t2m": -8.0}], False
+        coord._station_forecast_stale = True
+        coord._api.get_forecast = AsyncMock()
+        await coord.async_retry_station_forecast()
+        coord._api.get_forecast.assert_not_awaited()
+
+    def test_tawes_listener_retries_only_stale_coordinators(self):
+        from custom_components.geosphere_austria_plus import _station_forecast_retrier
+        stale, fresh = MagicMock(), MagicMock()
+        stale._station_forecast_stale = True
+        stale.async_retry_station_forecast = MagicMock(return_value="coro")
+        fresh._station_forecast_stale = False
+        hass = MagicMock()
+        _station_forecast_retrier(hass, {"a": stale, "b": fresh})()
+        hass.async_create_task.assert_called_once_with("coro")
+        fresh.async_retry_station_forecast.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_without_getter_no_station_series(self):

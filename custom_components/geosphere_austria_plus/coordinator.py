@@ -351,7 +351,8 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
     Mit station_point (Angleichung an TAWES, #92) holt er zusätzlich die
     Vorhersage desselben Modells am Stationspunkt und hält sie in
     station_forecast. Scheitert nur dieser Zusatzabruf, bleibt die Haupt-
-    vorhersage gültig und die letzte Stationsreihe erhalten.
+    vorhersage gültig und die letzte Stationsreihe erhalten; der Abruf wird
+    beim nächsten TAWES-Update nachgeholt (async_retry_station_forecast).
     """
 
     def __init__(
@@ -367,6 +368,9 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         self.model = model
         self._station_point = station_point
         self.station_forecast: list[dict[str, Any]] | None = None
+        # True, wenn die Stationsreihe fehlt oder ihr letzter Abruf scheiterte
+        self._station_forecast_stale: bool = False
+        self._station_retry_running: bool = False
         self._api = GeoSphereApi(async_get_clientsession(hass))
         self._last_good_data: list[dict[str, Any]] | None = None
         super().__init__(
@@ -398,9 +402,16 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
     async def _update_station_forecast(self, data: list[dict[str, Any]]) -> None:
         """Vorhersage am Stationspunkt für die Angleichung an TAWES holen (#92)."""
         station_point = getattr(self, "_station_point", None)
-        point = station_point() if station_point is not None else None
-        if point is None:
+        if station_point is None:
             self.station_forecast = None
+            self._station_forecast_stale = False
+            return
+        point = station_point()
+        if point is None:
+            # TAWES hat (noch) keine Koordinaten geliefert: nachholen, sobald
+            # die Station Daten hat (async_retry_station_forecast).
+            self.station_forecast = None
+            self._station_forecast_stale = True
             return
         st_lat, st_lon = point
         if (
@@ -408,14 +419,40 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             and abs(st_lon - self.lon) < ALIGNMENT_SAME_POINT_DEG
         ):
             self.station_forecast = data
+            self._station_forecast_stale = False
             return
         try:
             self.station_forecast = await self._api.get_forecast(st_lat, st_lon, self.model)
-        except GeoSphereApiError as err:
+            self._station_forecast_stale = False
+        except Exception as err:  # noqa: BLE001
+            # Der Zusatzabruf darf die Hauptvorhersage nie scheitern lassen,
+            # auch nicht bei einer unerwarteten Antwortform.
+            self._station_forecast_stale = True
             _LOGGER.debug(
                 "Vorhersage am Stationspunkt (%s) nicht abrufbar, letzte Reihe bleibt: %s",
                 self.model, err,
             )
+
+    async def async_retry_station_forecast(self) -> None:
+        """Fehlende Stationsreihe nachholen, ohne auf den nächsten Stundenabruf zu warten.
+
+        Wird bei jedem TAWES-Update angestoßen (__init__.py). Tut nichts, solange
+        die Reihe aktuell ist oder die Hauptvorhersage selbst nicht gültig ist.
+        """
+        if (
+            not getattr(self, "_station_forecast_stale", False)
+            or getattr(self, "_station_retry_running", False)
+            or not self.last_update_success
+            or self.data is None
+        ):
+            return
+        self._station_retry_running = True
+        try:
+            await self._update_station_forecast(self.data)
+        finally:
+            self._station_retry_running = False
+        if not self._station_forecast_stale:
+            self.async_update_listeners()
 
 
 class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):

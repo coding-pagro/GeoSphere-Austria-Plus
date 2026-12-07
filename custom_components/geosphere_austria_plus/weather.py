@@ -34,6 +34,7 @@ from .const import (
     ALIGNMENT_SENSOR_MAX_AGE,
     ALIGNMENT_SENSOR_MIN,
     ALIGNMENT_TAU_HOURS,
+    ALIGNMENT_TAWES_HOLD,
     ATTRIBUTION,
     CONF_FORECAST_ALIGNMENT,
     CONF_REFERENCE_SENSOR,
@@ -360,6 +361,7 @@ class GeoSphereWeatherEntity(
         self._reference_sensor = reference_sensor if alignment_enabled else None
         self._last_alignment_push: datetime | None = None
         self._cancel_alignment_push: Any = None
+        self._last_tawes_alignment: Alignment | None = None
         self._current_coordinator = current_coordinator
         self._open_meteo_coordinator = open_meteo_coordinator
         self._open_meteo_forecast_days = open_meteo_forecast_days
@@ -746,17 +748,22 @@ class GeoSphereWeatherEntity(
             ALIGNMENT_SENSOR_MIN <= value <= ALIGNMENT_SENSOR_MAX
         ):
             return None
-        # last_reported zählt auch Meldungen ohne Wertänderung
+        # last_reported zählt auch Meldungen ohne Wertänderung. Viele Sensoren
+        # melden aber nur bei Änderung: Bei gleichbleibender Temperatur (Nebel,
+        # Inversion) bleibt der Stand lange alt und gilt trotzdem. Das
+        # Höchstalter fängt nur ausgefallene Sensoren ab, die nicht
+        # „unavailable" werden.
         reported = parse_time(
             getattr(state, "last_reported", None) or getattr(state, "last_updated", None)
         )
         if reported is None:
             return None
-        if datetime.now(timezone.utc) - reported > timedelta(
-            minutes=ALIGNMENT_SENSOR_MAX_AGE
-        ):
+        now = datetime.now(timezone.utc)
+        if now - reported > timedelta(minutes=ALIGNMENT_SENSOR_MAX_AGE):
             return None
-        return value, reported
+        # Der Zustand ist der aktuell gültige Wert, also gegen das Modell von
+        # jetzt vergleichen, nicht gegen das vom Zeitpunkt der letzten Meldung.
+        return value, now
 
     def _sensor_alignment(self) -> Alignment | None:
         """Eigener Sensor: Versatz am konfigurierten Standort."""
@@ -774,7 +781,29 @@ class GeoSphereWeatherEntity(
         )
 
     def _tawes_alignment(self) -> Alignment | None:
-        """TAWES: Versatz am Stationspunkt, angewendet auf den Standort."""
+        """TAWES: Versatz am Stationspunkt, angewendet auf den Standort.
+
+        Fehlt in einem einzelnen Zyklus der Messwert oder die Stationsreihe,
+        gilt der letzte Versatz noch ALIGNMENT_TAWES_HOLD Minuten ab seinem
+        Messzeitpunkt, damit die Vorhersage nicht für 10 min auf das rohe
+        Modell zurückspringt. Ohne gültige TAWES-Daten (_valid_data) gilt er nicht.
+        """
+        if _valid_data(self._current_coordinator) is None:
+            self._last_tawes_alignment = None
+            return None
+        alignment = self._compute_tawes_alignment()
+        if alignment is not None:
+            self._last_tawes_alignment = alignment
+            return alignment
+        held: Alignment | None = getattr(self, "_last_tawes_alignment", None)
+        if held is not None and datetime.now(timezone.utc) - held.reference_time <= timedelta(
+            minutes=ALIGNMENT_TAWES_HOLD
+        ):
+            return held
+        self._last_tawes_alignment = None
+        return None
+
+    def _compute_tawes_alignment(self) -> Alignment | None:
         current = self._current
         tl = current.get("TL")
         measured_at = parse_time(current.get("_time"))

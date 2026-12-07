@@ -51,8 +51,8 @@ Optional sources (TAWES, warnings, air quality, Open-Meteo) keep their coordinat
 ### Forecast alignment (experimental, #92)
 
 Off by default (`CONF_FORECAST_ALIGNMENT`). When on, `GeoSphereWeatherEntity._aligned_forecast()` feeds `_build_hourly_forecasts` and `_build_daily_forecasts` (the current condition and `_first_forecast_entry` stay raw). The reference is picked in `current_alignment()`:
-1. own HA sensor (`CONF_REFERENCE_SENSOR`) if valid: numeric, −50..50 °C (°F/K converted), `last_reported` ≤ `ALIGNMENT_SENSOR_MAX_AGE`; offset against the model at the configured location
-2. else TAWES `TL` at `_time` (set by `_parse_station_geojson` from the response's last timestamp), only through `_valid_data`; offset against `GeoSphereForecastCoordinator.station_forecast`, the same model fetched at the station point (`station_point` getter passed from `__init__.py`; reuses the home series when the station is within `ALIGNMENT_SAME_POINT_DEG`; on failure the previous series stays)
+1. own HA sensor (`CONF_REFERENCE_SENSOR`) if valid: numeric, −50..50 °C (°F/K converted), `last_reported` ≤ `ALIGNMENT_SENSOR_MAX_AGE` (120 min, since many sensors only report on change); the state counts as the value of now, so the offset is taken against the model at the configured location at the current time
+2. else TAWES `TL` at `_time` (set by `_parse_station_geojson` from the response's last timestamp), only through `_valid_data`; offset against `GeoSphereForecastCoordinator.station_forecast`, the same model fetched at the station point (`station_point` getter passed from `__init__.py`; reuses the home series when the station is within `ALIGNMENT_SAME_POINT_DEG`; on any failure the previous series stays and `_station_forecast_stale` is set; a TAWES-update listener from `__init__.py` then calls `async_retry_station_forecast` instead of waiting for the next hourly poll). If one TAWES cycle yields no offset, the last one is held for `ALIGNMENT_TAWES_HOLD` minutes from its measurement time
 3. else no alignment
 
 The offset is added to `t2m` with weight exp(−lead / `ALIGNMENT_TAU_HOURS`). A measurement up to `ALIGNMENT_EDGE_TOLERANCE` before the first forecast step uses the edge value. With alignment on, TAWES updates go through `_handle_secondary_update`; sensor changes push forecasts at most every `ALIGNMENT_PUSH_INTERVAL` minutes (trailing push via `async_call_later`). `async_setup_entry` in `weather.py` stores the entities under `coordinators["_weather_entities"]` so `diagnostics.py` can show `alignment_diagnostics()`.
@@ -112,7 +112,7 @@ Beyond standard HA Forecast fields (`native_temperature`, `native_precipitation`
 
 ## Testing
 
-838 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
+847 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
 
 - `test_api.py` — HTTP client, parameter URL building, GeoJSON parsing, v2 + nowcast normalisation (names, units).
 - `test_coordinator.py` — Fibonacci-backoff retry, last-known-good caching, cache maximum age.

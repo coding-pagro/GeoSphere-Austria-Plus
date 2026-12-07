@@ -222,6 +222,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await fc.async_config_entry_first_refresh()
         coordinators[DATA_FORECASTS][model] = fc
 
+    # Fehlt eine Stationsreihe (TAWES beim Start ohne Daten oder Abruf
+    # gescheitert), holt jedes TAWES-Update sie nach statt erst der nächste
+    # Stundenabruf der Vorhersage.
+    if station_point is not None and current_coordinator is not None:
+        entry.async_on_unload(
+            current_coordinator.async_add_listener(
+                _station_forecast_retrier(hass, coordinators[DATA_FORECASTS])
+            )
+        )
+
     # Warnungs-Koordinator (optional, konfigurierbar)
     if enable_warnings:
         warnings_coordinator = GeoSphereWarningsCoordinator(hass, lat, lon)
@@ -283,6 +293,20 @@ def _station_point_getter(
         return None
 
     return _point
+
+
+def _station_forecast_retrier(
+    hass: HomeAssistant, forecasts: dict[str, GeoSphereForecastCoordinator]
+) -> Callable[[], None]:
+    """Listener für TAWES-Updates: fehlende Stationsreihen nachholen."""
+
+    @callback
+    def _retry() -> None:
+        for fc in forecasts.values():
+            if getattr(fc, "_station_forecast_stale", False) is True:
+                hass.async_create_task(fc.async_retry_station_forecast())
+
+    return _retry
 
 
 def _iter_coordinators(coordinators: dict[str, Any]) -> Iterator[Any]:

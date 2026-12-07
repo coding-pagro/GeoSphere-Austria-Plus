@@ -65,8 +65,13 @@ OPEN_METEO_MAX_CACHE_AGE = 1440   # Tagesverlängerung ab Tag 3, ändert sich la
 # mit 12–24 h; Startwert 12 h, mit den Daten bis +24 h (ab 05.12.) nachjustieren.
 ALIGNMENT_TAU_HOURS = 12.0
 ALIGNMENT_MAX_OFFSET = 10.0          # °C; am 05.12.2026 waren +7,6 °C nötig
-# Eigener Sensor: Wert gilt nur, wenn er höchstens so alt ist (last_reported)
-ALIGNMENT_SENSOR_MAX_AGE = 30        # Minuten
+# Eigener Sensor: Wert gilt nur, wenn er höchstens so alt ist (last_reported).
+# Großzügig, weil viele Sensoren nur bei Wertänderung melden und die
+# Temperatur bei Nebel oder Inversion lange gleich bleibt.
+ALIGNMENT_SENSOR_MAX_AGE = 120       # Minuten
+# TAWES: Fällt ein Zyklus aus (TL fehlt), gilt der letzte Versatz noch so lange
+# ab seinem Messzeitpunkt
+ALIGNMENT_TAWES_HOLD = 30            # Minuten
 ALIGNMENT_SENSOR_MIN = -50.0         # °C, Plausibilitätsbereich
 ALIGNMENT_SENSOR_MAX = 50.0
 # Vorhersage-Abonnenten bei Sensoränderungen höchstens so oft benachrichtigen
