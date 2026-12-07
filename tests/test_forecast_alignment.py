@@ -95,6 +95,19 @@ class TestPureFunctions:
         assert interpolate(series, T0 + timedelta(minutes=90), tol) == 6.0
         assert interpolate(series, T0 - timedelta(minutes=61), tol) is None
 
+    def test_interpolate_single_point_and_duplicate_timestamp(self):
+        assert interpolate([(T0, 4.0)], T0) == 4.0
+        # Doppelter Zeitstempel: kein Teilen durch null, der erste Wert gilt
+        assert interpolate([(T0, 1.0), (T0, 3.0)], T0) == 1.0
+
+    def test_apply_alignment_passes_invalid_entries_through(self):
+        broken = {"datetime": "kaputt", "t2m": 1.0}
+        no_temp = {"datetime": _iso(T0), "t2m": None}
+        al = Alignment(offset=2.0, measured=2.0, model=0.0, reference_time=T0, source="sensor")
+        out = apply_alignment([broken, no_temp, *_hourly(T0, [0.0])], al, 12.0)
+        assert out[0] is broken and out[1] is no_temp
+        assert out[2]["t2m"] == 2.0
+
     @pytest.mark.parametrize("measured, expected", [(-0.9, 7.5), (-10.4, -2.0)])
     def test_compute_alignment_positive_and_negative(self, measured, expected):
         series = [(T0, -8.4), (T0 + timedelta(hours=1), -8.0)]
@@ -328,6 +341,20 @@ class TestEntityReferenceSelection:
         assert al.measured == pytest.approx(-1.0)
         assert al.offset == pytest.approx(7.0)
 
+    def test_kelvin_sensor_converted(self):
+        start = _now_hour() - timedelta(hours=1)
+        ent = _entity(_hourly(start, [-8.0] * 30), sensor_state=_sensor_state(272.15, unit="K"))
+        assert ent.current_alignment().measured == pytest.approx(-1.0)
+
+    def test_sensor_without_timestamp_ignored(self):
+        start = _now_hour() - timedelta(hours=1)
+        state = SimpleNamespace(
+            state="-1.0", attributes={"unit_of_measurement": "°C"},
+            last_reported=None, last_updated=None,
+        )
+        ent = _entity(_hourly(start, [-8.0] * 30), sensor_state=state)
+        assert ent.current_alignment() is None
+
     def test_no_reference_leaves_forecast_unchanged(self):
         start = _now_hour() - timedelta(hours=1)
         data = _hourly(start, [-8.0] * 30)
@@ -448,6 +475,15 @@ class TestEntityListeners:
         # Nachlaufender Push feuert und gibt die Drossel wieder frei
         later.call_args.args[2](None)
         assert ent._push_forecast_listeners.call_count == 2
+        assert ent._cancel_alignment_push is None
+
+    def test_pending_push_cancelled_on_removal(self):
+        ent = _entity([])
+        ent._cancel_pending_alignment_push()  # ohne geplanten Push: kein Fehler
+        cancel = MagicMock()
+        ent._cancel_alignment_push = cancel
+        ent._cancel_pending_alignment_push()
+        cancel.assert_called_once()
         assert ent._cancel_alignment_push is None
 
 
@@ -728,6 +764,11 @@ class TestDiagnostics:
             side_effect=lambda d, _k: d,
         ):
             diag = await async_get_config_entry_diagnostics(hass, entry)
+        from custom_components.geosphere_austria_plus.diagnostics import (
+            _coordinator_snapshot,
+        )
+        snapshot = _coordinator_snapshot(_coord([], station_forecast=[{}, {}]))
+        assert snapshot["station_forecast_entries"] == 2
         section = diag["forecast_alignment"]["nwp-v2-1h-1km"]
         assert section["source"] == "sensor"
         assert section["offset"] == pytest.approx(7.0)

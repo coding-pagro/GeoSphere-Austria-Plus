@@ -473,6 +473,24 @@ class TestFirstRefreshFailure:
 
         assert "nicht verfügbar" not in caplog.text
 
+    async def test_alignment_registers_station_retry_on_tawes_updates(self):
+        """Mit Angleichung und Station holt jedes TAWES-Update fehlende Stationsreihen nach (#92)."""
+        entry = _make_entry(
+            data={**_BASE_DATA, CONF_STATION_ID: "11035", "forecast_alignment": True}
+        )
+        hass = _make_hass()
+        await self._setup(hass, entry)
+        current = hass.data[DOMAIN][entry.entry_id][DATA_CURRENT]
+        current.async_add_listener.assert_called_once()
+        entry.async_on_unload.assert_any_call(current.async_add_listener.return_value)
+
+    async def test_no_station_retry_listener_without_alignment(self):
+        entry = _make_entry(data={**_BASE_DATA, CONF_STATION_ID: "11035"})
+        hass = _make_hass()
+        await self._setup(hass, entry)
+        current = hass.data[DOMAIN][entry.entry_id][DATA_CURRENT]
+        current.async_add_listener.assert_not_called()
+
     async def test_real_open_meteo_coordinator_fetches_during_setup(self):
         """Ohne Klassen-Mock: Die Einrichtung muss den ersten Abruf wirklich ausführen.
 
