@@ -277,7 +277,9 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
             vol.Required(CONF_LONGITUDE, default=lon): NumberSelector(
                 NumberSelectorConfig(min=-180, max=180, step=0.001, mode=NumberSelectorMode.BOX)
             ),
-            vol.Optional(CONF_STATION_ID, default=station): station_field,
+            vol.Optional(
+                CONF_STATION_ID, description={"suggested_value": station}
+            ): station_field,
             vol.Optional(CONF_FORECAST_MODELS, default=models): SelectSelector(
                 SelectSelectorConfig(
                     options=[
@@ -480,7 +482,9 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             vol.Required(CONF_LONGITUDE, default=lon): NumberSelector(
                 NumberSelectorConfig(min=-180, max=180, step=0.001, mode=NumberSelectorMode.BOX)
             ),
-            vol.Optional(CONF_STATION_ID, default=station): station_field,
+            vol.Optional(
+                CONF_STATION_ID, description={"suggested_value": station}
+            ): station_field,
             vol.Optional(CONF_FORECAST_MODELS, default=models): SelectSelector(
                 SelectSelectorConfig(
                     options=[
