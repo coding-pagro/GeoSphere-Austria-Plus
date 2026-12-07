@@ -847,7 +847,6 @@ class TestNormalizeNowcastParams:
         assert result[0]["snow_acc"] == 0.0
 
     def test_wind_vector_reconstructed_from_speed_and_direction(self):
-        import math
         # ff=10, dd=90° (East): u=-ff*sin(90°)=-10, v=-ff*cos(90°)=0
         entries = [{"datetime": "2026-01-01T00:00:00Z", "rr": 0.0, "pt": 255,
                     "ff": 10.0, "dd": 90.0, "t2m": 10.0, "rh2m": 60.0}]

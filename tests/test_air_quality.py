@@ -14,7 +14,6 @@ from custom_components.geosphere_austria_plus.api import GeoSphereApi, GeoSphere
 from custom_components.geosphere_austria_plus.sensor import (
     AirQualitySensor,
     AirQualityIndexSensor,
-    AirQualitySensorDescription,
     AIR_QUALITY_SENSORS,
     _compute_aqi_level,
     _micrograms_per_cubic_meter,

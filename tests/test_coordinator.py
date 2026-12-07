@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import pytest
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 # conftest already populated sys.modules with HA stubs.
 # Import from the mocked module so isinstance checks match.

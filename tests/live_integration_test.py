@@ -6,13 +6,15 @@ Requires internet access. Not part of the regular pytest suite.
 import asyncio
 import sys
 import os
+import ssl
+
+import aiohttp
 
 # Add project root to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 # Mock HA modules before importing our code
 from unittest.mock import MagicMock
-import types
 
 _coordinator_mod = MagicMock()
 
@@ -63,9 +65,6 @@ if "homeassistant.helpers.update_coordinator" not in sys.modules:
         "homeassistant.util.dt": MagicMock(),
         "voluptuous": MagicMock(),
     })
-
-import aiohttp
-import ssl
 
 
 STATION_ID = "11389"

@@ -3,7 +3,7 @@ import sys
 import types
 from dataclasses import dataclass as _dataclass
 from datetime import date as _date, datetime as _datetime, time as _time, timezone as _timezone
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo as _ZoneInfo, ZoneInfoNotFoundError as _ZoneInfoNotFoundError
 
 
@@ -368,8 +368,8 @@ sys.modules.update(
 
 # Pre-import integration modules so class definitions run with the correct
 # sys.modules state, before test files trigger their own imports.
-from custom_components.geosphere_austria_plus import weather as _weather_module  # noqa: E402
-from custom_components.geosphere_austria_plus import config_flow as _config_flow_module  # noqa: E402
+from custom_components.geosphere_austria_plus import weather as _weather_module  # noqa: E402, F401
+from custom_components.geosphere_austria_plus import config_flow as _config_flow_module  # noqa: E402, F401
 from custom_components.geosphere_austria_plus import coordinator as _coordinator_module  # noqa: E402
 
 # Production code uses module-level `async_call_later(hass, delay, cb)` from

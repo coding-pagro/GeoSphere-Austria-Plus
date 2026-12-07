@@ -33,7 +33,6 @@ from .const import (
     ATTRIBUTION,
     DOMAIN,
     CONF_NAME,
-    CONF_STATION_ID,
     DATA_CURRENT,
     DATA_PRECIPITATION_TODAY,
     DATA_WARNINGS,
