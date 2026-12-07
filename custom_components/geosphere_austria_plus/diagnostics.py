@@ -15,6 +15,7 @@ from .const import (
     DATA_CURRENT,
     DATA_FORECASTS,
     DATA_OPEN_METEO_DAILY,
+    DATA_PRECIPITATION_TODAY,
     DATA_WARNINGS,
     DOMAIN,
 )
@@ -90,7 +91,12 @@ async def async_get_config_entry_diagnostics(
             model: _coordinator_snapshot(coord) for model, coord in forecasts.items()
         }
 
-    for key in (DATA_WARNINGS, DATA_AIR_QUALITY, DATA_OPEN_METEO_DAILY):
+    for key in (
+        DATA_PRECIPITATION_TODAY,
+        DATA_WARNINGS,
+        DATA_AIR_QUALITY,
+        DATA_OPEN_METEO_DAILY,
+    ):
         coord = coordinators.get(key)
         if coord is not None:
             coord_diagnostics[key] = _coordinator_snapshot(coord)

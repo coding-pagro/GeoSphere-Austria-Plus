@@ -1,8 +1,21 @@
-"""Tests for TawesSensor – metadata, availability, and native_value."""
-import pytest
-from unittest.mock import MagicMock
+"""Tests for TawesSensor and GeoSpherePrecipitationTodaySensor."""
+from datetime import datetime, timezone
+from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
-from custom_components.geosphere_austria_plus.sensor import TawesSensor, SENSORS
+import pytest
+
+from custom_components.geosphere_austria_plus.const import (
+    DATA_CURRENT,
+    DATA_PRECIPITATION_TODAY,
+    DOMAIN,
+)
+from custom_components.geosphere_austria_plus.sensor import (
+    GeoSpherePrecipitationTodaySensor,
+    SENSORS,
+    TawesSensor,
+    async_setup_entry,
+)
 
 
 ENTRY_ID = "abc123entryid"
@@ -210,3 +223,219 @@ class TestAvailability:
         coordinator.last_update_success = False
         sensor = _make_sensor(coordinator, SENSORS[0])
         assert sensor.available is False
+
+
+# ---------------------------------------------------------------------------
+# GeoSpherePrecipitationTodaySensor
+# ---------------------------------------------------------------------------
+
+VIENNA = ZoneInfo("Europe/Vienna")
+
+
+class TestPrecipitationTodaySensor:
+    @staticmethod
+    def _make_precip_coordinator(data=None, last_update_success=True):
+        coord = MagicMock()
+        coord.data = data
+        coord.last_update_success = last_update_success
+        return coord
+
+    def test_metadata(self):
+        from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+
+        coord = self._make_precip_coordinator()
+        sensor = GeoSpherePrecipitationTodaySensor(coord, ENTRY_ID, LOCATION_NAME)
+
+        assert sensor.unique_id == f"geosphere_plus_{ENTRY_ID}_precipitation_today"
+        assert sensor._attr_translation_key == "precipitation_today"
+        assert sensor._attr_device_class == SensorDeviceClass.PRECIPITATION
+        assert sensor._attr_native_unit_of_measurement == "mm"
+        assert sensor._attr_state_class == SensorStateClass.TOTAL
+        assert sensor._attr_entity_registry_enabled_default is True
+        assert sensor._attr_has_entity_name is True
+        assert sensor._attr_device_info["identifiers"] == {(DOMAIN, ENTRY_ID)}
+        assert not hasattr(sensor, "extra_state_attributes")
+
+    def test_value_and_last_reset_for_current_day(self):
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=VIENNA)
+        now_utc = datetime(2026, 12, 7, 11, 0, tzinfo=timezone.utc)
+        coord = self._make_precip_coordinator(
+            {
+                "value": 6.4,
+                "day_start": day_start,
+                "available": True,
+                "last_valid_ts": datetime(2026, 12, 7, 10, 50, tzinfo=timezone.utc),
+            }
+        )
+        sensor = GeoSpherePrecipitationTodaySensor(coord, ENTRY_ID, LOCATION_NAME)
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            assert sensor.available is True
+            assert sensor.native_value == 6.4
+            assert sensor.last_reset == day_start
+
+    def test_previous_day_data_returns_none_after_midnight(self):
+        """Nach Mitternacht (vor dem ersten neuen Poll) liefert die Entity sofort None."""
+        yesterday = datetime(2026, 12, 6, 0, 0, tzinfo=VIENNA)
+        after_midnight_utc = datetime(2026, 12, 6, 23, 0, 1, tzinfo=timezone.utc)  # 00:00:01 MEZ
+        coord = self._make_precip_coordinator(
+            {
+                "value": 12.8,
+                "day_start": yesterday,
+                "available": True,
+                "last_valid_ts": datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+            }
+        )
+        sensor = GeoSpherePrecipitationTodaySensor(coord, ENTRY_ID, LOCATION_NAME)
+
+        with patch("homeassistant.util.dt.utcnow", return_value=after_midnight_utc):
+            assert sensor.available is True
+            assert sensor.native_value is None
+            assert sensor.last_reset is None
+
+    def test_midnight_window_unknown_but_available(self):
+        today = datetime(2026, 12, 7, 0, 0, tzinfo=VIENNA)
+        now_utc = datetime(2026, 12, 6, 23, 5, tzinfo=timezone.utc)  # 00:05 MEZ
+        coord = self._make_precip_coordinator(
+            {
+                "value": None,
+                "day_start": today,
+                "available": True,
+                "last_valid_ts": None,
+            }
+        )
+        sensor = GeoSpherePrecipitationTodaySensor(coord, ENTRY_ID, LOCATION_NAME)
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            assert sensor.available is True
+            assert sensor.native_value is None
+            assert sensor.last_reset == today
+
+    def test_unavailable_when_data_marked_unavailable_or_failed_or_none(self):
+        today = datetime(2026, 12, 7, 0, 0, tzinfo=VIENNA)
+        now_utc = datetime(2026, 12, 7, 11, 0, tzinfo=timezone.utc)
+
+        # Stale / kein RR
+        coord_stale = self._make_precip_coordinator(
+            {"value": None, "day_start": today, "available": False, "last_valid_ts": None}
+        )
+        s_stale = GeoSpherePrecipitationTodaySensor(coord_stale, ENTRY_ID, LOCATION_NAME)
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            assert s_stale.available is False
+            assert s_stale.native_value is None
+            assert s_stale.last_reset is None
+
+        # Coordinator failed
+        coord_failed = self._make_precip_coordinator(
+            {"value": 1.0, "day_start": today, "available": True, "last_valid_ts": now_utc},
+            last_update_success=False,
+        )
+        assert GeoSpherePrecipitationTodaySensor(coord_failed, ENTRY_ID, LOCATION_NAME).available is False
+
+        # Before first refresh
+        coord_none = self._make_precip_coordinator(None)
+        s_none = GeoSpherePrecipitationTodaySensor(coord_none, ENTRY_ID, LOCATION_NAME)
+        assert s_none.available is False
+        assert s_none.native_value is None
+        assert s_none.last_reset is None
+
+    @pytest.mark.asyncio
+    async def test_setup_entry_adds_sensor_only_with_coordinator(self):
+        entry = MagicMock()
+        entry.entry_id = ENTRY_ID
+        entry.title = LOCATION_NAME
+        entry.data = {}
+        entry.options = {}
+
+        # Mit Coordinator
+        hass = MagicMock()
+        hass.data = {
+            DOMAIN: {
+                ENTRY_ID: {
+                    DATA_CURRENT: MagicMock(),
+                    DATA_PRECIPITATION_TODAY: MagicMock(),
+                }
+            }
+        }
+        added = []
+        await async_setup_entry(hass, entry, added.extend)
+        precip_sensors = [
+            e for e in added if isinstance(e, GeoSpherePrecipitationTodaySensor)
+        ]
+        assert len(precip_sensors) == 1
+        assert precip_sensors[0].unique_id in hass.data[DOMAIN][ENTRY_ID]["_active_unique_ids"]
+
+        # Ohne Coordinator (keine TAWES-Station)
+        hass_no_station = MagicMock()
+        hass_no_station.data = {DOMAIN: {ENTRY_ID: {}}}
+        added_none = []
+        await async_setup_entry(hass_no_station, entry, added_none.extend)
+        assert added_none == []
+
+    def test_midnight_callback_triggers_state_write_and_clears_value(self):
+        """Verdrahtung Coordinator → Mitternachts-Timer → Entity-State-Write."""
+        from custom_components.geosphere_austria_plus.coordinator import (
+            GeoSpherePrecipitationTodayCoordinator,
+        )
+
+        captured = {}
+
+        def _fake_track(_hass, action, **kwargs):
+            captured["action"] = action
+            return MagicMock()
+
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.async_track_time_change",
+            side_effect=_fake_track,
+        ):
+            coord = GeoSpherePrecipitationTodayCoordinator(MagicMock(), "11035")
+            coord.start_midnight_listener()
+
+        yesterday = datetime(2026, 12, 6, 0, 0, tzinfo=VIENNA)
+        coord.data = {
+            "value": 12.8,
+            "day_start": yesterday,
+            "available": True,
+            "last_valid_ts": datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+        }
+        sensor = GeoSpherePrecipitationTodaySensor(coord, ENTRY_ID, LOCATION_NAME)
+        sensor.async_write_ha_state = MagicMock()
+        coord.async_add_listener(sensor._handle_coordinator_update)
+
+        # Vor Mitternacht: Wert sichtbar
+        before_midnight = datetime(2026, 12, 6, 22, 59, tzinfo=timezone.utc)
+        with patch("homeassistant.util.dt.utcnow", return_value=before_midnight):
+            assert sensor.native_value == 12.8
+            assert sensor.last_reset == yesterday
+
+        # Punkt Mitternacht: Timer feuert → State-Write ausgelöst, sofort None
+        at_midnight = datetime(2026, 12, 6, 23, 0, 0, tzinfo=timezone.utc)  # 00:00:00 MEZ
+        with patch("homeassistant.util.dt.utcnow", return_value=at_midnight):
+            captured["action"](datetime(2026, 12, 7, 0, 0, tzinfo=VIENNA))
+            sensor.async_write_ha_state.assert_called_once()
+            assert sensor.available is True
+            assert sensor.native_value is None
+            assert sensor.last_reset is None
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            None,
+            {"value": 0.0, "day_start": datetime(2026, 12, 7, 0, 0, tzinfo=VIENNA), "available": True, "last_valid_ts": None},
+            {"value": 5.2, "day_start": datetime(2026, 12, 7, 0, 0, tzinfo=VIENNA), "available": True, "last_valid_ts": None},
+            {"value": None, "day_start": datetime(2026, 12, 7, 0, 0, tzinfo=VIENNA), "available": True, "last_valid_ts": None},
+            {"value": 5.2, "day_start": datetime(2026, 12, 7, 0, 0, tzinfo=VIENNA), "available": False, "last_valid_ts": None},
+            {"value": 5.2, "day_start": datetime(2026, 12, 6, 0, 0, tzinfo=VIENNA), "available": True, "last_valid_ts": None},
+        ],
+        ids=["no_data", "zero_today", "positive_today", "unknown_today", "unavailable", "yesterday"],
+    )
+    def test_numeric_native_value_always_has_last_reset(self, data):
+        """Invariante für HA-Recorder: ein numerischer Wert tritt nie mit last_reset=None auf."""
+        now_utc = datetime(2026, 12, 7, 11, 0, tzinfo=timezone.utc)
+        coord = self._make_precip_coordinator(data)
+        sensor = GeoSpherePrecipitationTodaySensor(coord, ENTRY_ID, LOCATION_NAME)
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            if sensor.native_value is not None:
+                assert sensor.last_reset is not None
+                assert sensor.last_reset == data["day_start"]

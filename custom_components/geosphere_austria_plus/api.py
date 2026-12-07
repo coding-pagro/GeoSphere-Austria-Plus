@@ -6,7 +6,7 @@ import logging
 import math
 import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TypedDict
 from urllib.parse import quote
 
 import aiohttp
@@ -36,6 +36,14 @@ TIMEOUT = aiohttp.ClientTimeout(total=30)
 
 class GeoSphereApiError(Exception):
     """Allgemeiner API-Fehler."""
+
+
+class PrecipitationTodayReading(TypedDict):
+    """Ergebnis des historischen TAWES-RR-Abrufs für die Tagessumme."""
+
+    has_rr: bool
+    total: float | None
+    last_valid_ts: datetime | None
 
 
 class GeoSphereApi:
@@ -112,6 +120,118 @@ class GeoSphereApi:
             return self._parse_station_geojson(data, station_id)
 
         raise GeoSphereApiError(f"Fehler beim Abrufen aktueller Daten für Station {station_id}")
+
+    # ------------------------------------------------------------------
+    # Historischer TAWES-Niederschlag (Tagessumme)
+    # ------------------------------------------------------------------
+
+    async def get_precipitation_today(
+        self,
+        station_id: str,
+        start: datetime,
+        end: datetime,
+    ) -> PrecipitationTodayReading:
+        """Historische 10-Minuten-RR-Werte einer TAWES-Station seit `start` summieren.
+
+        Beide Grenzen der GeoSphere-API sind inklusiv; jeder RR-Wert deckt die
+        10 Minuten vor seinem Zeitstempel ab. Daher werden clientseitig nur
+        Zeitstempel mit ``start < ts <= end`` berücksichtigt (der 00:00-Wert
+        gehört noch zum Vortag).
+        """
+        start_utc = start.astimezone(timezone.utc)
+        end_utc = end.astimezone(timezone.utc)
+        if start_utc > end_utc:
+            raise ValueError("start must not be after end")
+
+        start_str = start_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        end_str = end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        url = (
+            f"{API_BASE}/station/historical/{TAWES_RESOURCE}"
+            f"?parameters=RR"
+            f"&station_ids={quote(station_id, safe='')}"
+            f"&start={start_str}"
+            f"&end={end_str}"
+            f"&output_format=geojson"
+        )
+        try:
+            async with self._session.get(url, timeout=TIMEOUT) as resp:
+                if resp.status == 400:
+                    body = await resp.json(content_type=None)
+                    detail = body.get("detail", "") if isinstance(body, dict) else ""
+                    missing = self._extract_missing_params(detail)
+                    if "RR" in missing:
+                        _LOGGER.debug(
+                            "Station %s: Parameter RR im historischen TAWES-Datensatz nicht verfügbar",
+                            station_id,
+                        )
+                        return {
+                            "has_rr": False,
+                            "total": None,
+                            "last_valid_ts": None,
+                        }
+                    raise GeoSphereApiError(
+                        f"Fehler beim Abrufen der Niederschlagssumme: HTTP 400 – {detail}"
+                    )
+                resp.raise_for_status()
+                data = await resp.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            raise GeoSphereApiError(
+                f"Fehler beim Abrufen der Niederschlagssumme: {err}"
+            ) from err
+
+        return self._parse_precipitation_history(data, start_utc, end_utc)
+
+    @staticmethod
+    def _parse_precipitation_history(
+        data: dict[str, Any],
+        start_utc: datetime,
+        end_utc: datetime,
+    ) -> PrecipitationTodayReading:
+        """GeoJSON-Antwort des historischen TAWES-RR-Abrufs parsen und summieren."""
+        features = data.get("features", [])
+        if not features:
+            return {"has_rr": False, "total": None, "last_valid_ts": None}
+
+        parameters = features[0].get("properties", {}).get("parameters", {})
+        if "RR" not in parameters:
+            return {"has_rr": False, "total": None, "last_valid_ts": None}
+
+        timestamps: list[str] = data.get("timestamps", [])
+        raw_values: list[Any] = parameters["RR"].get("data", [])
+        if timestamps and not raw_values:
+            return {"has_rr": False, "total": None, "last_valid_ts": None}
+
+        total = 0.0
+        valid_count = 0
+        last_valid_ts: datetime | None = None
+
+        for ts_str, value in zip(timestamps, raw_values):
+            try:
+                ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except (ValueError, TypeError):
+                continue
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            else:
+                ts = ts.astimezone(timezone.utc)
+
+            if not (start_utc < ts <= end_utc):
+                continue
+            if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            if value < 0:
+                continue
+
+            total += float(value)
+            valid_count += 1
+            if last_valid_ts is None or ts > last_valid_ts:
+                last_valid_ts = ts
+
+        return {
+            "has_rr": True,
+            "total": round(total, 1) if valid_count > 0 else None,
+            "last_valid_ts": last_valid_ts,
+        }
 
     @staticmethod
     def _normalize_v2_params(

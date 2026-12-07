@@ -1,5 +1,6 @@
 """Tests for GeoSphereApi – parsing methods (sync) and HTTP methods (async)."""
 import asyncio
+from datetime import datetime, timezone
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -909,8 +910,13 @@ class TestInvalidJsonRaisesApiError:
             lambda api: api.get_forecast(48.21, 16.37, "nwp-v2-1h-1km"),
             lambda api: api.get_warnings(48.21, 16.37),
             lambda api: api.get_air_quality(48.21, 16.37),
+            lambda api: api.get_precipitation_today(
+                "11035",
+                datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
+            ),
         ],
-        ids=["stations", "current", "forecast", "warnings", "air_quality"],
+        ids=["stations", "current", "forecast", "warnings", "air_quality", "precipitation_today"],
     )
     async def test_invalid_json_200_raises_api_error(self, call):
         api = GeoSphereApi(self._bad_json_session(status=200))
@@ -921,3 +927,192 @@ class TestInvalidJsonRaisesApiError:
         api = GeoSphereApi(self._bad_json_session(status=400))
         with pytest.raises(GeoSphereApiError):
             await api.get_current("11035")
+
+
+# ---------------------------------------------------------------------------
+# get_precipitation_today & _parse_precipitation_history
+# ---------------------------------------------------------------------------
+
+def _make_rr_history_payload(timestamps, values, *, include_rr=True, include_feature=True):
+    if not include_feature:
+        return {"timestamps": timestamps, "features": []}
+    params = (
+        {"RR": {"name": "Niederschlag der letzten 10 Minuten", "unit": "mm", "data": values}}
+        if include_rr
+        else {}
+    )
+    return {
+        "timestamps": timestamps,
+        "features": [{"properties": {"parameters": params, "station": "11035"}}],
+    }
+
+
+class TestGetPrecipitationToday:
+    @pytest.mark.asyncio
+    async def test_url_and_sum_excludes_midnight_and_rounds(self):
+        """00:00 (23:00Z Vortag) gehört zum Vortag; 0.1 + 0.2 wird sauber auf 0.3 gerundet."""
+        payload = _make_rr_history_payload(
+            [
+                "2026-12-06T23:00+00:00",  # == start → Vortag, ausschließen!
+                "2026-12-06T23:10+00:00",
+                "2026-12-06T23:20+00:00",
+                "2026-12-06T23:30+00:00",
+                "2026-12-06T23:40+00:00",  # > end → ausschließen!
+            ],
+            [5.0, 0.1, None, 0.2, 9.9],
+        )
+        resp = _make_mock_response(payload)
+        resp.status = 200
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        api = GeoSphereApi(session)
+
+        start = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 6, 23, 30, tzinfo=timezone.utc)
+        result = await api.get_precipitation_today("11035", start, end)
+
+        called_url = session.get.call_args.args[0]
+        assert "/station/historical/tawes-v1-10min" in called_url
+        assert "parameters=RR" in called_url
+        assert "station_ids=11035" in called_url
+        assert "start=2026-12-06T23:00:00Z" in called_url
+        assert "end=2026-12-06T23:30:00Z" in called_url
+        assert "output_format=geojson" in called_url
+
+        assert result["has_rr"] is True
+        assert result["total"] == 0.3
+        assert result["last_valid_ts"] == datetime(2026, 12, 6, 23, 30, tzinfo=timezone.utc)
+
+    @pytest.mark.asyncio
+    async def test_midnight_window_returns_none_with_has_rr_true(self):
+        """Um 00:05 gibt es nur den 00:00-Slot (Vortag) → nach Filterung leer → total=None."""
+        payload = _make_rr_history_payload(
+            ["2026-12-06T23:00+00:00"],
+            [1.4],
+        )
+        resp = _make_mock_response(payload)
+        resp.status = 200
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        api = GeoSphereApi(session)
+
+        start = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 6, 23, 5, tzinfo=timezone.utc)
+        result = await api.get_precipitation_today("11035", start, end)
+
+        assert result == {"has_rr": True, "total": None, "last_valid_ts": None}
+
+    @pytest.mark.asyncio
+    async def test_all_null_values_returns_none(self):
+        payload = _make_rr_history_payload(
+            ["2026-12-06T23:10+00:00", "2026-12-06T23:20+00:00"],
+            [None, None],
+        )
+        resp = _make_mock_response(payload)
+        resp.status = 200
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        api = GeoSphereApi(session)
+
+        result = await api.get_precipitation_today(
+            "11035",
+            datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 6, 23, 25, tzinfo=timezone.utc),
+        )
+        assert result == {"has_rr": True, "total": None, "last_valid_ts": None}
+
+    @pytest.mark.asyncio
+    async def test_station_without_rr_http_400_returns_has_rr_false(self):
+        resp = _make_mock_response(
+            {"detail": "Parameters not found in resource: {RR}"}
+        )
+        resp.status = 400
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        api = GeoSphereApi(session)
+
+        result = await api.get_precipitation_today(
+            "99999",
+            datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
+        )
+        assert result == {"has_rr": False, "total": None, "last_valid_ts": None}
+
+    @pytest.mark.asyncio
+    async def test_other_http_400_raises_api_error(self):
+        resp = _make_mock_response({"detail": "End date before start date"})
+        resp.status = 400
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        api = GeoSphereApi(session)
+
+        with pytest.raises(GeoSphereApiError, match="HTTP 400"):
+            await api.get_precipitation_today(
+                "11035",
+                datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
+            )
+
+    @pytest.mark.asyncio
+    async def test_start_after_end_raises_value_error(self):
+        api = _make_api()
+        with pytest.raises(ValueError):
+            await api.get_precipitation_today(
+                "11035",
+                datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc),
+            )
+
+    @pytest.mark.asyncio
+    async def test_network_error_raises_api_error(self):
+        session = MagicMock()
+        session.get = MagicMock(side_effect=aiohttp.ClientError("boom"))
+        api = GeoSphereApi(session)
+
+        with pytest.raises(GeoSphereApiError):
+            await api.get_precipitation_today(
+                "11035",
+                datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
+            )
+
+    def test_parse_missing_feature_or_rr_or_empty_data_sets_has_rr_false(self):
+        start = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+
+        assert GeoSphereApi._parse_precipitation_history(
+            _make_rr_history_payload(["2026-12-07T00:00+00:00"], [], include_feature=False),
+            start,
+            end,
+        )["has_rr"] is False
+
+        assert GeoSphereApi._parse_precipitation_history(
+            _make_rr_history_payload(["2026-12-07T00:00+00:00"], [], include_rr=False),
+            start,
+            end,
+        )["has_rr"] is False
+
+        assert GeoSphereApi._parse_precipitation_history(
+            _make_rr_history_payload(["2026-12-07T00:00+00:00"], []),
+            start,
+            end,
+        )["has_rr"] is False
+
+    def test_parse_ignores_negative_and_malformed_entries(self):
+        start = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc)
+        payload = _make_rr_history_payload(
+            [
+                "not-a-timestamp",
+                "2026-12-06T23:10+00:00",
+                "2026-12-06T23:20+00:00",
+                "2026-12-06T23:30+00:00",
+            ],
+            [1.0, -999.0, 0.4, True],
+        )
+        result = GeoSphereApi._parse_precipitation_history(payload, start, end)
+        assert result == {
+            "has_rr": True,
+            "total": 0.4,
+            "last_valid_ts": datetime(2026, 12, 6, 23, 20, tzinfo=timezone.utc),
+        }

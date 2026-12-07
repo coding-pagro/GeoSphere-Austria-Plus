@@ -13,6 +13,7 @@ CONF_ENABLE_AIR_QUALITY = "enable_air_quality"
 
 # Keys für hass.data
 DATA_CURRENT = "current"
+DATA_PRECIPITATION_TODAY = "precipitation_today"
 DATA_FORECASTS = "forecasts"
 DATA_WARNINGS = "warnings"
 DATA_AIR_QUALITY = "air_quality"
