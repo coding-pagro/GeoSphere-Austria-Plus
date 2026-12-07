@@ -59,6 +59,8 @@ if "homeassistant.helpers.update_coordinator" not in sys.modules:
         "homeassistant.helpers.issue_registry": MagicMock(),
         "homeassistant.helpers.selector": MagicMock(),
         "homeassistant.helpers.update_coordinator": _coordinator_mod,
+        "homeassistant.util": MagicMock(),
+        "homeassistant.util.dt": MagicMock(),
         "voluptuous": MagicMock(),
     })
 

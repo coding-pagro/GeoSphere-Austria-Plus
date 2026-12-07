@@ -10,6 +10,7 @@
       "pressure":         {"name": "Pressure"},
       "pressure_reduced": {"name": "Pressure (Reduced)"},
       "precipitation":    {"name": "Precipitation"},
+      "precipitation_today": {"name": "Precipitation Today"},
       "sunshine_duration":{"name": "Sunshine Duration"},
       "snow_height":      {"name": "Snow Height"},
       "global_radiation": {"name": "Global Radiation"},
@@ -102,6 +103,9 @@
   "exceptions": {
     "tawes_api_error": {
       "message": "GeoSphere TAWES station API error: {error}"
+    },
+    "precipitation_today_api_error": {
+      "message": "GeoSphere TAWES daily precipitation API error: {error}"
     },
     "forecast_api_error": {
       "message": "GeoSphere forecast API error for model {model}: {error}"

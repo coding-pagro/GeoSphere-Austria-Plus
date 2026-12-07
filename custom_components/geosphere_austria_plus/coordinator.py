@@ -4,14 +4,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import timedelta
-from typing import TYPE_CHECKING, Any, cast
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import aiohttp
-from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_change
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import GeoSphereApi, GeoSphereApiError
 from .const import (
@@ -40,6 +41,26 @@ _RETRY_INTERVALS = (1, 2, 3, 5, 8, 13, 21, 30)
 def _monotonic() -> float:
     """Monotone Zeit in Sekunden; immun gegen Sprünge der Systemuhr (NTP)."""
     return time.monotonic()
+
+
+def _current_day_bounds() -> tuple[datetime, datetime]:
+    """Einheitlicher Zeitanker (now_utc, day_start) aus einem einzigen Aufruf.
+
+    `start_of_local_day` übernimmt bei einer übergebenen `datetime` deren
+    Datum ohne Zeitzonen-Konvertierung — daher zwingend zuerst `as_local`.
+    """
+    now_utc = dt_util.utcnow()
+    day_start = dt_util.start_of_local_day(dt_util.as_local(now_utc))
+    return now_utc, day_start
+
+
+class PrecipitationTodayData(TypedDict):
+    """Koordinatordaten für die tägliche Niederschlagssumme einer TAWES-Station."""
+
+    value: float | None
+    day_start: datetime
+    available: bool
+    last_valid_ts: datetime | None
 
 
 class _RetryMixin:
@@ -196,6 +217,130 @@ class GeoSphereCurrentCoordinator(_RetryMixin, DataUpdateCoordinator[dict[str, A
                 translation_key="tawes_api_error",
                 translation_placeholders={"error": str(err)},
             ) from err
+
+
+class GeoSpherePrecipitationTodayCoordinator(
+    _RetryMixin, DataUpdateCoordinator[PrecipitationTodayData]
+):
+    """Koordinator für die TAWES-Niederschlagssumme seit lokaler Mitternacht."""
+
+    def __init__(self, hass: HomeAssistant, station_id: str) -> None:
+        self.station_id = station_id
+        self._api = GeoSphereApi(async_get_clientsession(hass))
+        self._last_good_data: PrecipitationTodayData | None = None
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_precipitation_today_{station_id}",
+            update_interval=timedelta(minutes=CURRENT_UPDATE_INTERVAL),
+        )
+        self._retry_init(CURRENT_MAX_CACHE_AGE)
+        self._cancel_midnight_listener: CALLBACK_TYPE | None = None
+        self._missing_rr_logged: bool = False
+
+    def start_midnight_listener(self) -> None:
+        """Lokalen Mitternachts-Timer starten (erst nach erfolgreichem Setup, idempotent)."""
+        if self._cancel_midnight_listener is not None:
+            return
+
+        @callback
+        def _on_midnight(_now: datetime) -> None:
+            """Punkt Mitternacht Listener wecken, damit kein Vortageswert stehen bleibt."""
+            self.async_update_listeners()
+
+        self._cancel_midnight_listener = async_track_time_change(
+            self.hass, _on_midnight, hour=0, minute=0, second=0
+        )
+
+    def cancel_midnight_listener(self) -> None:
+        """Mitternachts-Timer beim Unload abmelden (idempotent)."""
+        if self._cancel_midnight_listener is not None:
+            self._cancel_midnight_listener()
+            self._cancel_midnight_listener = None
+
+    def _cache_expired(self) -> bool:
+        """Cache gilt nicht über Mitternacht oder bei veralteten Messwerten."""
+        if super()._cache_expired():
+            return True
+        if self._last_good_data is None:
+            return True
+        now_utc, today_start = _current_day_bounds()
+        if self._last_good_data["day_start"] != today_start:
+            return True
+        if not self._last_good_data["available"]:
+            return True
+        last_valid_ts = self._last_good_data["last_valid_ts"]
+        freshness_ref = (
+            last_valid_ts
+            if last_valid_ts is not None
+            else today_start.astimezone(timezone.utc)
+        )
+        return (now_utc - freshness_ref) > self._max_cache_age
+
+    async def _async_update_data(self) -> PrecipitationTodayData:
+        now_utc, day_start = _current_day_bounds()
+        try:
+            reading = await self._api.get_precipitation_today(
+                self.station_id, day_start, now_utc
+            )
+        except GeoSphereApiError as err:
+            cached = self._retry_on_failure("GeoSphere Niederschlag heute", err)
+            if cached is not None:
+                return cast("PrecipitationTodayData", cached)
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="precipitation_today_api_error",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+        # Post-Request-Prüfung: Lief der Request über Mitternacht hinweg,
+        # darf das Vortagesergebnis nicht mehr als heutiger Zustand landen.
+        _post_now_utc, post_day_start = _current_day_bounds()
+        if post_day_start != day_start:
+            result: PrecipitationTodayData = {
+                "value": None,
+                "day_start": post_day_start,
+                "available": reading["has_rr"],
+                "last_valid_ts": None,
+            }
+            self._retry_on_success(result)
+            return result
+
+        if not reading["has_rr"]:
+            if not self._missing_rr_logged:
+                _LOGGER.info(
+                    "TAWES-Station %s liefert keinen Niederschlagsparameter (RR) — "
+                    "Sensor 'Niederschlag heute' bleibt nicht verfügbar",
+                    self.station_id,
+                )
+                self._missing_rr_logged = True
+            result = {
+                "value": None,
+                "day_start": day_start,
+                "available": False,
+                "last_valid_ts": None,
+            }
+            self._retry_on_success(result)
+            return result
+
+        self._missing_rr_logged = False
+        last_valid_ts = reading["last_valid_ts"]
+        freshness_ref = (
+            last_valid_ts
+            if last_valid_ts is not None
+            else day_start.astimezone(timezone.utc)
+        )
+        # Der historische TAWES-Feed läuft nahezu in Echtzeit (gemessene Latenz
+        # wenige Minuten gegenüber /current), sodass 60 min reichlich Puffer bieten.
+        is_stale = (now_utc - freshness_ref) > self._max_cache_age
+        result = {
+            "value": None if is_stale else reading["total"],
+            "day_start": day_start,
+            "available": not is_stale,
+            "last_valid_ts": last_valid_ts,
+        }
+        self._retry_on_success(result)
+        return result
 
 
 class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):

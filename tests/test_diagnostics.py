@@ -24,6 +24,7 @@ from custom_components.geosphere_austria_plus.const import (  # noqa: E402
     DATA_AIR_QUALITY,
     DATA_CURRENT,
     DATA_FORECASTS,
+    DATA_PRECIPITATION_TODAY,
     DATA_WARNINGS,
     DOMAIN,
 )
@@ -169,8 +170,25 @@ class TestDiagnosticsCoordinatorSnapshot:
         result = await async_get_config_entry_diagnostics(hass, entry)
 
         assert DATA_CURRENT not in result["coordinators"]
+        assert DATA_PRECIPITATION_TODAY not in result["coordinators"]
         assert DATA_WARNINGS not in result["coordinators"]
         assert DATA_AIR_QUALITY not in result["coordinators"]
+
+    @pytest.mark.asyncio
+    async def test_precipitation_today_coordinator_snapshot(self):
+        entry = _make_entry(data={CONF_LATITUDE: 48.21, CONF_LONGITUDE: 16.37})
+        coord = _make_coordinator_stub(
+            "precipitation_today",
+            {"value": 4.2, "day_start": "2026-12-07T00:00:00+01:00", "available": True, "last_valid_ts": None},
+        )
+        hass = _make_hass({DATA_PRECIPITATION_TODAY: coord})
+
+        result = await async_get_config_entry_diagnostics(hass, entry)
+
+        snap = result["coordinators"][DATA_PRECIPITATION_TODAY]
+        assert snap["data_present"] is True
+        assert snap["data_keys"] == ["available", "day_start", "last_valid_ts", "value"]
+        assert "4.2" not in str(result)
 
     @pytest.mark.asyncio
     async def test_data_age_and_cache_state(self):

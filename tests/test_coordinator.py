@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import pytest
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -14,6 +15,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator as _B
 
 from custom_components.geosphere_austria_plus.coordinator import (
     GeoSphereCurrentCoordinator,
+    GeoSpherePrecipitationTodayCoordinator,
     GeoSphereForecastCoordinator,
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
@@ -794,6 +796,7 @@ class TestCacheMaxAgePerSource:
         ("factory", "minutes"),
         [
             (lambda h: GeoSphereCurrentCoordinator(h, "11035"), CURRENT_MAX_CACHE_AGE),
+            (lambda h: GeoSpherePrecipitationTodayCoordinator(h, "11035"), CURRENT_MAX_CACHE_AGE),
             (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37), FORECAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37, "nowcast-v1-15min-1km"), NOWCAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereWarningsCoordinator(h, 48.2, 16.37), WARNINGS_MAX_CACHE_AGE),
@@ -856,3 +859,340 @@ class TestCacheMaxAgePerSource:
         ):
             with pytest.raises(_UpdateFailed):
                 await coord._async_update_data()
+
+
+# ---------------------------------------------------------------------------
+# GeoSpherePrecipitationTodayCoordinator
+# ---------------------------------------------------------------------------
+
+_VIENNA = ZoneInfo("Europe/Vienna")
+
+
+class TestPrecipitationTodayCoordinator:
+    @pytest.mark.asyncio
+    async def test_success_uses_single_local_anchor_after_utc_midnight(self):
+        """Um 00:30 MEZ (= 23:30 UTC Vortag) muss day_start der neue lokale Tag sein."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        now_utc = datetime(2026, 12, 6, 23, 30, tzinfo=timezone.utc)  # 2026-12-07 00:30 MEZ
+        expected_day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        last_ts = datetime(2026, 12, 6, 23, 20, tzinfo=timezone.utc)
+        coord._api.get_precipitation_today = AsyncMock(
+            return_value={"has_rr": True, "total": 1.4, "last_valid_ts": last_ts}
+        )
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            result = await coord._async_update_data()
+
+        coord._api.get_precipitation_today.assert_awaited_once_with(
+            "11035", expected_day_start, now_utc
+        )
+        assert result == {
+            "value": 1.4,
+            "day_start": expected_day_start,
+            "available": True,
+            "last_valid_ts": last_ts,
+        }
+
+    @pytest.mark.asyncio
+    async def test_midnight_window_unknown_within_60_min(self):
+        """Um 00:05 MEZ (5 min nach Mitternacht) ohne Messwerte → available=True, value=None."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        now_utc = datetime(2026, 12, 6, 23, 5, tzinfo=timezone.utc)  # 00:05 MEZ
+        coord._api.get_precipitation_today = AsyncMock(
+            return_value={"has_rr": True, "total": None, "last_valid_ts": None}
+        )
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            result = await coord._async_update_data()
+
+        assert result["available"] is True
+        assert result["value"] is None
+        assert result["day_start"] == datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+
+    @pytest.mark.asyncio
+    async def test_all_null_more_than_60_min_after_midnight_is_unavailable(self):
+        """Um 01:05 MEZ immer noch kein einziger gültiger Wert → stale → available=False."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        now_utc = datetime(2026, 12, 7, 0, 5, tzinfo=timezone.utc)  # 01:05 MEZ
+        coord._api.get_precipitation_today = AsyncMock(
+            return_value={"has_rr": True, "total": None, "last_valid_ts": None}
+        )
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            result = await coord._async_update_data()
+
+        assert result["available"] is False
+        assert result["value"] is None
+
+    @pytest.mark.asyncio
+    async def test_stale_last_valid_ts_over_60_min_is_unavailable(self):
+        """Letzter gültiger Messwert älter als 60 min trotz HTTP 200 → available=False."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        now_utc = datetime(2026, 12, 7, 13, 0, tzinfo=timezone.utc)  # 14:00 MEZ
+        old_ts = datetime(2026, 12, 7, 11, 50, tzinfo=timezone.utc)  # 70 min alt
+        coord._api.get_precipitation_today = AsyncMock(
+            return_value={"has_rr": True, "total": 2.0, "last_valid_ts": old_ts}
+        )
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            result = await coord._async_update_data()
+
+        assert result["available"] is False
+        assert result["value"] is None
+
+    @pytest.mark.asyncio
+    async def test_station_without_rr_is_unavailable_and_logs_once(self, caplog):
+        coord = _make_coordinator(
+            GeoSpherePrecipitationTodayCoordinator,
+            station_id="99999",
+            _missing_rr_logged=False,
+        )
+        now_utc = datetime(2026, 12, 7, 11, 0, tzinfo=timezone.utc)
+        coord._api.get_precipitation_today = AsyncMock(
+            return_value={"has_rr": False, "total": None, "last_valid_ts": None}
+        )
+
+        with caplog.at_level("INFO"), patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            first = await coord._async_update_data()
+            second = await coord._async_update_data()
+
+        assert first["available"] is False
+        assert first["value"] is None
+        assert second["available"] is False
+        info_logs = [r for r in caplog.records if "99999" in r.message]
+        assert len(info_logs) == 1
+
+    @pytest.mark.asyncio
+    async def test_malformed_api_response_serves_cache_and_schedules_retry(self):
+        """Unerwartetes 200-JSON (z. B. Liste) muss über GeoSphereApiError in Cache/Retry laufen."""
+        from custom_components.geosphere_austria_plus.api import GeoSphereApi
+
+        coord = _make_coordinator(
+            GeoSpherePrecipitationTodayCoordinator,
+            station_id="11035",
+            _missing_rr_logged=False,
+        )
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        now_utc = datetime(2026, 12, 7, 11, 30, tzinfo=timezone.utc)
+        cached = {
+            "value": 3.2,
+            "day_start": day_start,
+            "available": True,
+            "last_valid_ts": datetime(2026, 12, 7, 11, 10, tzinfo=timezone.utc),
+        }
+        coord._last_good_data = cached
+        _age_cache(coord, 20)
+
+        resp = AsyncMock()
+        resp.status = 200
+        resp.raise_for_status = MagicMock()
+        resp.json = AsyncMock(return_value=["unexpected", "list"])
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        coord._api = GeoSphereApi(session)
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            result = await coord._async_update_data()
+
+        assert result == cached
+        coord.hass.async_call_later.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_post_request_midnight_crossing_discards_yesterday(self):
+        """Request startet um 23:59:59 MEZ und endet um 00:00:02 MEZ → Vortageswert verwerfen."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        before = datetime(2026, 12, 6, 22, 59, 59, tzinfo=timezone.utc)  # 23:59:59 MEZ
+        after = datetime(2026, 12, 6, 23, 0, 2, tzinfo=timezone.utc)     # 00:00:02 MEZ
+        coord._api.get_precipitation_today = AsyncMock(
+            return_value={
+                "has_rr": True,
+                "total": 9.8,
+                "last_valid_ts": datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+            }
+        )
+
+        with patch("homeassistant.util.dt.utcnow", side_effect=[before, after]):
+            result = await coord._async_update_data()
+
+        assert result["day_start"] == datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        assert result["value"] is None
+        assert result["available"] is True
+        assert result["last_valid_ts"] is None
+
+    @pytest.mark.asyncio
+    async def test_cache_served_same_day_within_60_min(self):
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        now_utc = datetime(2026, 12, 7, 11, 30, tzinfo=timezone.utc)
+        cached = {
+            "value": 3.2,
+            "day_start": day_start,
+            "available": True,
+            "last_valid_ts": datetime(2026, 12, 7, 11, 0, tzinfo=timezone.utc),
+        }
+        coord._last_good_data = cached
+        _age_cache(coord, 30)
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            result = await coord._async_update_data()
+
+        assert result == cached
+        coord.hass.async_call_later.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_yesterday_cache_rejected_after_midnight_with_active_backoff(self):
+        """Nach Mitternacht wird ein erst 10 min alter Vortages-Cache verworfen,
+        und der Fibonacci-Backoff läuft dennoch weiter."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        yesterday = datetime(2026, 12, 6, 0, 0, tzinfo=_VIENNA)
+        coord._last_good_data = {
+            "value": 8.4,
+            "day_start": yesterday,
+            "available": True,
+            "last_valid_ts": datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+        }
+        _age_cache(coord, 10)
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        after_midnight = datetime(2026, 12, 6, 23, 5, tzinfo=timezone.utc)  # 00:05 MEZ
+        with patch("homeassistant.util.dt.utcnow", return_value=after_midnight):
+            with pytest.raises(_UpdateFailed) as exc_info:
+                await coord._async_update_data()
+
+        assert exc_info.value.translation_key == "precipitation_today_api_error"
+        # Fibonacci-Retry (1 min = 60 s) wurde trotz verworfenem Cache geplant!
+        coord.hass.async_call_later.assert_called_once()
+        assert coord.hass.async_call_later.call_args.args[0] == 60
+        assert coord._retry_step == 1
+
+    @pytest.mark.asyncio
+    async def test_cache_rejected_when_last_valid_ts_older_than_60_min(self):
+        """Monotones Cache-Alter erst 20 min, aber letzter Messwert bereits 70 min alt → verwerfen."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        coord._last_good_data = {
+            "value": 2.1,
+            "day_start": day_start,
+            "available": True,
+            "last_valid_ts": datetime(2026, 12, 7, 12, 10, tzinfo=timezone.utc),
+        }
+        _age_cache(coord, 20)
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        now_utc = datetime(2026, 12, 7, 13, 20, tzinfo=timezone.utc)  # 70 min nach last_valid_ts
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+
+    @pytest.mark.asyncio
+    async def test_cache_rejected_when_monotonic_age_exceeds_60_min(self):
+        """Monotones Cache-Alter > 60 min lässt den Cache ablaufen."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        now_utc = datetime(2026, 12, 7, 13, 20, tzinfo=timezone.utc)
+        coord._last_good_data = {
+            "value": 2.1,
+            "day_start": day_start,
+            "available": True,
+            "last_valid_ts": now_utc - timedelta(minutes=10),
+        }
+        _age_cache(coord, 61)
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+
+    @pytest.mark.asyncio
+    async def test_cache_rejected_when_cached_entry_unavailable(self):
+        """Ein bereits als unavailable markierter Cache wird bei API-Fehler nicht ausgeliefert."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        now_utc = datetime(2026, 12, 7, 13, 20, tzinfo=timezone.utc)
+        coord._last_good_data = {
+            "value": None,
+            "day_start": day_start,
+            "available": False,
+            "last_valid_ts": None,
+        }
+        _age_cache(coord, 10)
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("now_utc", "expected_day_start", "expected_utc_start"),
+        [
+            # Frühjahrsumstellung 2026-03-29 (23-Stunden-Tag): 00:00 MEZ (+01:00) = 23:00Z Vortag
+            (
+                datetime(2026, 3, 29, 12, 0, tzinfo=timezone.utc),  # 14:00 MESZ
+                datetime(2026, 3, 29, 0, 0, tzinfo=_VIENNA),
+                datetime(2026, 3, 28, 23, 0, tzinfo=timezone.utc),
+            ),
+            # Herbstumstellung 2026-10-25 (25-Stunden-Tag): 00:00 MESZ (+02:00) = 22:00Z Vortag
+            (
+                datetime(2026, 10, 25, 13, 0, tzinfo=timezone.utc),  # 14:00 MEZ
+                datetime(2026, 10, 25, 0, 0, tzinfo=_VIENNA),
+                datetime(2026, 10, 24, 22, 0, tzinfo=timezone.utc),
+            ),
+        ],
+        ids=["dst_spring_23h", "dst_fall_25h"],
+    )
+    async def test_dst_transitions_compute_exact_utc_midnight(
+        self, now_utc, expected_day_start, expected_utc_start
+    ):
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        coord._api.get_precipitation_today = AsyncMock(
+            return_value={
+                "has_rr": True,
+                "total": 4.5,
+                "last_valid_ts": now_utc - timedelta(minutes=10),
+            }
+        )
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            result = await coord._async_update_data()
+
+        passed_start = coord._api.get_precipitation_today.call_args.args[1]
+        assert passed_start == expected_day_start
+        assert passed_start.astimezone(timezone.utc) == expected_utc_start
+        assert result["day_start"] == expected_day_start
+
+    def test_midnight_timer_notifies_listeners_and_cancels_idempotently(self):
+        cancel_fn = MagicMock()
+        captured = {}
+
+        def _fake_track(_hass, action, **kwargs):
+            captured["action"] = action
+            captured["kwargs"] = kwargs
+            return cancel_fn
+
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.async_track_time_change",
+            side_effect=_fake_track,
+        ) as mock_track:
+            coord = GeoSpherePrecipitationTodayCoordinator(MagicMock(), "11035")
+            # Im Konstruktor wird noch kein Timer registriert (kein Leak bei Setup-Fehler).
+            mock_track.assert_not_called()
+
+            coord.start_midnight_listener()
+            coord.start_midnight_listener()  # idempotent
+            mock_track.assert_called_once()
+
+        assert captured["kwargs"] == {"hour": 0, "minute": 0, "second": 0}
+        assert getattr(captured["action"], "_hass_callback", False) is True
+
+        listener = MagicMock()
+        coord.async_add_listener(listener)
+        captured["action"](datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA))
+        listener.assert_called_once()
+
+        coord.cancel_midnight_listener()
+        coord.cancel_midnight_listener()  # idempotent
+        cancel_fn.assert_called_once()
