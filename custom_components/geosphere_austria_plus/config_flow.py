@@ -35,10 +35,12 @@ from .const import (
     CONF_ENABLE_WARNINGS,
     CONF_ENABLE_AIR_QUALITY,
     CONF_ENABLE_OPEN_METEO,
+    CONF_ENABLE_PRECIPITATION_LOCATION,
     CONF_OPEN_METEO_FORECAST_DAYS,
     CONF_FORECAST_ALIGNMENT,
     CONF_REFERENCE_SENSOR,
     FORECAST_MODELS,
+    precipitation_location_enabled,
     DEFAULT_FORECAST_MODEL,
     FORECAST_MODEL_LABELS,
     OPEN_METEO_FORECAST_DAYS_MIN,
@@ -97,7 +99,7 @@ def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str
     station_id: str | None = station_raw.strip() or None
     raw_models = user_input.get(CONF_FORECAST_MODELS) or []
     models = [m for m in raw_models if m in FORECAST_MODELS]
-    return {
+    data = {
         CONF_NAME: name,
         CONF_LATITUDE: lat,
         CONF_LONGITUDE: lon,
@@ -111,6 +113,13 @@ def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str
         ),
         **_parse_alignment_input(user_input),
     }
+    # Die Ersteinrichtung fragt den Schalter nicht ab (die Station wird im selben
+    # Formular gewählt). Ohne Schlüssel gilt der stationsabhängige Standardwert.
+    if CONF_ENABLE_PRECIPITATION_LOCATION in user_input:
+        data[CONF_ENABLE_PRECIPITATION_LOCATION] = bool(
+            user_input[CONF_ENABLE_PRECIPITATION_LOCATION]
+        )
+    return data
 
 
 class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
@@ -153,6 +162,9 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
                 CONF_FORECAST_MODELS: models,
                 CONF_ENABLE_WARNINGS: enable_warnings,
                 CONF_ENABLE_AIR_QUALITY: enable_air_quality,
+                CONF_ENABLE_PRECIPITATION_LOCATION: precipitation_location_enabled(
+                    user_input.get(CONF_ENABLE_PRECIPITATION_LOCATION), station_id
+                ),
                 CONF_ENABLE_OPEN_METEO: enable_open_meteo,
                 CONF_OPEN_METEO_FORECAST_DAYS: open_meteo_forecast_days,
                 **_parse_alignment_input(user_input),
@@ -212,11 +224,20 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
             self.config_entry.data.get(CONF_REFERENCE_SENSOR),
         )
 
+        current_precipitation_location = precipitation_location_enabled(
+            self.config_entry.options.get(
+                CONF_ENABLE_PRECIPITATION_LOCATION,
+                self.config_entry.data.get(CONF_ENABLE_PRECIPITATION_LOCATION),
+            ),
+            current_station or None,
+        )
+
         schema = self._build_schema(
             current_name, current_lat, current_lon, current_station,
             current_models, current_enable_warnings, current_enable_air_quality,
             current_enable_open_meteo, current_om_forecast_days,
             current_alignment, current_reference,
+            enable_precipitation_location=current_precipitation_location,
         )
         return self.async_show_form(step_id="init", data_schema=schema)
 
@@ -233,6 +254,7 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
         open_meteo_forecast_days: int = OPEN_METEO_FORECAST_DAYS_DEFAULT,
         enable_alignment: bool = False,
         reference_sensor: str | None = None,
+        enable_precipitation_location: bool = False,
     ) -> vol.Schema:
         station_field: Any
         if self._stations:
@@ -268,6 +290,9 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
             ),
             vol.Optional(CONF_ENABLE_WARNINGS, default=enable_warnings): BooleanSelector(),
             vol.Optional(CONF_ENABLE_AIR_QUALITY, default=enable_air_quality): BooleanSelector(),
+            vol.Optional(
+                CONF_ENABLE_PRECIPITATION_LOCATION, default=enable_precipitation_location
+            ): BooleanSelector(),
             vol.Optional(CONF_ENABLE_OPEN_METEO, default=enable_open_meteo): BooleanSelector(),
             vol.Optional(
                 CONF_OPEN_METEO_FORECAST_DAYS, default=open_meteo_forecast_days
@@ -389,6 +414,10 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             int(_current(CONF_OPEN_METEO_FORECAST_DAYS, OPEN_METEO_FORECAST_DAYS_DEFAULT)),
             bool(_current(CONF_FORECAST_ALIGNMENT, False)),
             _current(CONF_REFERENCE_SENSOR, None),
+            enable_precipitation_location=precipitation_location_enabled(
+                _current(CONF_ENABLE_PRECIPITATION_LOCATION, None),
+                current_station or None,
+            ),
         )
 
     def _build_schema(self) -> vol.Schema:
@@ -415,8 +444,21 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         open_meteo_forecast_days: int,
         enable_alignment: bool = False,
         reference_sensor: str | None = None,
+        enable_precipitation_location: bool | None = None,
     ) -> vol.Schema:
-        """Gemeinsame Schema-Konstruktion für user- und reconfigure-Step."""
+        """Gemeinsame Schema-Konstruktion für user- und reconfigure-Step.
+
+        enable_precipitation_location=None (Ersteinrichtung) lässt den Schalter
+        weg: Sein Standardwert hängt von der Station ab, die erst in diesem
+        Formular gewählt wird.
+        """
+        precipitation_location_field: dict[Any, Any] = {}
+        if enable_precipitation_location is not None:
+            precipitation_location_field[
+                vol.Optional(
+                    CONF_ENABLE_PRECIPITATION_LOCATION, default=enable_precipitation_location
+                )
+            ] = BooleanSelector()
         station_field: Any
         if self._stations:
             station_field = SelectSelector(
@@ -451,6 +493,7 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             ),
             vol.Optional(CONF_ENABLE_WARNINGS, default=enable_warnings): BooleanSelector(),
             vol.Optional(CONF_ENABLE_AIR_QUALITY, default=enable_air_quality): BooleanSelector(),
+            **precipitation_location_field,
             vol.Optional(CONF_ENABLE_OPEN_METEO, default=enable_open_meteo): BooleanSelector(),
             vol.Optional(
                 CONF_OPEN_METEO_FORECAST_DAYS, default=open_meteo_forecast_days

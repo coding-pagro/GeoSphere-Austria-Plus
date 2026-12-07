@@ -191,6 +191,21 @@ class TestDiagnosticsCoordinatorSnapshot:
         assert "4.2" not in str(result)
 
     @pytest.mark.asyncio
+    async def test_precipitation_location_coordinator_snapshot(self):
+        entry = _make_entry(data={CONF_LATITUDE: 48.21, CONF_LONGITUDE: 16.37})
+        coord = _make_coordinator_stub(
+            "precipitation_location",
+            {"value": 4.2, "day_start": "2026-12-07T00:00:00+01:00", "available": True, "last_valid_ts": None},
+        )
+        hass = _make_hass({"precipitation_today_location": coord})
+
+        result = await async_get_config_entry_diagnostics(hass, entry)
+
+        snap = result["coordinators"]["precipitation_today_location"]
+        assert snap["data_present"] is True
+        assert snap["data_keys"] == ["available", "day_start", "last_valid_ts", "value"]
+
+    @pytest.mark.asyncio
     async def test_data_age_and_cache_state(self):
         """Datenalter, Höchstalter und Cache-Auslieferung je Coordinator (#74)."""
         entry = _make_entry(data={CONF_LATITUDE: 48.21, CONF_LONGITUDE: 16.37})

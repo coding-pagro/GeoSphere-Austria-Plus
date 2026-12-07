@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator as _B
 
 from custom_components.geosphere_austria_plus.coordinator import (
     GeoSphereCurrentCoordinator,
+    GeoSpherePrecipitationLocationCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
     GeoSphereForecastCoordinator,
     GeoSphereWarningsCoordinator,
@@ -27,6 +28,7 @@ from custom_components.geosphere_austria_plus.const import (
     AIR_QUALITY_MAX_CACHE_AGE,
     CURRENT_MAX_CACHE_AGE,
     FORECAST_MAX_CACHE_AGE,
+    INCA_MAX_CACHE_AGE,
     NOWCAST_MAX_CACHE_AGE,
     OPEN_METEO_MAX_CACHE_AGE,
     WARNINGS_MAX_CACHE_AGE,
@@ -796,6 +798,7 @@ class TestCacheMaxAgePerSource:
         [
             (lambda h: GeoSphereCurrentCoordinator(h, "11035"), CURRENT_MAX_CACHE_AGE),
             (lambda h: GeoSpherePrecipitationTodayCoordinator(h, "11035"), CURRENT_MAX_CACHE_AGE),
+            (lambda h: GeoSpherePrecipitationLocationCoordinator(h, 48.2, 16.37), INCA_MAX_CACHE_AGE),
             (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37), FORECAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37, "nowcast-v1-15min-1km"), NOWCAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereWarningsCoordinator(h, 48.2, 16.37), WARNINGS_MAX_CACHE_AGE),
@@ -818,6 +821,7 @@ class TestCacheMaxAgePerSource:
         assert AIR_QUALITY_MAX_CACHE_AGE == 360
         assert FORECAST_MAX_CACHE_AGE == 360
         assert OPEN_METEO_MAX_CACHE_AGE == 1440
+        assert INCA_MAX_CACHE_AGE == 180
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

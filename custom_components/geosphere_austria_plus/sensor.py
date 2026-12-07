@@ -34,6 +34,7 @@ from .const import (
     DOMAIN,
     CONF_NAME,
     DATA_CURRENT,
+    DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
@@ -285,6 +286,14 @@ async def async_setup_entry(
             )
         )
 
+    precip_location_coordinator = coordinators.get(DATA_PRECIPITATION_LOCATION)
+    if precip_location_coordinator is not None:
+        entities.append(
+            GeoSpherePrecipitationLocationSensor(
+                precip_location_coordinator, entry_id, location_name
+            )
+        )
+
     warnings_coordinator = coordinators.get(DATA_WARNINGS)
     if warnings_coordinator is not None:
         entities.append(
@@ -418,6 +427,27 @@ class GeoSpherePrecipitationTodaySensor(
         if data is None or not data["available"]:
             return None
         return data["day_start"]
+
+
+class GeoSpherePrecipitationLocationSensor(GeoSpherePrecipitationTodaySensor):
+    """Tages-Niederschlagssumme (seit lokaler Mitternacht) an den Koordinaten.
+
+    Quelle ist die INCA-Analyse (1 km, Stundensummen aus Stationen, Radar und
+    Geländemodell), keine Messung. Eigene Entität statt Ersatz für den
+    Stationssensor: Beide Quellen unter einer Unique-ID würden sich in der
+    Langzeitstatistik vermischen, sobald eine Station hinzukommt oder entfällt.
+    """
+
+    _attr_translation_key = "precipitation_today_location"
+
+    def __init__(
+        self,
+        coordinator: GeoSpherePrecipitationTodayCoordinator,
+        entry_id: str,
+        location_name: str,
+    ) -> None:
+        super().__init__(coordinator, entry_id, location_name)
+        self._attr_unique_id = f"geosphere_plus_{entry_id}_precipitation_today_location"
 
 
 class GeoSphereWarningSensor(
