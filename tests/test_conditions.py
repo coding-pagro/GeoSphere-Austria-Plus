@@ -1,5 +1,4 @@
 """Tests for nwp_to_condition – pure function, no HA dependencies."""
-import pytest
 
 from custom_components.geosphere_austria_plus.weather import nwp_to_condition
 

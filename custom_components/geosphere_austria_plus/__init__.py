@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -23,6 +23,8 @@ from .const import (
     CONF_ENABLE_AIR_QUALITY,
     CONF_ENABLE_OPEN_METEO,
     DATA_CURRENT,
+    DATA_PRECIPITATION_TODAY,
+    CONF_FORECAST_ALIGNMENT,
     DATA_FORECASTS,
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
@@ -32,6 +34,7 @@ from .const import (
 )
 from .coordinator import (
     GeoSphereCurrentCoordinator,
+    GeoSpherePrecipitationTodayCoordinator,
     GeoSphereForecastCoordinator,
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
@@ -183,20 +186,51 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry.data.get(CONF_ENABLE_OPEN_METEO, False),
     )
 
+    # Experimentelle Angleichung der Temperaturvorhersage (#92), Default = aus
+    enable_alignment: bool = entry.options.get(
+        CONF_FORECAST_ALIGNMENT,
+        entry.data.get(CONF_FORECAST_ALIGNMENT, False),
+    )
+
     coordinators: dict[str, Any] = {DATA_FORECASTS: {}}
 
-    # TAWES-Koordinator nur wenn Station konfiguriert
+    # TAWES-Koordinatoren nur wenn Station konfiguriert
+    current_coordinator: GeoSphereCurrentCoordinator | None = None
     if station_id:
         current_coordinator = GeoSphereCurrentCoordinator(hass, station_id)
         await _async_refresh_optional(current_coordinator, f"TAWES-Station {station_id}")
         coordinators[DATA_CURRENT] = current_coordinator
 
+        precip_today_coordinator = GeoSpherePrecipitationTodayCoordinator(hass, station_id)
+        await _async_refresh_optional(
+            precip_today_coordinator, f"TAWES-Tagessumme {station_id}"
+        )
+        coordinators[DATA_PRECIPITATION_TODAY] = precip_today_coordinator
+
+    # Für die Angleichung an TAWES braucht jeder Vorhersage-Koordinator auch
+    # die Modellreihe am Stationspunkt.
+    station_point = (
+        _station_point_getter(current_coordinator)
+        if enable_alignment and current_coordinator is not None
+        else None
+    )
+
     # Vorhersage-Koordinatoren (immer, basierend auf konfigurierten Koordinaten)
     # ConfigEntryNotReady propagiert hier bewusst – Forecasts sind Kernfunktionalität
     for model in models:
-        fc = GeoSphereForecastCoordinator(hass, lat, lon, model)
+        fc = GeoSphereForecastCoordinator(hass, lat, lon, model, station_point=station_point)
         await fc.async_config_entry_first_refresh()
         coordinators[DATA_FORECASTS][model] = fc
+
+    # Fehlt eine Stationsreihe (TAWES beim Start ohne Daten oder Abruf
+    # gescheitert), holt jedes TAWES-Update sie nach statt erst der nächste
+    # Stundenabruf der Vorhersage.
+    if station_point is not None and current_coordinator is not None:
+        entry.async_on_unload(
+            current_coordinator.async_add_listener(
+                _station_forecast_retrier(hass, coordinators[DATA_FORECASTS])
+            )
+        )
 
     # Warnungs-Koordinator (optional, konfigurierbar)
     if enable_warnings:
@@ -224,6 +258,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    # Mitternachts-Timer erst nach erfolgreichem Setup starten, damit ein
+    # fehlgeschlagenes Setup (ConfigEntryNotReady) keinen Timer leakt.
+    if DATA_PRECIPITATION_TODAY in coordinators:
+        precip_coord: GeoSpherePrecipitationTodayCoordinator = coordinators[
+            DATA_PRECIPITATION_TODAY
+        ]
+        precip_coord.start_midnight_listener()
+        entry.async_on_unload(precip_coord.cancel_midnight_listener)
+
     # Veraltete Entities entfernen (z.B. nach Modell-Deaktivierung oder Station-Entfernung).
     # Bei 0 aktiven Entities wird der Set leer → alle veralteten Entities werden entfernt.
     active_ids: set[str] = coordinators.pop("_active_unique_ids")
@@ -235,6 +278,35 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
+
+
+def _station_point_getter(
+    current: GeoSphereCurrentCoordinator,
+) -> Callable[[], tuple[float, float] | None]:
+    """Koordinaten der TAWES-Station aus der letzten Antwort (None ohne Daten)."""
+
+    def _point() -> tuple[float, float] | None:
+        data = current.data or {}
+        lat, lon = data.get("_lat"), data.get("_lon")
+        if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+            return float(lat), float(lon)
+        return None
+
+    return _point
+
+
+def _station_forecast_retrier(
+    hass: HomeAssistant, forecasts: dict[str, GeoSphereForecastCoordinator]
+) -> Callable[[], None]:
+    """Listener für TAWES-Updates: fehlende Stationsreihen nachholen."""
+
+    @callback
+    def _retry() -> None:
+        for fc in forecasts.values():
+            if getattr(fc, "_station_forecast_stale", False) is True:
+                hass.async_create_task(fc.async_retry_station_forecast())
+
+    return _retry
 
 
 def _iter_coordinators(coordinators: dict[str, Any]) -> Iterator[Any]:
@@ -257,8 +329,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         coordinators = hass.data[DOMAIN].pop(entry.entry_id, {})
-        # Geplante Retry-Timer/Tasks aller Coordinatoren abbrechen,
-        # damit kein Refresh auf einem zerstörten Coordinator läuft.
+        # Geplante Retry-Timer/Tasks sowie Mitternachts-Timer aller Coordinatoren abbrechen,
+        # damit kein Refresh oder Callback auf einem zerstörten Coordinator läuft.
         for coord in _iter_coordinators(coordinators):
             coord._cancel_pending_retry()
+            cancel_midnight = getattr(coord, "cancel_midnight_listener", None)
+            if callable(cancel_midnight):
+                cancel_midnight()
     return unload_ok

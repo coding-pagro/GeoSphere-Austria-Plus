@@ -2,7 +2,9 @@
 import sys
 import types
 from dataclasses import dataclass as _dataclass
-from unittest.mock import AsyncMock, MagicMock
+from datetime import date as _date, datetime as _datetime, time as _time, timezone as _timezone
+from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo as _ZoneInfo, ZoneInfoNotFoundError as _ZoneInfoNotFoundError
 
 
 # ---------------------------------------------------------------------------
@@ -79,6 +81,7 @@ class _MockDataUpdateCoordinator:
         self.data = None
         self.hass = hass
         self.last_update_success = True
+        self._listeners = []
 
     async def async_request_refresh(self):
         pass
@@ -93,7 +96,17 @@ class _MockDataUpdateCoordinator:
             self.last_update_success = True
 
     def async_add_listener(self, func):
-        return lambda: None
+        self._listeners.append(func)
+
+        def _remove():
+            if func in self._listeners:
+                self._listeners.remove(func)
+
+        return _remove
+
+    def async_update_listeners(self):
+        for listener in list(self._listeners):
+            listener()
 
 
 class _MockUpdateFailed(Exception):
@@ -134,6 +147,8 @@ class _MockSensorDeviceClass:
 
 class _MockSensorStateClass:
     MEASUREMENT = "measurement"
+    TOTAL = "total"
+    TOTAL_INCREASING = "total_increasing"
 
 
 @_dataclass(frozen=True)
@@ -278,6 +293,53 @@ def _mock_callback(f):  # type: ignore[no-untyped-def]
 
 _core_mod.callback = _mock_callback
 
+# Realitätsnaher Stub für homeassistant.util.dt (inkl. Zeitzonen-Verhalten
+# von start_of_local_day wie im echten Home Assistant).
+try:
+    _DEFAULT_TZ = _ZoneInfo("Europe/Vienna")
+except _ZoneInfoNotFoundError:  # pragma: no cover
+    _DEFAULT_TZ = _timezone.utc
+
+_dt_mod = types.ModuleType("homeassistant.util.dt")
+_dt_mod.DEFAULT_TIME_ZONE = _DEFAULT_TZ
+_dt_mod.UTC = _timezone.utc
+
+
+def _dt_utcnow() -> _datetime:
+    return _datetime.now(_timezone.utc)
+
+
+def _dt_now(time_zone=None) -> _datetime:
+    return _datetime.now(time_zone or _dt_mod.DEFAULT_TIME_ZONE)
+
+
+def _dt_as_local(dattim: _datetime) -> _datetime:
+    if dattim.tzinfo == _dt_mod.DEFAULT_TIME_ZONE:
+        return dattim
+    return dattim.astimezone(_dt_mod.DEFAULT_TIME_ZONE)
+
+
+def _dt_start_of_local_day(dt_or_d: _date | _datetime | None = None) -> _datetime:
+    """Spiegelt homeassistant.util.dt.start_of_local_day exakt wider:
+    übernimmt bei einem datetime-Objekt dessen .date() OHNE automatische
+    Konvertierung in die lokale Zeitzone."""
+    if dt_or_d is None:
+        day = _dt_now().date()
+    elif isinstance(dt_or_d, _datetime):
+        day = dt_or_d.date()
+    else:
+        day = dt_or_d
+    return _datetime.combine(day, _time(), tzinfo=_dt_mod.DEFAULT_TIME_ZONE)
+
+
+_dt_mod.utcnow = _dt_utcnow
+_dt_mod.now = _dt_now
+_dt_mod.as_local = _dt_as_local
+_dt_mod.start_of_local_day = _dt_start_of_local_day
+
+_util_mod = types.ModuleType("homeassistant.util")
+_util_mod.dt = _dt_mod
+
 sys.modules.update(
     {
         "homeassistant": _ha_mod,
@@ -298,14 +360,16 @@ sys.modules.update(
         "homeassistant.helpers.update_coordinator": _coordinator_mod,
         "homeassistant.helpers.selector": _selector_mod,
         "homeassistant.helpers.entity_registry": MagicMock(),
+        "homeassistant.util": _util_mod,
+        "homeassistant.util.dt": _dt_mod,
         "voluptuous": MagicMock(),
     }
 )
 
 # Pre-import integration modules so class definitions run with the correct
 # sys.modules state, before test files trigger their own imports.
-from custom_components.geosphere_austria_plus import weather as _weather_module  # noqa: E402
-from custom_components.geosphere_austria_plus import config_flow as _config_flow_module  # noqa: E402
+from custom_components.geosphere_austria_plus import weather as _weather_module  # noqa: E402, F401
+from custom_components.geosphere_austria_plus import config_flow as _config_flow_module  # noqa: E402, F401
 from custom_components.geosphere_austria_plus import coordinator as _coordinator_module  # noqa: E402
 
 # Production code uses module-level `async_call_later(hass, delay, cb)` from

@@ -18,7 +18,7 @@ Custom Integration für Home Assistant mit vollständiger **Wetterbedingungen (C
 
 | Feature | Status |
 |---|---|
-| **13 TAWES-Sensoren** (Temperatur, Feuchte, Druck, Wind, Strahlung, Bodentemperatur, …) | ✅ |
+| **14 TAWES-Sensoren** (Temperatur, Feuchte, Druck, Wind, Niederschlag heute, Strahlung, Bodentemperatur, …) | ✅ |
 | **Wetterbedingungen (condition)** inkl. Gewitter-Erkennung über GeoSphere-Symbolcode | ✅ |
 | **Stündliche Vorhersage (hourly forecast, 48 h)** mit Solarstrahlung, Schneefallgrenze, CAPE, Böen | ✅ |
 | **Tägliche Vorhersage** (2–3 Tage GeoSphere, optional 3–14 Tage via Open-Meteo-Verlängerung) | ✅ |
@@ -31,7 +31,7 @@ Custom Integration für Home Assistant mit vollständiger **Wetterbedingungen (C
 
 ### TAWES-Sensoren
 
-Die Integration fragt die TAWES-Station alle **10 Minuten** ab – dieselbe Anfrage, die auch die aktuellen Wetterbedingungen liefert. Weil die Rohdaten damit ohnehin vorhanden sind, werden sie als **13 einzelne Sensor-Entitäten** direkt im Gerät exponiert, ohne einen einzigen zusätzlichen API-Call:
+Die Integration fragt die TAWES-Station alle **10 Minuten** ab – 13 aktuelle Messwerte stammen aus derselben Anfrage, die auch die aktuellen Wetterbedingungen liefert. Zusätzlich berechnet der Sensor **Niederschlag heute** (`precipitation_today`) die Tagessumme seit lokaler Mitternacht über einen eigenen leichtgewichtigen Abruf des historischen TAWES-Datensatzes (ebenfalls alle 10 Minuten), sodass auch Werte während eines Neustarts von Home Assistant oder eines kurzen API-Ausfalls nachträglich mitgezählt werden:
 
 | Sensor | Parameter | Einheit |
 |---|---|---|
@@ -44,12 +44,15 @@ Die Integration fragt die TAWES-Station alle **10 Minuten** ab – dieselbe Anfr
 | Pressure | P | hPa |
 | Pressure (Reduced) | PRED | hPa |
 | Precipitation | RR | mm |
+| **Precipitation Today** | **RR (historisch seit 00:00)** | **mm** |
 | Sunshine Duration | SO | s / 10 min |
 | Snow Height | SCHNEE | cm |
 | Global Radiation | GLOW | W/m² |
 | **Soil Temperature (10 cm)** | **TB1** | **°C** |
 
 Alle Sensoren teilen sich dasselbe Gerät (Wetterstation) mit der Wetterentität und stehen sofort in Automationen, Dashboards und dem Energiemanagement zur Verfügung.
+
+> **Hinweis zu „Niederschlag heute“:** Die Tagessumme wird **am Standort der konfigurierten TAWES-Station** gemessen, nicht an den konfigurierten Koordinaten. Bei großflächigem Landregen ist das meist eine gute Näherung; bei lokalen Schauern und Gewittern kann die Regenmenge durch Entfernung und Höhenunterschied zur Station deutlich abweichen. Zwischen `00:00` und dem ersten `00:10`-Messwert (~`00:12`) zeigt der Sensor `unknown`. Einzelne kurze Messlücken (< 60 min) innerhalb des Tages werden übersprungen; bleiben gültige Messwerte länger als 60 Minuten aus, wechselt der Sensor auf *„nicht verfügbar“*, statt einen veralteten Stand einzufrieren.
 
 > Die TAWES-Station ist optional. Ohne Station werden Temperatur, Feuchte, Windgeschwindigkeit, Windrichtung, Böen, Luftdruck und Niederschlag aus dem ersten Vorhersagepunkt des gewählten Modells abgeleitet. Der Taupunkt hat kein Modell-Äquivalent und bleibt in diesem Fall leer.
 
@@ -111,6 +114,8 @@ Es können auch **0 Modelle** gewählt werden – in diesem Fall wird keine Wett
 | Luftqualität | Luftqualitäts-Sensoren aktivieren | ✅ (Standard) |
 | Open-Meteo-Verlängerung | Tagesvorhersage über GeoSphere hinaus verlängern | ❌ (opt-in) |
 | Tage Open-Meteo | Anzahl Tage im Daily-Forecast (3–14) | 7 |
+| Angleichung an Messung | Temperaturvorhersage an eine aktuelle Messung angleichen (experimentell, siehe unten) | ❌ (opt-in) |
+| Eigener Außensensor | Temperatursensor aus Home Assistant als Referenz für die Angleichung (optional) | `sensor.aussen_temperatur` |
 
 Pro Standort wird **ein Gerät** angelegt. Jedes gewählte Vorhersagemodell erscheint als eigene Wetterentität darunter; die TAWES-Sensoren (sofern Station gewählt), der Warnungs-Sensor und die Luftqualitäts-Sensoren werden einmalig pro Gerät angelegt.
 
@@ -185,6 +190,29 @@ Zusätzlich zu den HA-Standardfeldern (Temperatur, Niederschlag, Wind, Böen, Lu
 - **`cape`** quantifiziert das Gewitterpotenzial. Werte >1000 J/kg deuten auf Gewitter hin, >2500 auf schwere Gewitter. Im Tagesforecast wird das Tagesmaximum geliefert.
 - **`uv_index`** ist das WMO-UV-Tagesmaximum. Wird nur befüllt, wenn die Open-Meteo-Verlängerung aktiviert ist, und nur für die Tage, die Open-Meteo abdeckt (d. h. nach Ablauf der GeoSphere-Daten). Zusätzlich werden für diese Tage die HA-Standardfelder `apparent_temperature`, `dew_point`, `cloud_coverage`, `pressure`, `precipitation_probability` aus Open-Meteo befüllt. `cloud_coverage` ist dabei wie bei den GeoSphere-Tagen das Mittel über die Tagstunden (6 bis 21 Uhr Ortszeit), damit die Werte an der Grenze zwischen beiden Quellen vergleichbar bleiben.
 
+### Angleichung an eine Messung (experimentell)
+
+Wettermodelle liegen bei bestimmten Lagen mehrere Grad neben der Messung. Typisch sind Inversionen und Hochnebel im Winter: Am 05.12.2026 rechnete NWP für St. Pölten −6,5 °C, gemessen wurden −2,4 °C. Mit der Option **Angleichung an Messung** verschiebt die Integration die stündliche Temperaturvorhersage um den aktuellen Unterschied zwischen Messung und Modell:
+
+- **Referenz:** Ist ein **eigener Außensensor** gewählt und liefert er einen gültigen Wert, wird er verwendet. Gültig heißt: eine Zahl zwischen −50 und 50 °C (°F wird umgerechnet), höchstens 2 Stunden alt. Die Grenze ist großzügig, weil viele Sensoren nur bei einer Änderung melden und die Temperatur bei Nebel lange gleich bleibt. Sonst dient die **TAWES-Station** als Referenz, sofern eine gewählt ist. Fehlt dort einmal ein Messwert, gilt der letzte Versatz noch 30 Minuten weiter. Ohne gültige Referenz bleibt die Vorhersage unverändert.
+- **Versatz:** Beim eigenen Sensor ist es Messung − Modell am Standort. Bei TAWES wird der Versatz am **Stationspunkt** bestimmt (`TL` gegen das Modell dort) und auf die Vorhersage am Standort addiert. So bleibt der Unterschied erhalten, den das Modell zwischen Station und Standort rechnet, etwa durch Höhe oder Stadtlage. Der Versatz ist auf ±10 °C begrenzt.
+- **Abklingen:** Der Versatz wirkt mit dem Gewicht exp(−Vorlauf / 12 h): nach 12 h noch zu rund 37 %, nach 24 h zu rund 14 %. Weiter hinten folgt die Vorhersage wieder dem Modell.
+- **Wirkung:** Betroffen ist nur die Temperatur (`temperature`) der stündlichen Vorhersage aller Modelle und damit auch Min/Max der Tagesvorhersage. Taupunkt, Luftfeuchte und die aktuelle Temperatur der Entität bleiben unverändert, die Open-Meteo-Tage ebenso. Ändert sich der eigene Sensor, wird die Vorhersage höchstens alle 10 Minuten neu an Karten gesendet.
+
+Grundlage ist das Forecast-Log in `tools/forecast_log` mit 658 NWP-Läufen an 25 Stationen (25.10. bis 05.12.2026). Im Flachland liegt das rohe NWP im Mittel 1,1 °C zu kalt. Der typische Fehler (RMSE) sinkt mit der Angleichung deutlich:
+
+| Vorlauf | Modell direkt | angeglichen |
+|---|---|---|
+| 0–30 min | 2,6 °C | 0,3 °C |
+| 1–2 h | 2,5 °C | 0,9 °C |
+| 3–6 h | 2,6 °C | 1,9 °C |
+
+Bis 6 h Vorlauf schnitten Zeitkonstanten zwischen 12 und 24 h am besten ab. Die Zeitkonstante kann sich mit mehr Daten noch ändern, die Funktion ist deshalb als experimentell markiert.
+
+> **Hinweis zum eigenen Sensor:** Der Sensor muss im Schatten hängen, am besten mit Strahlungsschutz und mit Abstand zur Hauswand. Bekommt er Sonne ab oder hängt er an einer warmen Wand, verfälscht er die Vorhersage für Stunden.
+
+Die Diagnose der Integration zeigt je Wetterentität die verwendete Referenz, den Versatz, den Messzeitpunkt und den Modellwert.
+
 ---
 
 ## Robustheit gegen API-Ausfälle
@@ -196,6 +224,7 @@ Der Cache gilt nur begrenzt. Ist der letzte erfolgreiche Abruf älter als die Gr
 | Datenquelle | Höchstalter des Caches |
 |---|---|
 | TAWES (aktuelle Messwerte) | **60 min** |
+| TAWES (Niederschlag heute) | **60 min** (und nie über Mitternacht hinweg) |
 | Wetterwarnungen | **2 h** |
 | Vorhersage (Nowcast) | **2 h** |
 | Luftqualität | **6 h** |
@@ -221,6 +250,7 @@ Die Integration ist ein reines **Cloud-Polling**-Modul — sie hält keine offen
 | Datenquelle | Intervall | Wann sinnvoll |
 |---|---|---|
 | TAWES (aktuelle Messwerte) | **10 Minuten** | Stationsdaten ändern sich nicht häufiger |
+| TAWES (Niederschlag heute) | **10 Minuten** | Summiert 10-Minuten-Werte (`RR`) seit lokaler Mitternacht |
 | NWP/Ensemble/Nowcast (Vorhersage) | **60 Minuten** | NWP/Ensemble rechnen alle 3 h neu, Nowcast häufiger |
 | Wetterwarnungen | **15 Minuten** | Reaktiver Push für neue Warnungen ist nicht verfügbar |
 | Luftqualität (chem-v2-1h-3km) | **60 Minuten** | Modell publiziert stündlich |
@@ -291,7 +321,8 @@ automation:
 - **Geltungsbereich:** Die Integration ist für Standorte in Österreich gedacht.
 - **Nowcast hat kein Daily-Forecast:** Das Nowcast-Modell liefert nur 2–3 h Voraus — die Entität exponiert daher nur die stündliche Vorhersage, kein `forecast.daily`.
 - **Ensemble liefert kein Wettersymbol:** Ohne `sy` wird die Condition im Ensemble aus Bewölkung, Niederschlag und Wind abgeleitet; Gewitter (`lightning-rainy`) werden daher nur vom NWP-Modell erkannt.
-- **API-Rate-Limits:** Die GeoSphere-API erlaubt 5 Anfragen pro Sekunde und 240 pro Stunde und nennt beide Grenzen in jedem Antwort-Header. Ein Standort mit Station, einem Vorhersagemodell und Luftqualität verursacht rund 8 Anfragen pro Stunde; jedes weitere Modell eine zusätzliche.
+- **Niederschlag heute (Standort & Langzeitstatistiken):** Der Sensor misst am Standort der gewählten TAWES-Station (nicht an den konfigurierten Koordinaten). Abgeleitete Wochen- oder Monatsstatistiken in Home Assistant sind systembedingt nicht vollständig: Niederschlag nach dem letzten erfolgreichen Abruf vor Mitternacht (typischerweise 10–20 Minuten, bei API-Ausfällen auch mehr) fehlt in der Tages-Endsumme.
+- **API-Rate-Limits:** Die GeoSphere-API erlaubt 5 Anfragen pro Sekunde und 240 pro Stunde und nennt beide Grenzen in jedem Antwort-Header. Ein Standort mit Station (inkl. Tagessumme), einem Vorhersagemodell und Luftqualität verursacht rund 14 Anfragen pro Stunde; jedes weitere Modell eine zusätzliche.
 - **Warnungs-API ist deutsch-only:** Die Warntexte aus `warnungen.zamg.at` sind ausschließlich deutsch.
 
 ---

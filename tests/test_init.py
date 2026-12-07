@@ -18,6 +18,7 @@ from custom_components.geosphere_austria_plus.const import (
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
     DATA_CURRENT,
+    DATA_PRECIPITATION_TODAY,
     DATA_OPEN_METEO_DAILY,
     DOMAIN,
     DEFAULT_FORECAST_MODEL,
@@ -418,6 +419,7 @@ class TestOpenMeteoCoordinatorConditional:
 
 _OPTIONAL_SOURCES = [
     ("GeoSphereCurrentCoordinator", DATA_CURRENT, {CONF_STATION_ID: "11035"}),
+    ("GeoSpherePrecipitationTodayCoordinator", DATA_PRECIPITATION_TODAY, {CONF_STATION_ID: "11035"}),
     ("GeoSphereWarningsCoordinator", DATA_WARNINGS, {CONF_ENABLE_WARNINGS: True}),
     ("GeoSphereAirQualityCoordinator", DATA_AIR_QUALITY, {CONF_ENABLE_AIR_QUALITY: True}),
     ("GeoSphereOpenMeteoDailyCoordinator", DATA_OPEN_METEO_DAILY, {CONF_ENABLE_OPEN_METEO: True}),
@@ -471,6 +473,24 @@ class TestFirstRefreshFailure:
 
         assert "nicht verfügbar" not in caplog.text
 
+    async def test_alignment_registers_station_retry_on_tawes_updates(self):
+        """Mit Angleichung und Station holt jedes TAWES-Update fehlende Stationsreihen nach (#92)."""
+        entry = _make_entry(
+            data={**_BASE_DATA, CONF_STATION_ID: "11035", "forecast_alignment": True}
+        )
+        hass = _make_hass()
+        await self._setup(hass, entry)
+        current = hass.data[DOMAIN][entry.entry_id][DATA_CURRENT]
+        current.async_add_listener.assert_called_once()
+        entry.async_on_unload.assert_any_call(current.async_add_listener.return_value)
+
+    async def test_no_station_retry_listener_without_alignment(self):
+        entry = _make_entry(data={**_BASE_DATA, CONF_STATION_ID: "11035"})
+        hass = _make_hass()
+        await self._setup(hass, entry)
+        current = hass.data[DOMAIN][entry.entry_id][DATA_CURRENT]
+        current.async_add_listener.assert_not_called()
+
     async def test_real_open_meteo_coordinator_fetches_during_setup(self):
         """Ohne Klassen-Mock: Die Einrichtung muss den ersten Abruf wirklich ausführen.
 
@@ -520,6 +540,56 @@ class TestFirstRefreshFailure:
             from custom_components.geosphere_austria_plus import async_setup_entry
             await async_setup_entry(hass, entry)
 
+    async def test_failed_forecast_setup_does_not_leak_midnight_timer(self):
+        """Scheitert der Forecast-Erstabruf, darf kein Mitternachts-Timer gestartet werden."""
+        entry = _make_entry(data={
+            **_BASE_DATA,
+            CONF_STATION_ID: "11035",
+            CONF_ENABLE_WARNINGS: False,
+            CONF_ENABLE_AIR_QUALITY: False,
+        })
+        hass = _make_hass()
+        precip_mock = _make_coordinator_mock()
+
+        with (
+            patch(f"{_PATCH_BASE}.GeoSphereCurrentCoordinator", return_value=_make_coordinator_mock()),
+            patch(f"{_PATCH_BASE}.GeoSpherePrecipitationTodayCoordinator", return_value=precip_mock),
+            patch(
+                f"{_PATCH_BASE}.GeoSphereForecastCoordinator",
+                return_value=_make_coordinator_mock(raises=True),
+            ),
+            patch(f"{_PATCH_BASE}.er"),
+            pytest.raises(Exception, match="API down"),
+        ):
+            from custom_components.geosphere_austria_plus import async_setup_entry
+            await async_setup_entry(hass, entry)
+
+        precip_mock.start_midnight_listener.assert_not_called()
+
+    async def test_successful_setup_starts_midnight_timer_and_registers_unload(self):
+        entry = _make_entry(data={
+            **_BASE_DATA,
+            CONF_STATION_ID: "11035",
+            CONF_ENABLE_WARNINGS: False,
+            CONF_ENABLE_AIR_QUALITY: False,
+        })
+        hass = _make_hass()
+        precip_mock = _make_coordinator_mock()
+
+        with (
+            patch(f"{_PATCH_BASE}.GeoSphereCurrentCoordinator", return_value=_make_coordinator_mock()),
+            patch(f"{_PATCH_BASE}.GeoSpherePrecipitationTodayCoordinator", return_value=precip_mock),
+            patch(f"{_PATCH_BASE}.GeoSphereForecastCoordinator", return_value=_make_coordinator_mock()),
+            patch(f"{_PATCH_BASE}.er") as mock_er,
+        ):
+            mock_er.async_entries_for_config_entry.return_value = []
+            from custom_components.geosphere_austria_plus import async_setup_entry
+            await async_setup_entry(hass, entry)
+
+        precip_mock.start_midnight_listener.assert_called_once()
+        unload_callbacks = [c.args[0] for c in entry.async_on_unload.call_args_list]
+        assert precip_mock.cancel_midnight_listener in unload_callbacks
+
     @staticmethod
     def _forward_to_sensor_platform(hass):
         """Lässt async_forward_entry_setups die echte Sensor-Plattform einrichten."""
@@ -557,6 +627,42 @@ class TestFirstRefreshFailure:
         self._forward_to_sensor_platform(hass)
         registered = MagicMock()
         registered.unique_id = f"geosphere_plus_{entry.entry_id}_temperature"
+
+        _, registry = await self._setup(hass, entry, registered=[registered])
+
+        registry.async_remove.assert_called_once_with(registered.entity_id)
+
+    async def test_precipitation_today_entity_survives_failed_first_refresh(self):
+        entry = _make_entry(data={
+            **_BASE_DATA,
+            CONF_STATION_ID: "11035",
+            CONF_ENABLE_WARNINGS: False,
+            CONF_ENABLE_AIR_QUALITY: False,
+        })
+        hass = _make_hass()
+        self._forward_to_sensor_platform(hass)
+        registered = MagicMock()
+        registered.unique_id = f"geosphere_plus_{entry.entry_id}_precipitation_today"
+
+        _, registry = await self._setup(
+            hass,
+            entry,
+            failing_class="GeoSpherePrecipitationTodayCoordinator",
+            registered=[registered],
+        )
+
+        registry.async_remove.assert_not_called()
+
+    async def test_precipitation_today_entity_removed_when_station_deselected(self):
+        entry = _make_entry(data={
+            **_BASE_DATA,
+            CONF_ENABLE_WARNINGS: False,
+            CONF_ENABLE_AIR_QUALITY: False,
+        })
+        hass = _make_hass()
+        self._forward_to_sensor_platform(hass)
+        registered = MagicMock()
+        registered.unique_id = f"geosphere_plus_{entry.entry_id}_precipitation_today"
 
         _, registry = await self._setup(hass, entry, registered=[registered])
 
@@ -612,6 +718,22 @@ class TestAsyncUnloadEntry:
 
         top_coord._cancel_pending_retry.assert_called_once()
         nested_coord._cancel_pending_retry.assert_called_once()
+
+    async def test_unload_cancels_midnight_listener(self):
+        entry = _make_entry(data=_BASE_DATA)
+        hass = _make_hass()
+        precip_coord = MagicMock()
+        precip_coord._cancel_pending_retry = MagicMock()
+        precip_coord.cancel_midnight_listener = MagicMock()
+
+        hass.data = {DOMAIN: {entry.entry_id: {DATA_PRECIPITATION_TODAY: precip_coord}}}
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+
+        from custom_components.geosphere_austria_plus import async_unload_entry
+        await async_unload_entry(hass, entry)
+
+        precip_coord._cancel_pending_retry.assert_called_once()
+        precip_coord.cancel_midnight_listener.assert_called_once()
 
 
 class TestDeprecationIssue:

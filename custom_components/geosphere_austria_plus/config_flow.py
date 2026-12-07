@@ -6,10 +6,12 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.config_entries import ConfigEntry, ConfigFlowResult
+from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
+    EntitySelector,
+    EntitySelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -34,6 +36,8 @@ from .const import (
     CONF_ENABLE_AIR_QUALITY,
     CONF_ENABLE_OPEN_METEO,
     CONF_OPEN_METEO_FORECAST_DAYS,
+    CONF_FORECAST_ALIGNMENT,
+    CONF_REFERENCE_SENSOR,
     FORECAST_MODELS,
     DEFAULT_FORECAST_MODEL,
     FORECAST_MODEL_LABELS,
@@ -53,6 +57,30 @@ def _station_options(stations: list[dict[str, Any]]) -> list[SelectOptionDict]:
         SelectOptionDict(value=s["id"], label=f"{s['name']} ({s['id']})")
         for s in sorted(stations, key=lambda x: x["name"])
     ]
+
+
+def _alignment_schema(enable_alignment: bool, reference_sensor: str | None) -> dict[Any, Any]:
+    """Felder der experimentellen Angleichung (#92) für beide Schemas.
+
+    Der Sensor nutzt suggested_value statt default, damit man ihn wieder
+    leeren kann (ein Default würde beim Leeren erneut eingesetzt).
+    """
+    return {
+        vol.Optional(CONF_FORECAST_ALIGNMENT, default=enable_alignment): BooleanSelector(),
+        vol.Optional(
+            CONF_REFERENCE_SENSOR,
+            description={"suggested_value": reference_sensor},
+        ): EntitySelector(
+            EntitySelectorConfig(domain="sensor", device_class="temperature")
+        ),
+    }
+
+
+def _parse_alignment_input(user_input: dict[str, Any]) -> dict[str, Any]:
+    return {
+        CONF_FORECAST_ALIGNMENT: bool(user_input.get(CONF_FORECAST_ALIGNMENT, False)),
+        CONF_REFERENCE_SENSOR: user_input.get(CONF_REFERENCE_SENSOR) or None,
+    }
 
 
 def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str, Any]:
@@ -81,6 +109,7 @@ def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str
         CONF_OPEN_METEO_FORECAST_DAYS: int(
             user_input.get(CONF_OPEN_METEO_FORECAST_DAYS, OPEN_METEO_FORECAST_DAYS_DEFAULT)
         ),
+        **_parse_alignment_input(user_input),
     }
 
 
@@ -126,6 +155,7 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
                 CONF_ENABLE_AIR_QUALITY: enable_air_quality,
                 CONF_ENABLE_OPEN_METEO: enable_open_meteo,
                 CONF_OPEN_METEO_FORECAST_DAYS: open_meteo_forecast_days,
+                **_parse_alignment_input(user_input),
             })
 
         # Aktuelle Werte — Options haben Vorrang vor Data
@@ -173,10 +203,20 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
             self.config_entry.data.get(CONF_OPEN_METEO_FORECAST_DAYS, OPEN_METEO_FORECAST_DAYS_DEFAULT),
         ))
 
+        current_alignment: bool = self.config_entry.options.get(
+            CONF_FORECAST_ALIGNMENT,
+            self.config_entry.data.get(CONF_FORECAST_ALIGNMENT, False),
+        )
+        current_reference: str | None = self.config_entry.options.get(
+            CONF_REFERENCE_SENSOR,
+            self.config_entry.data.get(CONF_REFERENCE_SENSOR),
+        )
+
         schema = self._build_schema(
             current_name, current_lat, current_lon, current_station,
             current_models, current_enable_warnings, current_enable_air_quality,
             current_enable_open_meteo, current_om_forecast_days,
+            current_alignment, current_reference,
         )
         return self.async_show_form(step_id="init", data_schema=schema)
 
@@ -191,6 +231,8 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
         enable_air_quality: bool = True,
         enable_open_meteo: bool = False,
         open_meteo_forecast_days: int = OPEN_METEO_FORECAST_DAYS_DEFAULT,
+        enable_alignment: bool = False,
+        reference_sensor: str | None = None,
     ) -> vol.Schema:
         station_field: Any
         if self._stations:
@@ -237,6 +279,7 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
                     mode=NumberSelectorMode.SLIDER,
                 )
             ),
+            **_alignment_schema(enable_alignment, reference_sensor),
         })
 
 
@@ -298,6 +341,19 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             new_unique = f"{round(data[CONF_LATITUDE], 5)}_{round(data[CONF_LONGITUDE], 5)}"
             await self.async_set_unique_id(new_unique)
             self._abort_if_unique_id_mismatch(reason="reconfigure_unique_id_mismatch")
+            # Überall haben Options Vorrang vor Data. Hat der Options-Flow
+            # schon Werte gespeichert, müssen sie mitgezogen werden, sonst
+            # bliebe die Rekonfiguration wirkungslos.
+            if entry.options:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data=data,
+                    title=data[CONF_NAME],
+                    options={
+                        **entry.options,
+                        **{k: v for k, v in data.items() if k in entry.options},
+                    },
+                )
             return self.async_update_reload_and_abort(
                 entry, data=data, title=data[CONF_NAME]
             )
@@ -331,6 +387,8 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             _current(CONF_ENABLE_AIR_QUALITY, True),
             _current(CONF_ENABLE_OPEN_METEO, False),
             int(_current(CONF_OPEN_METEO_FORECAST_DAYS, OPEN_METEO_FORECAST_DAYS_DEFAULT)),
+            bool(_current(CONF_FORECAST_ALIGNMENT, False)),
+            _current(CONF_REFERENCE_SENSOR, None),
         )
 
     def _build_schema(self) -> vol.Schema:
@@ -355,6 +413,8 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         enable_air_quality: bool,
         enable_open_meteo: bool,
         open_meteo_forecast_days: int,
+        enable_alignment: bool = False,
+        reference_sensor: str | None = None,
     ) -> vol.Schema:
         """Gemeinsame Schema-Konstruktion für user- und reconfigure-Step."""
         station_field: Any
@@ -402,4 +462,5 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     mode=NumberSelectorMode.SLIDER,
                 )
             ),
+            **_alignment_schema(enable_alignment, reference_sensor),
         })

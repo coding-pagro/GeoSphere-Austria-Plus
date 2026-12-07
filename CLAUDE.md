@@ -15,17 +15,18 @@ All integration code lives in `custom_components/geosphere_austria_plus/`.
 ### Data Flow
 
 1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings and air quality in `config_flow.py`
-2. `__init__.py` creates up to five coordinator kinds (current, forecast×N, warnings, air quality, Open-Meteo) and registers the weather entity plus sensors
+2. `__init__.py` creates up to six coordinator kinds (current, precipitation_today, forecast×N, warnings, air quality, Open-Meteo) and registers the weather entity plus sensors
 3. **`GeoSphereCurrentCoordinator`** (`coordinator.py`) — fetches real-time TAWES station data every **10 minutes**. Optional; only created if a station is configured.
-4. **`GeoSphereForecastCoordinator`** (`coordinator.py`) — fetches forecast data for the configured coordinates every **60 minutes**. One instance per selected model (NWP / Ensemble / Nowcast).
-5. **`GeoSphereWarningsCoordinator`** (`coordinator.py`) — fetches active weather warnings every **15 minutes** from `warnungen.zamg.at`.
-6. **`GeoSphereAirQualityCoordinator`** (`coordinator.py`) — fetches the chemical-forecast model (`chem-v2-1h-3km`) every **60 minutes** for NO₂, O₃, PM10, PM2.5.
-7. **`GeoSphereWeatherEntity`** (`weather.py`) — derives HA weather conditions from TAWES data (or first forecast point as fallback) and builds hourly/daily forecast objects.
-8. **`TawesSensor`** / **`AirQualitySensor`** / **`AirQualityIndexSensor`** / **`GeoSphereWarningSensor`** (`sensor.py`) — register one HA sensor entity per relevant data point.
+4. **`GeoSpherePrecipitationTodayCoordinator`** (`coordinator.py`) — fetches historical 10-minute TAWES `RR` readings since local midnight every **10 minutes** to compute daily precipitation totals (`state_class=TOTAL` + `last_reset`). Optional; only created if a station is configured. Rejects yesterday's cache across midnight, marks stale readings (> 60 min) as unavailable, and triggers a local midnight listener so yesterday's total never lingers after `00:00`.
+5. **`GeoSphereForecastCoordinator`** (`coordinator.py`) — fetches forecast data for the configured coordinates every **60 minutes**. One instance per selected model (NWP / Ensemble / Nowcast).
+6. **`GeoSphereWarningsCoordinator`** (`coordinator.py`) — fetches active weather warnings every **15 minutes** from `warnungen.zamg.at`.
+7. **`GeoSphereAirQualityCoordinator`** (`coordinator.py`) — fetches the chemical-forecast model (`chem-v2-1h-3km`) every **60 minutes** for NO₂, O₃, PM10, PM2.5.
+8. **`GeoSphereWeatherEntity`** (`weather.py`) — derives HA weather conditions from TAWES data (or first forecast point as fallback) and builds hourly/daily forecast objects.
+9. **`TawesSensor`** / **`GeoSpherePrecipitationTodaySensor`** / **`AirQualitySensor`** / **`AirQualityIndexSensor`** / **`GeoSphereWarningSensor`** (`sensor.py`) — register one HA sensor entity per relevant data point.
 
 ### Resilience layer
 
-All five coordinator classes inherit a `_RetryMixin` that:
+All six coordinator classes inherit a `_RetryMixin` that:
 - caches the last-known-good response (`_last_good_data`) so sensors stay at their previous values instead of going `unavailable` on transient API errors
 - serves that cache only up to a per-source maximum age (`*_MAX_CACHE_AGE` in `const.py`: TAWES 60 min, warnings 2 h, Nowcast 2 h, air quality 6 h, NWP/Ensemble 6 h, Open-Meteo 24 h, counted from `_last_good_time`); past it `_retry_on_failure` returns None, the coordinator raises `UpdateFailed` and its entities go `unavailable`. `coordinator.data` still holds the old value then, so the weather entity reads TAWES, Open-Meteo and forecast data only through `_valid_data` (checks `last_update_success`) and returns `None` from `async_forecast_hourly`/`async_forecast_daily` when its primary coordinator failed. The warning sensor drops warnings whose `end` has passed, the air-quality sensors return None once the series has no current step (index cache keyed by data object and hour)
 - on failure, schedules an accelerated retry on a Fibonacci backoff: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (capped at 30 min)
@@ -38,13 +39,23 @@ Optional sources (TAWES, warnings, air quality, Open-Meteo) keep their coordinat
 | File | Responsibility |
 |------|---------------|
 | `api.py` | Async aiohttp client. Handles three forecast models (NWP, Ensemble, Nowcast), parameter normalisation to internal names/units (`_normalize_v2_params`, `_normalize_nowcast_params`), and 400-error retry with parameter-removal fallback when an API model rejects an unknown parameter. |
-| `coordinator.py` | Five `DataUpdateCoordinator` subclasses + `_RetryMixin` (Fibonacci-backoff retry on transient failures). |
+| `coordinator.py` | Six `DataUpdateCoordinator` subclasses + `_RetryMixin` (Fibonacci-backoff retry on transient failures). |
 | `weather.py` | `WeatherEntity`, condition logic (TAWES + symbol-code `sy`), hourly/daily forecast building, snowlmt/cape/solar_irradiance forecast attributes. |
-| `sensor.py` | TAWES sensors (13 of them, including `soil_temperature_10cm`; TAWES names gust `FFX` and snow depth `SCHNEE` — `FX`/`SH` do not exist), air-quality sensors, AQI aggregation, warning-level sensor with all-warnings attributes. |
+| `sensor.py` | 13 raw TAWES sensors (including `soil_temperature_10cm`; TAWES names gust `FFX` and snow depth `SCHNEE` — `FX`/`SH` do not exist), `GeoSpherePrecipitationTodaySensor` (daily `RR` total since local midnight), air-quality sensors, AQI aggregation, warning-level sensor with all-warnings attributes. |
 | `config_flow.py` | Config UI, options flow, station validation. |
 | `const.py` | API endpoints, parameter lists for each model, ensemble→NWP normalisation map, AQI breakpoints, condition thresholds, polling intervals. |
 | `precipitation_phase.py` | Pure (HA-free) psychrometric wet-bulb temperature and the snow/sleet/rain thresholds for the current condition. |
 | `daily_window.py` | `in_daily_window`: the 6–21 h local-solar window that daily aggregation uses for both GeoSphere days and Open-Meteo tail days (cloud cover is the window mean on both sides). |
+| `forecast_alignment.py` | Pure (HA-free) helpers for the experimental temperature alignment (#92): `temperature_series`, `interpolate`, `compute_alignment` (offset clamped to `ALIGNMENT_MAX_OFFSET`), `decay_weight`, `apply_alignment`. |
+
+### Forecast alignment (experimental, #92)
+
+Off by default (`CONF_FORECAST_ALIGNMENT`). When on, `GeoSphereWeatherEntity._aligned_forecast()` feeds `_build_hourly_forecasts` and `_build_daily_forecasts` (the current condition and `_first_forecast_entry` stay raw). The reference is picked in `current_alignment()`:
+1. own HA sensor (`CONF_REFERENCE_SENSOR`) if valid: numeric, −50..50 °C (°F/K converted), `last_reported` ≤ `ALIGNMENT_SENSOR_MAX_AGE` (120 min, since many sensors only report on change); the state counts as the value of now, so the offset is taken against the model at the configured location at the current time
+2. else TAWES `TL` at `_time` (set by `_parse_station_geojson` from the response's last timestamp), only through `_valid_data`; offset against `GeoSphereForecastCoordinator.station_forecast`, the same model fetched at the station point in parallel with the home request (`station_point` getter passed from `__init__.py`; reuses the home series when the station is within `ALIGNMENT_SAME_POINT_DEG`; on any failure the previous series stays and `_station_forecast_stale` is set; a TAWES-update listener from `__init__.py` then calls `async_retry_station_forecast` instead of waiting for the next hourly poll). If one TAWES cycle yields no offset, the last one is held for `ALIGNMENT_TAWES_HOLD` minutes from its measurement time
+3. else no alignment
+
+The offset is added to `t2m` with weight exp(−lead / `ALIGNMENT_TAU_HOURS`). A measurement up to `ALIGNMENT_EDGE_TOLERANCE` before the first forecast step uses the edge value. With alignment on, TAWES updates go through `_handle_secondary_update`; sensor changes push forecasts at most every `ALIGNMENT_PUSH_INTERVAL` minutes (trailing push via `async_call_later`). `async_setup_entry` in `weather.py` stores the entities under `coordinators["_weather_entities"]` so `diagnostics.py` can show `alignment_diagnostics()`.
 
 ### Weather Condition Derivation
 
@@ -75,6 +86,7 @@ The three forecast models use different parameter naming and value semantics. `a
 ### API Endpoints
 
 - **TAWES (current):** `GET /station/current/tawes-v1-10min?station_ids=<id>&parameters=...`
+- **TAWES (historical daily rain):** `GET /station/historical/tawes-v1-10min?parameters=RR&station_ids=<id>&start=<utc>&end=<utc>&output_format=geojson`
 - **NWP / Ensemble / Nowcast forecast:** `GET /timeseries/forecast/<model-id>?lat=...&lon=...&parameters=...`
 - **Air quality:** `GET /timeseries/forecast/chem-v2-1h-3km?lat=...&lon=...&parameters=no2surf,o3surf,pm10surf,pm25surf`
 - **Warnings:** `GET https://warnungen.zamg.at/wsapp/api/getWarningsForCoords?lon=...&lat=...&lang=de` (separate base URL, not the DataHub).
@@ -100,7 +112,7 @@ Beyond standard HA Forecast fields (`native_temperature`, `native_precipitation`
 
 ## Testing
 
-740 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
+857 unit tests in `tests/`, run with `pytest`. Test infrastructure mocks Home Assistant modules in `tests/conftest.py` (no real HA installation required). Because the coordinator base class is a stand-in, any type-only stub on a mixin must sit under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` would shadow `DataUpdateCoordinator` in the MRO (`TestAsyncRefreshReachesBase` guards this). Key test files:
 
 - `test_api.py` — HTTP client, parameter URL building, GeoJSON parsing, v2 + nowcast normalisation (names, units).
 - `test_coordinator.py` — Fibonacci-backoff retry, last-known-good caching, cache maximum age.
@@ -108,6 +120,7 @@ Beyond standard HA Forecast fields (`native_temperature`, `native_precipitation`
 - `test_sensor.py` — sensor descriptions, native_value extraction.
 - `test_conditions.py` — pure `nwp_to_condition` logic, including sy code mapping.
 - `test_precipitation_phase.py` — wet-bulb temperature and phase thresholds.
+- `test_forecast_alignment.py` — alignment helpers, reference selection (sensor/TAWES/none), decay, throttled push, station-point forecast, options and diagnostics.
 - `test_air_quality.py` — AQI aggregation, EU-index breakpoints.
 - `test_warnings.py` — warnings parser, level aggregation.
 - `test_init.py` — entry setup, options-flow data flow, v1 → v2 config entry migration.

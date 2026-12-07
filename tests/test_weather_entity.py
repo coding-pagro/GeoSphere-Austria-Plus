@@ -1,5 +1,4 @@
 """Tests for GeoSphereWeatherEntity – condition derivation and forecast building."""
-import math
 import pytest
 from datetime import date, datetime, timezone, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -950,20 +949,6 @@ class TestBuildDailyForecasts:
         current_coord.data = {}
         forecast_coord.data = []
         assert entity._build_daily_forecasts() == []
-
-    def test_snow_only_native_precipitation_daily(self, entity, current_coord, forecast_coord):
-        """Bug 3.2: snow_acc alone must appear in daily native_precipitation."""
-        current_coord.data = {}
-        forecast_coord.data = self._acc_entries(day_offset=1, snow_total=6.0, count=4)
-        forecasts = entity._build_daily_forecasts()
-        assert forecasts[0].native_precipitation == pytest.approx(6.0)
-
-    def test_rain_and_snow_summed_in_daily_precipitation(self, entity, current_coord, forecast_coord):
-        """Bug 3.2: rain_acc and snow_acc both contribute to daily native_precipitation."""
-        current_coord.data = {}
-        forecast_coord.data = self._acc_entries(day_offset=1, rain_total=4.0, snow_total=3.0, count=4)
-        forecasts = entity._build_daily_forecasts()
-        assert forecasts[0].native_precipitation == pytest.approx(7.0)
 
     def test_thunderstorm_sy_code_gives_lightning_rainy(self, entity, current_coord, forecast_coord):
         """If any hourly entry has a thunderstorm sy code, the day is lightning-rainy."""

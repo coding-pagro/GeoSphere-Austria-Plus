@@ -4,14 +4,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import timedelta
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import aiohttp
-from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_change
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import GeoSphereApi, GeoSphereApiError
 from .const import (
@@ -28,6 +30,7 @@ from .const import (
     AIR_QUALITY_UPDATE_INTERVAL,
     DEFAULT_FORECAST_MODEL,
     OPEN_METEO_UPDATE_INTERVAL,
+    ALIGNMENT_SAME_POINT_DEG,
 )
 from .open_meteo_api import fetch_open_meteo_daily
 
@@ -40,6 +43,26 @@ _RETRY_INTERVALS = (1, 2, 3, 5, 8, 13, 21, 30)
 def _monotonic() -> float:
     """Monotone Zeit in Sekunden; immun gegen Sprünge der Systemuhr (NTP)."""
     return time.monotonic()
+
+
+def _current_day_bounds() -> tuple[datetime, datetime]:
+    """Einheitlicher Zeitanker (now_utc, day_start) aus einem einzigen Aufruf.
+
+    `start_of_local_day` übernimmt bei einer übergebenen `datetime` deren
+    Datum ohne Zeitzonen-Konvertierung — daher zwingend zuerst `as_local`.
+    """
+    now_utc = dt_util.utcnow()
+    day_start = dt_util.start_of_local_day(dt_util.as_local(now_utc))
+    return now_utc, day_start
+
+
+class PrecipitationTodayData(TypedDict):
+    """Koordinatordaten für die tägliche Niederschlagssumme einer TAWES-Station."""
+
+    value: float | None
+    day_start: datetime
+    available: bool
+    last_valid_ts: datetime | None
 
 
 class _RetryMixin:
@@ -198,8 +221,143 @@ class GeoSphereCurrentCoordinator(_RetryMixin, DataUpdateCoordinator[dict[str, A
             ) from err
 
 
+class GeoSpherePrecipitationTodayCoordinator(
+    _RetryMixin, DataUpdateCoordinator[PrecipitationTodayData]
+):
+    """Koordinator für die TAWES-Niederschlagssumme seit lokaler Mitternacht."""
+
+    def __init__(self, hass: HomeAssistant, station_id: str) -> None:
+        self.station_id = station_id
+        self._api = GeoSphereApi(async_get_clientsession(hass))
+        self._last_good_data: PrecipitationTodayData | None = None
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_precipitation_today_{station_id}",
+            update_interval=timedelta(minutes=CURRENT_UPDATE_INTERVAL),
+        )
+        self._retry_init(CURRENT_MAX_CACHE_AGE)
+        self._cancel_midnight_listener: CALLBACK_TYPE | None = None
+        self._missing_rr_logged: bool = False
+
+    def start_midnight_listener(self) -> None:
+        """Lokalen Mitternachts-Timer starten (erst nach erfolgreichem Setup, idempotent)."""
+        if self._cancel_midnight_listener is not None:
+            return
+
+        @callback
+        def _on_midnight(_now: datetime) -> None:
+            """Punkt Mitternacht Listener wecken, damit kein Vortageswert stehen bleibt."""
+            self.async_update_listeners()
+
+        self._cancel_midnight_listener = async_track_time_change(
+            self.hass, _on_midnight, hour=0, minute=0, second=0
+        )
+
+    def cancel_midnight_listener(self) -> None:
+        """Mitternachts-Timer beim Unload abmelden (idempotent)."""
+        if self._cancel_midnight_listener is not None:
+            self._cancel_midnight_listener()
+            self._cancel_midnight_listener = None
+
+    def _cache_expired(self) -> bool:
+        """Cache gilt nicht über Mitternacht oder bei veralteten Messwerten."""
+        if super()._cache_expired():
+            return True
+        if self._last_good_data is None:
+            return True
+        now_utc, today_start = _current_day_bounds()
+        if self._last_good_data["day_start"] != today_start:
+            return True
+        if not self._last_good_data["available"]:
+            return True
+        last_valid_ts = self._last_good_data["last_valid_ts"]
+        freshness_ref = (
+            last_valid_ts
+            if last_valid_ts is not None
+            else today_start.astimezone(timezone.utc)
+        )
+        return (now_utc - freshness_ref) > self._max_cache_age
+
+    async def _async_update_data(self) -> PrecipitationTodayData:
+        now_utc, day_start = _current_day_bounds()
+        try:
+            reading = await self._api.get_precipitation_today(
+                self.station_id, day_start, now_utc
+            )
+        except GeoSphereApiError as err:
+            cached = self._retry_on_failure("GeoSphere Niederschlag heute", err)
+            if cached is not None:
+                return cast("PrecipitationTodayData", cached)
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="precipitation_today_api_error",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+        # Post-Request-Prüfung: Lief der Request über Mitternacht hinweg,
+        # darf das Vortagesergebnis nicht mehr als heutiger Zustand landen.
+        _post_now_utc, post_day_start = _current_day_bounds()
+        if post_day_start != day_start:
+            result: PrecipitationTodayData = {
+                "value": None,
+                "day_start": post_day_start,
+                "available": reading["has_rr"],
+                "last_valid_ts": None,
+            }
+            self._retry_on_success(result)
+            return result
+
+        if not reading["has_rr"]:
+            if not self._missing_rr_logged:
+                _LOGGER.info(
+                    "TAWES-Station %s liefert keinen Niederschlagsparameter (RR) — "
+                    "Sensor 'Niederschlag heute' bleibt nicht verfügbar",
+                    self.station_id,
+                )
+                self._missing_rr_logged = True
+            result = {
+                "value": None,
+                "day_start": day_start,
+                "available": False,
+                "last_valid_ts": None,
+            }
+            self._retry_on_success(result)
+            return result
+
+        self._missing_rr_logged = False
+        last_valid_ts = reading["last_valid_ts"]
+        freshness_ref = (
+            last_valid_ts
+            if last_valid_ts is not None
+            else day_start.astimezone(timezone.utc)
+        )
+        # Der historische TAWES-Feed läuft nahezu in Echtzeit (gemessene Latenz
+        # wenige Minuten gegenüber /current), sodass 60 min reichlich Puffer bieten.
+        is_stale = (now_utc - freshness_ref) > self._max_cache_age
+        result = {
+            "value": None if is_stale else reading["total"],
+            "day_start": day_start,
+            "available": not is_stale,
+            "last_valid_ts": last_valid_ts,
+        }
+        self._retry_on_success(result)
+        return result
+
+
+# Marker: Stationsreihe wurde in diesem Lauf noch nicht abgerufen
+_NOT_FETCHED: Any = object()
+
+
 class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):
-    """Koordinator für NWP/Ensemble-Vorhersagen."""
+    """Koordinator für NWP/Ensemble-Vorhersagen.
+
+    Mit station_point (Angleichung an TAWES, #92) holt er zusätzlich die
+    Vorhersage desselben Modells am Stationspunkt und hält sie in
+    station_forecast. Scheitert nur dieser Zusatzabruf, bleibt die Haupt-
+    vorhersage gültig und die letzte Stationsreihe erhalten; der Abruf wird
+    beim nächsten TAWES-Update nachgeholt (async_retry_station_forecast).
+    """
 
     def __init__(
         self,
@@ -207,10 +365,16 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         lat: float,
         lon: float,
         model: str = DEFAULT_FORECAST_MODEL,
+        station_point: Callable[[], tuple[float, float] | None] | None = None,
     ) -> None:
         self.lat = lat
         self.lon = lon
         self.model = model
+        self._station_point = station_point
+        self.station_forecast: list[dict[str, Any]] | None = None
+        # True, wenn die Stationsreihe fehlt oder ihr letzter Abruf scheiterte
+        self._station_forecast_stale: bool = False
+        self._station_retry_running: bool = False
         self._api = GeoSphereApi(async_get_clientsession(hass))
         self._last_good_data: list[dict[str, Any]] | None = None
         super().__init__(
@@ -224,10 +388,20 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         )
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
+        # Die Stationsreihe läuft parallel zum Hauptabruf, damit sie die
+        # Vorhersage nicht um einen zweiten Abruf (bis 30 s Timeout) verzögert.
+        kind, point = self._station_target()
+        series: Any = _NOT_FETCHED
+        data: list[dict[str, Any]]
         try:
-            data = await self._api.get_forecast(self.lat, self.lon, self.model)
+            if kind == "fetch" and point is not None:
+                data, series = await asyncio.gather(
+                    self._api.get_forecast(self.lat, self.lon, self.model),
+                    self._fetch_station_series(point),
+                )
+            else:
+                data = await self._api.get_forecast(self.lat, self.lon, self.model)
             self._retry_on_success(data)
-            return data
         except GeoSphereApiError as err:
             cached = self._retry_on_failure(f"GeoSphere Vorhersage ({self.model})", err)
             if cached is not None:
@@ -237,6 +411,89 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
                 translation_key="forecast_api_error",
                 translation_placeholders={"model": self.model, "error": str(err)},
             ) from err
+        await self._update_station_forecast(data, series)
+        return data
+
+    def _station_target(self) -> tuple[str, tuple[float, float] | None]:
+        """Was für die Stationsreihe zu tun ist: off, missing, same oder fetch."""
+        station_point = getattr(self, "_station_point", None)
+        if station_point is None:
+            return "off", None
+        point = station_point()
+        if point is None:
+            return "missing", None
+        st_lat, st_lon = point
+        if (
+            abs(st_lat - self.lat) < ALIGNMENT_SAME_POINT_DEG
+            and abs(st_lon - self.lon) < ALIGNMENT_SAME_POINT_DEG
+        ):
+            return "same", None
+        return "fetch", point
+
+    async def _fetch_station_series(
+        self, point: tuple[float, float]
+    ) -> list[dict[str, Any]] | None:
+        """Vorhersage am Stationspunkt; None bei jedem Fehler (wirft nie)."""
+        try:
+            return await self._api.get_forecast(point[0], point[1], self.model)
+        except Exception as err:  # noqa: BLE001
+            # Der Zusatzabruf darf die Hauptvorhersage nie scheitern lassen,
+            # auch nicht bei einer unerwarteten Antwortform.
+            _LOGGER.debug(
+                "Vorhersage am Stationspunkt (%s) nicht abrufbar, letzte Reihe bleibt: %s",
+                self.model, err,
+            )
+            return None
+
+    async def _update_station_forecast(
+        self, data: list[dict[str, Any]], series: Any = _NOT_FETCHED
+    ) -> None:
+        """Stationsreihe für die Angleichung an TAWES übernehmen (#92).
+
+        series ist das Ergebnis eines schon gelaufenen Abrufs; ohne Angabe
+        wird hier abgerufen.
+        """
+        kind, point = self._station_target()
+        if kind == "off":
+            self.station_forecast = None
+            self._station_forecast_stale = False
+        elif kind == "missing":
+            # TAWES hat (noch) keine Koordinaten geliefert: nachholen, sobald
+            # die Station Daten hat (async_retry_station_forecast).
+            self.station_forecast = None
+            self._station_forecast_stale = True
+        elif kind == "same":
+            self.station_forecast = data
+            self._station_forecast_stale = False
+        elif point is not None:
+            if series is _NOT_FETCHED:
+                series = await self._fetch_station_series(point)
+            if series is None:
+                self._station_forecast_stale = True
+            else:
+                self.station_forecast = series
+                self._station_forecast_stale = False
+
+    async def async_retry_station_forecast(self) -> None:
+        """Fehlende Stationsreihe nachholen, ohne auf den nächsten Stundenabruf zu warten.
+
+        Wird bei jedem TAWES-Update angestoßen (__init__.py). Tut nichts, solange
+        die Reihe aktuell ist oder die Hauptvorhersage selbst nicht gültig ist.
+        """
+        if (
+            not getattr(self, "_station_forecast_stale", False)
+            or getattr(self, "_station_retry_running", False)
+            or not self.last_update_success
+            or self.data is None
+        ):
+            return
+        self._station_retry_running = True
+        try:
+            await self._update_station_forecast(self.data)
+        finally:
+            self._station_retry_running = False
+        if not self._station_forecast_stale:
+            self.async_update_listeners()
 
 
 class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):

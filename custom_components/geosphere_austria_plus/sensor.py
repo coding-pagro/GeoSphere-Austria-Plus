@@ -27,13 +27,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import (
     ATTRIBUTION,
     DOMAIN,
     CONF_NAME,
-    CONF_STATION_ID,
     DATA_CURRENT,
+    DATA_PRECIPITATION_TODAY,
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
     WARNING_TYPES,
@@ -42,8 +43,10 @@ from .const import (
 )
 from .coordinator import (
     GeoSphereCurrentCoordinator,
+    GeoSpherePrecipitationTodayCoordinator,
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
+    PrecipitationTodayData,
 )
 
 def _micrograms_per_cubic_meter() -> str:
@@ -274,6 +277,14 @@ async def async_setup_entry(
             for description in SENSORS
         ]
 
+    precip_today_coordinator = coordinators.get(DATA_PRECIPITATION_TODAY)
+    if precip_today_coordinator is not None:
+        entities.append(
+            GeoSpherePrecipitationTodaySensor(
+                precip_today_coordinator, entry_id, location_name
+            )
+        )
+
     warnings_coordinator = coordinators.get(DATA_WARNINGS)
     if warnings_coordinator is not None:
         entities.append(
@@ -346,6 +357,67 @@ class TawesSensor(CoordinatorEntity[GeoSphereCurrentCoordinator], SensorEntity):
             return None
         v: float | None = data.get(self.entity_description.param)
         return v
+
+
+class GeoSpherePrecipitationTodaySensor(
+    CoordinatorEntity[GeoSpherePrecipitationTodayCoordinator], SensorEntity
+):
+    """Tages-Niederschlagssumme (seit lokaler Mitternacht) der TAWES-Station.
+
+    Hinweis: Gemessen wird am Standort der konfigurierten TAWES-Station,
+    nicht an den konfigurierten Koordinaten.
+    """
+
+    _attr_has_entity_name = True
+    _attr_attribution = ATTRIBUTION
+    _attr_translation_key = "precipitation_today"
+    _attr_device_class = SensorDeviceClass.PRECIPITATION
+    _attr_native_unit_of_measurement = UnitOfLength.MILLIMETERS
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_entity_registry_enabled_default = True
+
+    def __init__(
+        self,
+        coordinator: GeoSpherePrecipitationTodayCoordinator,
+        entry_id: str,
+        location_name: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"geosphere_plus_{entry_id}_precipitation_today"
+        self._attr_device_info = _make_device_info(entry_id, location_name)
+
+    def _current_day_data(self) -> PrecipitationTodayData | None:
+        """Koordinatordaten nur liefern, wenn sie vom aktuellen lokalen Tag stammen."""
+        data: PrecipitationTodayData | None = getattr(self.coordinator, "data", None)
+        if data is None:
+            return None
+        today_start = dt_util.start_of_local_day(dt_util.as_local(dt_util.utcnow()))
+        if data["day_start"] != today_start:
+            return None
+        return data
+
+    @property
+    def available(self) -> bool:
+        if not getattr(super(), "available", True):
+            return False
+        data: PrecipitationTodayData | None = getattr(self.coordinator, "data", None)
+        if data is None:
+            return False
+        return bool(data["available"])
+
+    @property
+    def native_value(self) -> float | None:
+        data = self._current_day_data()
+        if data is None or not data["available"]:
+            return None
+        return data["value"]
+
+    @property
+    def last_reset(self) -> datetime | None:
+        data = self._current_day_data()
+        if data is None or not data["available"]:
+            return None
+        return data["day_start"]
 
 
 class GeoSphereWarningSensor(

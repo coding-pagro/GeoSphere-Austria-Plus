@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 from datetime import date, datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 

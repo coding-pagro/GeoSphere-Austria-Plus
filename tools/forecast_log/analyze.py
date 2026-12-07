@@ -14,6 +14,12 @@ Niederschlag: Stundensummen (mm/h). Prognose (Nowcast: 4 x 15 min, NWP: tp) gege
   Ereignis = mindestens PRECIP_THRESHOLD mm/h. POD = Trefferquote, FAR = Fehlalarmquote,
   CSI = Treffer / (Treffer + verpasst + Fehlalarm).
 
+INCA-Analyse (ab Dateiversion 4): Jeder Lauf enthaelt die Stundensummen RR der letzten 27 Stunden.
+  Verglichen wird derselbe Stundenwert ueber alle Laeufe hinweg: Wie oft, um wie viel und wie lange
+  nach dem Zeitstempel aendert GeoSphere einen veroeffentlichten Wert, und sinkt dadurch die
+  Tagessumme seit lokaler Mitternacht (Issue #97)? Aenderungen nach mehr als 27 Stunden sieht das
+  Log nicht.
+
 Nur Prognosen, die VOR den verglichenen Messungen erzeugt wurden (Vorlauf > 0).
 Annahme: TAWES-Zeitstempel kennzeichnen das Ende des 10-Minuten-Intervalls, Prognose-Niederschlag
 gilt fuer das Intervall, das am Zeitstempel endet.
@@ -37,6 +43,15 @@ DECAY_BUCKETS = [(0, 60), (60, 180), (180, 360), (360, 720), (720, 1440)]  # Min
 PRECIP_THRESHOLD = 0.1  # mm/h
 LOW, HIGH = "Flachland (<600 m)", "Berg (>=600 m)"
 USER_STATION = "11389"
+INCA_TOLERANCE = 0.005  # mm; kleinere Unterschiede zaehlen nicht als Aenderung
+INCA_AGE_BUCKETS = [(0, 1), (1, 3), (3, 6), (6, 12), (12, 28)]  # Stunden seit dem Zeitstempel
+
+try:
+    from zoneinfo import ZoneInfo
+
+    LOCAL_TZ = ZoneInfo("Europe/Vienna")
+except Exception:  # noqa: BLE001 - Windows ohne tzdata: MEZ ohne Sommerzeit
+    LOCAL_TZ = timezone(timedelta(hours=1))
 
 
 def parse_t(text: str) -> datetime:
@@ -58,6 +73,8 @@ def load(data_dir: Path):
         for key in MODELS:
             if run.get(key):
                 run[key]["_times"] = [parse_t(t) for t in run[key]["times"]]
+        if run.get("inca"):
+            run["inca"]["_times"] = [parse_t(t) for t in run["inca"]["times"]]
         if run.get("obs"):
             times = [parse_t(t) for t in run["obs"]["times"]]
             for sid, params in run["obs"]["values"].items():
@@ -299,6 +316,103 @@ def eval_precip(runs, obs, stations):
         )
 
 
+def local_day(t):
+    """Lokaler Tag, zu dem die Stunde gehoert, die bei t endet (Mitternacht zaehlt zum Vortag)."""
+    return (t - timedelta(seconds=1)).astimezone(LOCAL_TZ).date()
+
+
+def eval_inca(runs, stations):
+    """Aendert GeoSphere veroeffentlichte INCA-Stundenwerte nachtraeglich?"""
+    print("\n=== INCA-Analyse RR: nachtraegliche Aenderungen veroeffentlichter Stundenwerte ===")
+    inca_runs = sorted((r for r in runs if r.get("inca")), key=lambda r: r["_fetched"])
+    if len(inca_runs) < 2:
+        print("(noch keine passenden Daten; INCA wird ab Dateiversion 4 mitgeloggt)")
+        return
+    ids = [st["id"] for st in stations]
+
+    # Latenz: erster Lauf, der die Stunde enthaelt. Obergrenze, weil nur alle ~20 min gesammelt wird;
+    # gezaehlt werden nur Stunden, die im Lauf davor noch fehlten.
+    latency = []
+    seen = set(inca_runs[0]["inca"]["_times"])
+    for prev, run in zip(inca_runs, inca_runs[1:]):
+        gap = (run["_fetched"] - prev["_fetched"]).total_seconds() / 60
+        for t in run["inca"]["_times"]:
+            if t not in seen and gap <= 30:
+                latency.append((run["_fetched"] - t).total_seconds() / 60)
+        seen.update(run["inca"]["_times"])
+    if latency:
+        latency.sort()
+        print(f"Latenz bis zum ersten Erscheinen (Obergrenze, Laeufe im Abstand <= 30 min): "
+              f"n={len(latency)}, Median {latency[len(latency) // 2]:.0f} min, "
+              f"Maximum {latency[-1]:.0f} min")
+
+    # (Station, Stunde) -> [(Abrufzeit, Wert)] in Abrufreihenfolge
+    history = defaultdict(list)
+    for run in inca_runs:
+        for sid in ids:
+            values = run["inca"]["values"].get(sid, {}).get("RR")
+            if values:
+                for t, v in zip(run["inca"]["_times"], values):
+                    history[(sid, t)].append((run["_fetched"], v))
+
+    stats = {kind: {"hours": 0, "changed": 0, "filled": 0, "deltas": [], "ages": []}
+             for kind in ("nass", "trocken")}
+    for (_, t), series in history.items():
+        if len(series) < 2:
+            continue
+        known = [v for _, v in series if v is not None]
+        kind = "nass" if known and max(known) >= PRECIP_THRESHOLD else "trocken"
+        st = stats[kind]
+        st["hours"] += 1
+        changed = False
+        for (_, a), (fetched, b) in zip(series, series[1:]):
+            if a is None and b is not None:
+                st["filled"] += 1
+            elif a is not None and b is not None and abs(b - a) > INCA_TOLERANCE:
+                changed = True
+                st["deltas"].append(b - a)
+                st["ages"].append((fetched - t).total_seconds() / 3600)
+        st["changed"] += changed
+
+    print(f"Stundenwerte mit mindestens zwei Abrufen (nass = irgendwann >= {PRECIP_THRESHOLD} mm):")
+    print("Art      Stundenwerte  geaendert  Aenderungen  erhoeht  gesenkt  "
+          "mittl. |d| mm  max. |d| mm  null->Wert")
+    for kind, st in stats.items():
+        d = st["deltas"]
+        mean = sum(abs(x) for x in d) / len(d) if d else 0.0
+        print(f"{kind:8s} {st['hours']:12d}  {st['changed']:9d}  {len(d):11d}  "
+              f"{sum(1 for x in d if x > 0):7d}  {sum(1 for x in d if x < 0):7d}  "
+              f"{mean:13.3f}  {max((abs(x) for x in d), default=0.0):11.3f}  {st['filled']:10d}")
+    ages = stats["nass"]["ages"] + stats["trocken"]["ages"]
+    if ages:
+        print("Alter des Stundenwerts, als die Aenderung zum ersten Mal sichtbar war:")
+        for lo, hi in INCA_AGE_BUCKETS:
+            print(f"  {lo:2d}-{hi:<2d} h: {sum(1 for a in ages if lo <= a < hi)}")
+
+    # Tagessumme seit lokaler Mitternacht, wie sie ein Sensor zeigen wuerde: Sinkt sie von einem
+    # Lauf zum naechsten, hat eine Korrektur mehr weggenommen, als die neue Stunde gebracht hat.
+    pairs = drops = 0
+    worst = 0.0
+    last: dict = {}  # sid -> (lokaler Tag, Summe)
+    for run in inca_runs:
+        day = run["_fetched"].astimezone(LOCAL_TZ).date()
+        for sid in ids:
+            values = run["inca"]["values"].get(sid, {}).get("RR")
+            if not values:
+                continue
+            total = sum(v for t, v in zip(run["inca"]["_times"], values)
+                        if v is not None and local_day(t) == day)
+            before = last.get(sid)
+            if before and before[0] == day:
+                pairs += 1
+                if total < before[1] - INCA_TOLERANCE:
+                    drops += 1
+                    worst = max(worst, before[1] - total)
+            last[sid] = (day, total)
+    print(f"Tagessumme seit lokaler Mitternacht: in {drops} von {pairs} aufeinanderfolgenden "
+          f"Laeufen gesunken, groesster Rueckgang {worst:.2f} mm")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data-dir", type=Path, required=True)
@@ -319,6 +433,7 @@ def main() -> int:
     eval_temperature(runs, obs, stations)
     eval_decay(runs, obs, stations)
     eval_precip(runs, obs, stations)
+    eval_inca(runs, stations)
     return 0
 
 
