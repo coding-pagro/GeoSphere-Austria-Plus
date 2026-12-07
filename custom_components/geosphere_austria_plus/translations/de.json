@@ -88,6 +88,11 @@
           "open_meteo_forecast_days": "Open-Meteo-Vorhersagetage",
           "forecast_alignment": "Temperaturvorhersage an Messung angleichen (experimentell)",
           "reference_sensor": "Eigener Außentemperatursensor (optional)"
+        },
+        "data_description": {
+          "open_meteo_forecast_days": "Anzahl der Tage (3–14), auf die Open-Meteo ergänzt, wenn der Schalter oben aktiv ist.",
+          "forecast_alignment": "Verschiebt die stündliche Temperaturvorhersage um den Unterschied zwischen letzter Messung und Modell. Die Verschiebung klingt mit dem Vorlauf ab (Zeitkonstante etwa 12 h). Referenz: eigener Sensor, falls gesetzt und gültig, sonst die TAWES-Station.",
+          "reference_sensor": "Hat Vorrang vor der TAWES-Station und funktioniert auch ohne. Im Schatten und mit Strahlungsschutz montieren, sonst verfälschen Sonne oder eine warme Hauswand die Vorhersage für Stunden."
         }
       }
     },

@@ -88,6 +88,11 @@
           "open_meteo_forecast_days": "Days of Open-Meteo forecast extension",
           "forecast_alignment": "Align temperature forecast to a measurement (experimental)",
           "reference_sensor": "Own outdoor temperature sensor (optional)"
+        },
+        "data_description": {
+          "open_meteo_forecast_days": "Number of days (3–14) filled by Open-Meteo when the toggle above is on.",
+          "forecast_alignment": "Shifts the hourly temperature forecast by the difference between the latest measurement and the model. The shift fades with lead time (about 12 h time constant). Reference: your own sensor if set and valid, otherwise the TAWES station.",
+          "reference_sensor": "Used before the TAWES station and also works without one. Mount it in the shade with a radiation shield, otherwise sun or a heated wall distorts the forecast for hours."
         }
       }
     },

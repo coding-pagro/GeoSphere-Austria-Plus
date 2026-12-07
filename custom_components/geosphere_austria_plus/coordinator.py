@@ -345,6 +345,10 @@ class GeoSpherePrecipitationTodayCoordinator(
         return result
 
 
+# Marker: Stationsreihe wurde in diesem Lauf noch nicht abgerufen
+_NOT_FETCHED: Any = object()
+
+
 class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):
     """Koordinator für NWP/Ensemble-Vorhersagen.
 
@@ -384,8 +388,19 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         )
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
+        # Die Stationsreihe läuft parallel zum Hauptabruf, damit sie die
+        # Vorhersage nicht um einen zweiten Abruf (bis 30 s Timeout) verzögert.
+        kind, point = self._station_target()
+        series: Any = _NOT_FETCHED
+        data: list[dict[str, Any]]
         try:
-            data = await self._api.get_forecast(self.lat, self.lon, self.model)
+            if kind == "fetch" and point is not None:
+                data, series = await asyncio.gather(
+                    self._api.get_forecast(self.lat, self.lon, self.model),
+                    self._fetch_station_series(point),
+                )
+            else:
+                data = await self._api.get_forecast(self.lat, self.lon, self.model)
             self._retry_on_success(data)
         except GeoSphereApiError as err:
             cached = self._retry_on_failure(f"GeoSphere Vorhersage ({self.model})", err)
@@ -396,42 +411,68 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
                 translation_key="forecast_api_error",
                 translation_placeholders={"model": self.model, "error": str(err)},
             ) from err
-        await self._update_station_forecast(data)
+        await self._update_station_forecast(data, series)
         return data
 
-    async def _update_station_forecast(self, data: list[dict[str, Any]]) -> None:
-        """Vorhersage am Stationspunkt für die Angleichung an TAWES holen (#92)."""
+    def _station_target(self) -> tuple[str, tuple[float, float] | None]:
+        """Was für die Stationsreihe zu tun ist: off, missing, same oder fetch."""
         station_point = getattr(self, "_station_point", None)
         if station_point is None:
-            self.station_forecast = None
-            self._station_forecast_stale = False
-            return
+            return "off", None
         point = station_point()
         if point is None:
-            # TAWES hat (noch) keine Koordinaten geliefert: nachholen, sobald
-            # die Station Daten hat (async_retry_station_forecast).
-            self.station_forecast = None
-            self._station_forecast_stale = True
-            return
+            return "missing", None
         st_lat, st_lon = point
         if (
             abs(st_lat - self.lat) < ALIGNMENT_SAME_POINT_DEG
             and abs(st_lon - self.lon) < ALIGNMENT_SAME_POINT_DEG
         ):
-            self.station_forecast = data
-            self._station_forecast_stale = False
-            return
+            return "same", None
+        return "fetch", point
+
+    async def _fetch_station_series(
+        self, point: tuple[float, float]
+    ) -> list[dict[str, Any]] | None:
+        """Vorhersage am Stationspunkt; None bei jedem Fehler (wirft nie)."""
         try:
-            self.station_forecast = await self._api.get_forecast(st_lat, st_lon, self.model)
-            self._station_forecast_stale = False
+            return await self._api.get_forecast(point[0], point[1], self.model)
         except Exception as err:  # noqa: BLE001
             # Der Zusatzabruf darf die Hauptvorhersage nie scheitern lassen,
             # auch nicht bei einer unerwarteten Antwortform.
-            self._station_forecast_stale = True
             _LOGGER.debug(
                 "Vorhersage am Stationspunkt (%s) nicht abrufbar, letzte Reihe bleibt: %s",
                 self.model, err,
             )
+            return None
+
+    async def _update_station_forecast(
+        self, data: list[dict[str, Any]], series: Any = _NOT_FETCHED
+    ) -> None:
+        """Stationsreihe für die Angleichung an TAWES übernehmen (#92).
+
+        series ist das Ergebnis eines schon gelaufenen Abrufs; ohne Angabe
+        wird hier abgerufen.
+        """
+        kind, point = self._station_target()
+        if kind == "off":
+            self.station_forecast = None
+            self._station_forecast_stale = False
+        elif kind == "missing":
+            # TAWES hat (noch) keine Koordinaten geliefert: nachholen, sobald
+            # die Station Daten hat (async_retry_station_forecast).
+            self.station_forecast = None
+            self._station_forecast_stale = True
+        elif kind == "same":
+            self.station_forecast = data
+            self._station_forecast_stale = False
+        elif point is not None:
+            if series is _NOT_FETCHED:
+                series = await self._fetch_station_series(point)
+            if series is None:
+                self._station_forecast_stale = True
+            else:
+                self.station_forecast = series
+                self._station_forecast_stale = False
 
     async def async_retry_station_forecast(self) -> None:
         """Fehlende Stationsreihe nachholen, ohne auf den nächsten Stundenabruf zu warten.

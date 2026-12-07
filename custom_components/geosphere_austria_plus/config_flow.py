@@ -341,6 +341,19 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             new_unique = f"{round(data[CONF_LATITUDE], 5)}_{round(data[CONF_LONGITUDE], 5)}"
             await self.async_set_unique_id(new_unique)
             self._abort_if_unique_id_mismatch(reason="reconfigure_unique_id_mismatch")
+            # Überall haben Options Vorrang vor Data. Hat der Options-Flow
+            # schon Werte gespeichert, müssen sie mitgezogen werden, sonst
+            # bliebe die Rekonfiguration wirkungslos.
+            if entry.options:
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data=data,
+                    title=data[CONF_NAME],
+                    options={
+                        **entry.options,
+                        **{k: v for k, v in data.items() if k in entry.options},
+                    },
+                )
             return self.async_update_reload_and_abort(
                 entry, data=data, title=data[CONF_NAME]
             )

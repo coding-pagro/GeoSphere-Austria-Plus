@@ -140,8 +140,25 @@ class TestPureFunctions:
 # Wetterentität
 # ---------------------------------------------------------------------------
 
+# Feste Uhr für die Entitätstests: Sonst rechnen Test und Code über einen
+# Stunden- oder Tageswechsel hinweg mit verschiedenen Zeiten.
+_NOW = datetime(2026, 12, 5, 10, 20, tzinfo=timezone.utc)
+
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return _NOW if tz is not None else _NOW.replace(tzinfo=None)
+
+
+@pytest.fixture(autouse=True)
+def _frozen_clock():
+    with patch.object(weather_module, "datetime", _FrozenDatetime):
+        yield
+
+
 def _now_hour() -> datetime:
-    return datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    return _NOW.replace(minute=0, second=0, microsecond=0)
 
 
 def _coord(data, station_forecast=None):
@@ -153,7 +170,7 @@ def _coord(data, station_forecast=None):
 
 
 def _sensor_state(value, unit="°C", age_min=5.0):
-    reported = datetime.now(timezone.utc) - timedelta(minutes=age_min)
+    reported = _NOW - timedelta(minutes=age_min)
     return SimpleNamespace(
         state=str(value),
         attributes={"unit_of_measurement": unit},
@@ -192,7 +209,7 @@ def _entity(
 
 
 def _tawes(tl, minutes_ago=10.0):
-    t = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    t = _NOW - timedelta(minutes=minutes_ago)
     return {"TL": tl, "_time": _iso(t), "_lat": 48.2, "_lon": 15.6}
 
 
@@ -261,7 +278,7 @@ class TestEntityReferenceSelection:
         )
         al = ent.current_alignment()
         assert al is not None and al.source == "sensor"
-        assert datetime.now(timezone.utc) - al.reference_time < timedelta(minutes=1)
+        assert al.reference_time == _NOW
 
     def test_tawes_gap_holds_last_alignment(self):
         """Ein Zyklus ohne TL: der letzte Versatz gilt weiter."""
@@ -287,8 +304,7 @@ class TestEntityReferenceSelection:
         )
         ent._last_tawes_alignment = Alignment(
             offset=4.0, measured=-2.0, model=-6.0, source="tawes",
-            reference_time=datetime.now(timezone.utc)
-            - timedelta(minutes=ALIGNMENT_TAWES_HOLD + 1),
+            reference_time=_NOW - timedelta(minutes=ALIGNMENT_TAWES_HOLD + 1),
         )
         assert ent.current_alignment() is None
         assert ent._last_tawes_alignment is None
@@ -478,6 +494,35 @@ class TestStationForecast:
         coord._api.get_forecast = AsyncMock(side_effect=GeoSphereApiError("500"))
         await coord._update_station_forecast([])
         assert coord.station_forecast == [{"t2m": -5.0}]
+
+    @pytest.mark.asyncio
+    async def test_update_fetches_home_and_station_together(self):
+        """Der Hauptabruf holt beide Punkte in einem Lauf, ohne zweiten Abruf danach."""
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord._retry_on_success = MagicMock()
+        home, station = [{"t2m": -8.0}], [{"t2m": -6.0}]
+        coord._api.get_forecast = AsyncMock(
+            side_effect=lambda lat, lon, model: home if lat == 48.2 else station
+        )
+        assert await coord._async_update_data() is home
+        assert coord.station_forecast is station
+        assert coord._api.get_forecast.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_update_survives_station_failure(self):
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord._retry_on_success = MagicMock()
+        home = [{"t2m": -8.0}]
+
+        async def _get(lat, lon, model):
+            if lat == 48.2:
+                return home
+            raise TypeError("kaputt")
+
+        coord._api.get_forecast = _get
+        assert await coord._async_update_data() is home
+        assert coord.station_forecast is None
+        assert coord._station_forecast_stale is True
 
     @pytest.mark.asyncio
     async def test_unexpected_error_does_not_propagate(self):
