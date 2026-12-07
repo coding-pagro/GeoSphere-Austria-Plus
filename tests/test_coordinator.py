@@ -29,7 +29,9 @@ from custom_components.geosphere_austria_plus.const import (
     CURRENT_MAX_CACHE_AGE,
     FORECAST_MAX_CACHE_AGE,
     INCA_MAX_CACHE_AGE,
+    INCA_RESET_DEADLINE,
     NOWCAST_MAX_CACHE_AGE,
+    PRECIPITATION_TODAY_RESET_DEADLINE,
     OPEN_METEO_MAX_CACHE_AGE,
     WARNINGS_MAX_CACHE_AGE,
 )
@@ -886,8 +888,12 @@ class TestPrecipitationTodayCoordinator:
         with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
             result = await coord._async_update_data()
 
+        # Ein Abruf für beide Tage: Er reicht bis zur Mitternacht des Vortags zurück.
         coord._api.get_precipitation_today.assert_awaited_once_with(
-            "11035", expected_day_start, now_utc
+            "11035",
+            expected_day_start,
+            now_utc,
+            previous_start=datetime(2026, 12, 6, 0, 0, tzinfo=_VIENNA),
         )
         assert result == {
             "value": 1.4,
@@ -897,8 +903,9 @@ class TestPrecipitationTodayCoordinator:
         }
 
     @pytest.mark.asyncio
-    async def test_midnight_window_unknown_within_60_min(self):
-        """Um 00:05 MEZ (5 min nach Mitternacht) ohne Messwerte → available=True, value=None."""
+    async def test_midnight_window_without_previous_day_is_unknown(self):
+        """Um 00:05 MEZ ohne Messwerte und ohne Vortagssumme (erster Tag) gibt es
+        nichts zu halten → available=True, value=None, neuer Tag."""
         coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
         now_utc = datetime(2026, 12, 6, 23, 5, tzinfo=timezone.utc)  # 00:05 MEZ
         coord._api.get_precipitation_today = AsyncMock(
@@ -1003,8 +1010,9 @@ class TestPrecipitationTodayCoordinator:
         coord.hass.async_call_later.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_post_request_midnight_crossing_discards_yesterday(self):
-        """Request startet um 23:59:59 MEZ und endet um 00:00:02 MEZ → Vortageswert verwerfen."""
+    async def test_post_request_midnight_crossing_holds_yesterday(self):
+        """Request startet um 23:59:59 MEZ und endet um 00:00:02 MEZ → seine
+        Tagessumme ist jetzt die Vortagssumme und wird gehalten (#101)."""
         coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
         before = datetime(2026, 12, 6, 22, 59, 59, tzinfo=timezone.utc)  # 23:59:59 MEZ
         after = datetime(2026, 12, 6, 23, 0, 2, tzinfo=timezone.utc)     # 00:00:02 MEZ
@@ -1014,6 +1022,26 @@ class TestPrecipitationTodayCoordinator:
                 "total": 9.8,
                 "last_valid_ts": datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
             }
+        )
+
+        with patch("homeassistant.util.dt.utcnow", side_effect=[before, after]):
+            result = await coord._async_update_data()
+
+        assert result == {
+            "value": 9.8,
+            "day_start": datetime(2026, 12, 6, 0, 0, tzinfo=_VIENNA),
+            "available": True,
+            "last_valid_ts": datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+        }
+
+    @pytest.mark.asyncio
+    async def test_post_request_midnight_crossing_without_values_starts_new_day(self):
+        """Wie oben, aber der alte Tag hatte keinen gültigen Wert → nichts zu halten."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        before = datetime(2026, 12, 6, 22, 59, 59, tzinfo=timezone.utc)
+        after = datetime(2026, 12, 6, 23, 0, 2, tzinfo=timezone.utc)
+        coord._api.get_precipitation_today = AsyncMock(
+            return_value={"has_rr": True, "total": None, "last_valid_ts": None}
         )
 
         with patch("homeassistant.util.dt.utcnow", side_effect=[before, after]):
@@ -1046,22 +1074,44 @@ class TestPrecipitationTodayCoordinator:
         coord.hass.async_call_later.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_yesterday_cache_rejected_after_midnight_with_active_backoff(self):
-        """Nach Mitternacht wird ein erst 10 min alter Vortages-Cache verworfen,
-        und der Fibonacci-Backoff läuft dennoch weiter."""
+    async def test_yesterday_cache_served_during_hold(self):
+        """API-Fehler um 00:05 MEZ: Der Vortages-Cache ist die gehaltene
+        Vortagssumme und wird innerhalb der Frist ausgeliefert (#101)."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        cached = {
+            "value": 8.4,
+            "day_start": datetime(2026, 12, 6, 0, 0, tzinfo=_VIENNA),
+            "available": True,
+            "last_valid_ts": datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+        }
+        coord._last_good_data = cached
+        _age_cache(coord, 10)
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        after_midnight = datetime(2026, 12, 6, 23, 5, tzinfo=timezone.utc)  # 00:05 MEZ
+        with patch("homeassistant.util.dt.utcnow", return_value=after_midnight):
+            result = await coord._async_update_data()
+
+        assert result == cached
+        coord.hass.async_call_later.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_yesterday_cache_rejected_after_deadline_with_active_backoff(self):
+        """Nach der Rücksetzfrist (00:30 MEZ) wird ein erst 10 min alter
+        Vortages-Cache verworfen, und der Fibonacci-Backoff läuft dennoch weiter."""
         coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
         yesterday = datetime(2026, 12, 6, 0, 0, tzinfo=_VIENNA)
         coord._last_good_data = {
             "value": 8.4,
             "day_start": yesterday,
             "available": True,
-            "last_valid_ts": datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+            "last_valid_ts": datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
         }
         _age_cache(coord, 10)
         coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
 
-        after_midnight = datetime(2026, 12, 6, 23, 5, tzinfo=timezone.utc)  # 00:05 MEZ
-        with patch("homeassistant.util.dt.utcnow", return_value=after_midnight):
+        after_deadline = datetime(2026, 12, 6, 23, 30, tzinfo=timezone.utc)  # 00:30 MEZ
+        with patch("homeassistant.util.dt.utcnow", return_value=after_deadline):
             with pytest.raises(_UpdateFailed) as exc_info:
                 await coord._async_update_data()
 
@@ -1167,7 +1217,9 @@ class TestPrecipitationTodayCoordinator:
         assert passed_start.astimezone(timezone.utc) == expected_utc_start
         assert result["day_start"] == expected_day_start
 
-    def test_midnight_timer_notifies_listeners_and_cancels_idempotently(self):
+    def test_reset_timer_fires_at_deadline_and_cancels_idempotently(self):
+        """Der Timer feuert zur Frist (00:30), nicht mehr um Mitternacht, und
+        ruft nur neu ab, solange noch die Vortagssumme gemeldet ist (#101)."""
         cancel_fn = MagicMock()
         captured = {}
 
@@ -1184,18 +1236,372 @@ class TestPrecipitationTodayCoordinator:
             # Im Konstruktor wird noch kein Timer registriert (kein Leak bei Setup-Fehler).
             mock_track.assert_not_called()
 
-            coord.start_midnight_listener()
-            coord.start_midnight_listener()  # idempotent
+            coord.start_reset_listener()
+            coord.start_reset_listener()  # idempotent
             mock_track.assert_called_once()
 
-        assert captured["kwargs"] == {"hour": 0, "minute": 0, "second": 0}
+        assert PRECIPITATION_TODAY_RESET_DEADLINE == 30
+        assert captured["kwargs"] == {"hour": 0, "minute": 30, "second": 0}
         assert getattr(captured["action"], "_hass_callback", False) is True
 
+        # Der Timer weckt keine Listener mehr (kein „unknown“ um Mitternacht).
         listener = MagicMock()
         coord.async_add_listener(listener)
-        captured["action"](datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA))
-        listener.assert_called_once()
+        coord.async_refresh = MagicMock(return_value="refresh-coro")
+        fired_at = datetime(2026, 12, 7, 0, 30, tzinfo=_VIENNA)
+        now_utc = datetime(2026, 12, 6, 23, 30, tzinfo=timezone.utc)
 
-        coord.cancel_midnight_listener()
-        coord.cancel_midnight_listener()  # idempotent
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            # Noch kein Abruf → nichts zu tun
+            coord.data = None
+            captured["action"](fired_at)
+            # Bereits auf den neuen Tag gewechselt → kein zusätzlicher Abruf
+            coord.data = {
+                "value": 0.2,
+                "day_start": datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA),
+                "available": True,
+                "last_valid_ts": now_utc,
+            }
+            captured["action"](fired_at)
+            coord.hass.async_create_task.assert_not_called()
+
+            # Noch die Vortagssumme gemeldet → Abruf zur Frist
+            coord.data = {
+                "value": 8.4,
+                "day_start": datetime(2026, 12, 6, 0, 0, tzinfo=_VIENNA),
+                "available": True,
+                "last_valid_ts": datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+            }
+            captured["action"](fired_at)
+        coord.hass.async_create_task.assert_called_once_with("refresh-coro")
+        listener.assert_not_called()
+
+        coord.cancel_reset_listener()
+        coord.cancel_reset_listener()  # idempotent
         cancel_fn.assert_called_once()
+
+    def test_location_reset_timer_uses_inca_deadline(self):
+        captured = {}
+
+        def _fake_track(_hass, action, **kwargs):
+            captured["kwargs"] = kwargs
+            return MagicMock()
+
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.async_track_time_change",
+            side_effect=_fake_track,
+        ):
+            GeoSpherePrecipitationLocationCoordinator(
+                MagicMock(), 48.2, 16.37
+            ).start_reset_listener()
+
+        assert INCA_RESET_DEADLINE == 90
+        assert captured["kwargs"] == {"hour": 1, "minute": 30, "second": 0}
+
+
+# ---------------------------------------------------------------------------
+# Tageswechsel der Niederschlagssumme: später zurücksetzen (#101)
+# ---------------------------------------------------------------------------
+
+_PREV_START = datetime(2026, 12, 6, 0, 0, tzinfo=_VIENNA)
+_DAY_START = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+_MIDNIGHT_UTC = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
+
+
+def _reading(total, last_valid_ts, previous_total, previous_ts, complete):
+    return {
+        "has_rr": True,
+        "total": total,
+        "last_valid_ts": last_valid_ts,
+        "previous_total": previous_total,
+        "previous_last_valid_ts": previous_ts,
+        "previous_complete": complete,
+    }
+
+
+def _at(hour, minute):
+    """Zeitpunkt am 2026-12-07 in MEZ als UTC."""
+    return datetime(2026, 12, 7, hour, minute, tzinfo=_VIENNA).astimezone(timezone.utc)
+
+
+async def _poll(coord, now_utc, reading):
+    """Ein Abruf des Stationskoordinators zum Zeitpunkt now_utc."""
+    coord._api.get_precipitation_today = AsyncMock(return_value=reading)
+    with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+        return await coord._async_update_data()
+
+
+class TestPrecipitationDelayedReset:
+    @staticmethod
+    def _coord(last=None):
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        coord._last_good_data = last
+        return coord
+
+    @staticmethod
+    def _yesterday(value, last_valid_ts):
+        return {
+            "value": value,
+            "day_start": _PREV_START,
+            "available": True,
+            "last_valid_ts": last_valid_ts,
+        }
+
+    @pytest.mark.asyncio
+    async def test_holds_previous_total_while_midnight_value_is_missing(self):
+        """00:05, Mitternachtswert fehlt → Vortagssumme mit altem day_start."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(minutes=10)
+        coord = self._coord(self._yesterday(8.4, prev_ts))
+
+        result = await _poll(coord, _at(0, 5), _reading(None, None, 8.4, prev_ts, False))
+
+        assert result == self._yesterday(8.4, prev_ts)
+        assert coord._last_good_data == result
+
+    @pytest.mark.asyncio
+    async def test_null_midnight_value_does_not_complete_the_day(self):
+        """Mitternachts-Zeitstempel vorhanden, aber null: Der Parser meldet
+        previous_complete=False, der Koordinator hält weiter."""
+        from custom_components.geosphere_austria_plus.api import GeoSphereApi
+
+        payload = {
+            "timestamps": ["2026-12-06T22:50+00:00", "2026-12-06T23:00+00:00", "2026-12-06T23:10+00:00"],
+            "features": [{"properties": {"parameters": {"RR": {"data": [1.5, None, 0.3]}}}}],
+        }
+        reading = GeoSphereApi._parse_precipitation_history(
+            payload, _MIDNIGHT_UTC, _at(0, 15), _PREV_START.astimezone(timezone.utc)
+        )
+        assert reading["previous_complete"] is False
+        assert reading["previous_total"] == 1.5
+        assert reading["total"] == 0.3
+
+        coord = self._coord(self._yesterday(1.5, _MIDNIGHT_UTC - timedelta(minutes=10)))
+        result = await _poll(coord, _at(0, 15), reading)
+
+        assert result["value"] == 1.5
+        assert result["day_start"] == _PREV_START
+
+    @pytest.mark.asyncio
+    async def test_switches_when_complete_total_was_already_reported(self):
+        """Mitternachtswert da und ohne Niederschlag: Die gemeldete Vortagssumme
+        ist schon vollständig → sofort neuer Tag, inklusive Regen seit Mitternacht."""
+        coord = self._coord(self._yesterday(8.4, _MIDNIGHT_UTC - timedelta(minutes=10)))
+        last_ts = _MIDNIGHT_UTC + timedelta(minutes=10)
+
+        result = await _poll(
+            coord, _at(0, 13), _reading(0.6, last_ts, 8.4, _MIDNIGHT_UTC, True)
+        )
+
+        assert result == {
+            "value": 0.6,
+            "day_start": _DAY_START,
+            "available": True,
+            "last_valid_ts": last_ts,
+        }
+
+    @pytest.mark.asyncio
+    async def test_reports_complete_total_once_before_switching(self):
+        """Bringt der Abruf das letzte Intervall mit Niederschlag, wird zuerst
+        die vollständige Vortagssumme gemeldet und erst beim nächsten Abruf
+        gewechselt. Sonst fehlte das letzte Intervall in der Statistik."""
+        coord = self._coord(self._yesterday(8.4, _MIDNIGHT_UTC - timedelta(minutes=10)))
+        last_ts = _MIDNIGHT_UTC + timedelta(minutes=10)
+
+        first = await _poll(
+            coord, _at(0, 13), _reading(0.6, last_ts, 8.9, _MIDNIGHT_UTC, True)
+        )
+        assert first == self._yesterday(8.9, _MIDNIGHT_UTC)
+
+        second = await _poll(
+            coord,
+            _at(0, 23),
+            _reading(0.7, last_ts + timedelta(minutes=10), 8.9, _MIDNIGHT_UTC, True),
+        )
+        assert second["value"] == 0.7
+        assert second["day_start"] == _DAY_START
+
+    @pytest.mark.asyncio
+    async def test_deadline_switches_without_midnight_value(self):
+        """00:30 ohne Mitternachtswert → trotzdem neuer Tag."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(minutes=10)
+        coord = self._coord(self._yesterday(8.4, prev_ts))
+
+        just_before = await _poll(
+            coord, _at(0, 29), _reading(None, None, 8.4, prev_ts, False)
+        )
+        assert just_before["day_start"] == _PREV_START
+
+        result = await _poll(coord, _at(0, 30), _reading(None, None, 8.4, prev_ts, False))
+
+        assert result["day_start"] == _DAY_START
+        assert result["value"] is None
+        assert result["available"] is True
+
+    @pytest.mark.asyncio
+    async def test_deadline_switches_even_if_complete_total_was_never_reported(self):
+        coord = self._coord(self._yesterday(8.4, _MIDNIGHT_UTC - timedelta(minutes=10)))
+        last_ts = _MIDNIGHT_UTC + timedelta(minutes=20)
+
+        result = await _poll(
+            coord, _at(0, 30), _reading(0.6, last_ts, 8.9, _MIDNIGHT_UTC, True)
+        )
+
+        assert result["day_start"] == _DAY_START
+        assert result["value"] == 0.6
+
+    @pytest.mark.asyncio
+    async def test_start_during_hold_shows_previous_total(self):
+        """Home Assistant startet um 00:10: Der erste Abruf zeigt die
+        Vortagssumme, nicht unknown."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(minutes=10)
+        coord = self._coord(None)
+
+        result = await _poll(coord, _at(0, 10), _reading(None, None, 3.1, prev_ts, False))
+
+        assert result == self._yesterday(3.1, prev_ts)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("total", [0.2, None], ids=["with_value", "no_value_yet"])
+    async def test_start_with_complete_previous_day_goes_straight_to_today(self, total):
+        """Start nach Veröffentlichung des Mitternachtswerts: Ohne früheren
+        Abruf ist unbekannt, ob vor dem Neustart schon zurückgesetzt wurde.
+        Die Vortagssumme noch einmal zu melden, könnte den Vortag in der
+        Statistik doppelt zählen → direkt der neue Tag."""
+        coord = self._coord(None)
+        last_ts = None if total is None else _MIDNIGHT_UTC + timedelta(minutes=10)
+
+        result = await _poll(
+            coord, _at(0, 15), _reading(total, last_ts, 3.1, _MIDNIGHT_UTC, True)
+        )
+
+        assert result["day_start"] == _DAY_START
+        assert result["value"] == total
+        assert result["available"] is True
+
+    @pytest.mark.asyncio
+    async def test_holds_until_new_day_has_a_value(self):
+        """Trockene Nacht, 00:05: Mitternachtswert da und Vortagssumme schon
+        gemeldet, aber der 00:10-Wert fehlt noch → weiter halten statt
+        „unknown“; gewechselt wird, sobald der neue Tag einen Wert hat."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(minutes=10)
+        coord = self._coord(self._yesterday(8.4, prev_ts))
+
+        first = await _poll(coord, _at(0, 5), _reading(None, None, 8.4, _MIDNIGHT_UTC, True))
+        assert first == self._yesterday(8.4, _MIDNIGHT_UTC)
+
+        last_ts = _MIDNIGHT_UTC + timedelta(minutes=10)
+        second = await _poll(
+            coord, _at(0, 15), _reading(0.0, last_ts, 8.4, _MIDNIGHT_UTC, True)
+        )
+        assert second == {
+            "value": 0.0,
+            "day_start": _DAY_START,
+            "available": True,
+            "last_valid_ts": last_ts,
+        }
+
+    @pytest.mark.asyncio
+    async def test_no_previous_day_data_starts_new_day_immediately(self):
+        """Erster Tag: Die Quelle hat für den Vortag keinen Wert → kein Halten."""
+        coord = self._coord(None)
+        last_ts = _MIDNIGHT_UTC + timedelta(minutes=10)
+
+        result = await _poll(coord, _at(0, 15), _reading(0.2, last_ts, None, None, False))
+
+        assert result["day_start"] == _DAY_START
+        assert result["value"] == 0.2
+
+    @pytest.mark.asyncio
+    async def test_never_returns_to_previous_day_after_switch(self):
+        """Verschwindet der Mitternachtswert nach dem Wechsel wieder aus der
+        Antwort, bleibt der Sensor beim neuen Tag (kein zweiter Reset)."""
+        coord = self._coord(
+            {
+                "value": 0.2,
+                "day_start": _DAY_START,
+                "available": True,
+                "last_valid_ts": _MIDNIGHT_UTC + timedelta(minutes=10),
+            }
+        )
+        last_ts = _MIDNIGHT_UTC + timedelta(minutes=20)
+
+        result = await _poll(
+            coord,
+            _at(0, 25),
+            _reading(0.3, last_ts, 3.1, _MIDNIGHT_UTC - timedelta(minutes=10), False),
+        )
+
+        assert result["day_start"] == _DAY_START
+        assert result["value"] == 0.3
+
+    @pytest.mark.asyncio
+    async def test_stale_previous_day_is_not_held(self):
+        """Letzter Wert des Vortags älter als das Höchstalter (60 min): Die
+        Quelle war schon vor Mitternacht veraltet → nichts halten."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(minutes=70)
+        coord = self._coord(None)
+
+        result = await _poll(coord, _at(0, 5), _reading(None, None, 3.1, prev_ts, False))
+
+        assert result["day_start"] == _DAY_START
+        assert result["value"] is None
+
+    @pytest.mark.asyncio
+    async def test_api_error_during_hold_serves_held_value_until_deadline(self):
+        """API-Fehler während des Haltens: Der gehaltene Wert kommt aus dem
+        Cache, aber nicht über die Frist hinaus."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(minutes=10)
+        coord = self._coord(self._yesterday(8.4, prev_ts))
+        held = await _poll(coord, _at(0, 5), _reading(None, None, 8.4, prev_ts, False))
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        with patch("homeassistant.util.dt.utcnow", return_value=_at(0, 15)):
+            assert await coord._async_update_data() == held
+
+        with patch("homeassistant.util.dt.utcnow", return_value=_at(0, 30)):
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("now_utc", "expected_prev_utc", "expected_start_utc", "prev_day_hours"),
+        [
+            # Tag nach der Frühjahrsumstellung: Der Vortag (29.03.) hat 23 Stunden
+            (
+                datetime(2026, 3, 29, 22, 5, tzinfo=timezone.utc),  # 30.03. 00:05 MESZ
+                datetime(2026, 3, 28, 23, 0, tzinfo=timezone.utc),
+                datetime(2026, 3, 29, 22, 0, tzinfo=timezone.utc),
+                23,
+            ),
+            # Tag nach der Herbstumstellung: Der Vortag (25.10.) hat 25 Stunden
+            (
+                datetime(2026, 10, 25, 23, 5, tzinfo=timezone.utc),  # 26.10. 00:05 MEZ
+                datetime(2026, 10, 24, 22, 0, tzinfo=timezone.utc),
+                datetime(2026, 10, 25, 23, 0, tzinfo=timezone.utc),
+                25,
+            ),
+        ],
+        ids=["after_spring_23h_day", "after_fall_25h_day"],
+    )
+    async def test_dst_previous_day_window_and_hold(
+        self, now_utc, expected_prev_utc, expected_start_utc, prev_day_hours
+    ):
+        """Der Vortag ist an Umstellungstagen 23 bzw. 25 Stunden lang; das
+        Fenster kommt aus dem lokalen Datum, nicht aus −24 h."""
+        coord = self._coord(None)
+        prev_ts = expected_start_utc - timedelta(minutes=10)
+        coord._api.get_precipitation_today = AsyncMock(
+            return_value=_reading(None, None, 5.0, prev_ts, False)
+        )
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            result = await coord._async_update_data()
+
+        call = coord._api.get_precipitation_today.call_args
+        passed_start = call.args[1]
+        passed_prev = call.kwargs["previous_start"]
+        assert passed_start.astimezone(timezone.utc) == expected_start_utc
+        assert passed_prev.astimezone(timezone.utc) == expected_prev_utc
+        assert expected_start_utc - expected_prev_utc == timedelta(hours=prev_day_hours)
+        assert result["value"] == 5.0
+        assert result["day_start"] == passed_prev

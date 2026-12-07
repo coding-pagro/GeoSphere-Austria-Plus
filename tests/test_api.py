@@ -1,6 +1,6 @@
 """Tests for GeoSphereApi – parsing methods (sync) and HTTP methods (async)."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -990,6 +990,118 @@ class TestGetPrecipitationToday:
         assert result["has_rr"] is True
         assert result["total"] == 0.3
         assert result["last_valid_ts"] == datetime(2026, 12, 6, 23, 30, tzinfo=timezone.utc)
+
+    @staticmethod
+    def _api_for(payload):
+        resp = _make_mock_response(payload)
+        resp.status = 200
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        return GeoSphereApi(session), session
+
+    @pytest.mark.asyncio
+    async def test_previous_start_yields_two_totals_from_one_request(self):
+        """Ein Abruf ab Mitternacht des Vortags liefert Vortagssumme
+        (previous_start < ts <= start) und Tagessumme (start < ts <= end) (#101)."""
+        payload = _make_rr_history_payload(
+            [
+                "2026-12-05T23:00+00:00",  # == previous_start → gehört zum Tag davor
+                "2026-12-05T23:10+00:00",
+                "2026-12-06T22:50+00:00",
+                "2026-12-06T23:00+00:00",  # == start → letztes Intervall des Vortags
+                "2026-12-06T23:10+00:00",
+                "2026-12-06T23:20+00:00",  # > end
+            ],
+            [7.0, 0.4, 1.1, 0.5, 0.2, 9.9],
+        )
+        api, session = self._api_for(payload)
+        previous_start = datetime(2026, 12, 5, 23, 0, tzinfo=timezone.utc)
+        start = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 6, 23, 15, tzinfo=timezone.utc)
+
+        result = await api.get_precipitation_today(
+            "11035", start, end, previous_start=previous_start
+        )
+
+        session.get.assert_called_once()
+        called_url = session.get.call_args.args[0]
+        assert "start=2026-12-05T23:00:00Z" in called_url
+        assert "end=2026-12-06T23:15:00Z" in called_url
+        assert result == {
+            "has_rr": True,
+            "total": 0.2,
+            "last_valid_ts": datetime(2026, 12, 6, 23, 10, tzinfo=timezone.utc),
+            "previous_total": 2.0,
+            "previous_last_valid_ts": start,
+            "previous_complete": True,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("timestamps", "values", "expected_total", "expected_ts"),
+        [
+            # Mitternachts-Zeitstempel noch nicht veröffentlicht
+            (["2026-12-06T22:50+00:00"], [1.1], 1.1, datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc)),
+            # veröffentlicht, aber null
+            (
+                ["2026-12-06T22:50+00:00", "2026-12-06T23:00+00:00"],
+                [1.1, None],
+                1.1,
+                datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+            ),
+            # veröffentlicht, aber ungültig (negativ)
+            (
+                ["2026-12-06T22:50+00:00", "2026-12-06T23:00+00:00"],
+                [1.1, -1.0],
+                1.1,
+                datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),
+            ),
+            # Vortag ganz ohne gültigen Wert
+            (["2026-12-06T22:50+00:00"], [None], None, None),
+        ],
+        ids=["midnight_missing", "midnight_null", "midnight_negative", "no_previous_values"],
+    )
+    async def test_previous_day_is_incomplete_without_valid_midnight_value(
+        self, timestamps, values, expected_total, expected_ts
+    ):
+        api, _session = self._api_for(_make_rr_history_payload(timestamps, values))
+
+        result = await api.get_precipitation_today(
+            "11035",
+            datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 6, 23, 5, tzinfo=timezone.utc),
+            previous_start=datetime(2026, 12, 5, 23, 0, tzinfo=timezone.utc),
+        )
+
+        assert result["previous_complete"] is False
+        assert result["previous_total"] == expected_total
+        assert result["previous_last_valid_ts"] == expected_ts
+        assert result["total"] is None
+
+    @pytest.mark.asyncio
+    async def test_without_previous_start_result_has_no_previous_keys(self):
+        api, _session = self._api_for(
+            _make_rr_history_payload(["2026-12-06T23:10+00:00"], [0.2])
+        )
+
+        result = await api.get_precipitation_today(
+            "11035",
+            datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 6, 23, 15, tzinfo=timezone.utc),
+        )
+
+        assert set(result) == {"has_rr", "total", "last_valid_ts"}
+
+    @pytest.mark.asyncio
+    async def test_previous_start_after_start_is_rejected(self):
+        api = GeoSphereApi(MagicMock())
+        start = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
+
+        with pytest.raises(ValueError):
+            await api.get_precipitation_today(
+                "11035", start, start + timedelta(minutes=5),
+                previous_start=start + timedelta(minutes=1),
+            )
 
     @pytest.mark.asyncio
     async def test_midnight_window_returns_none_with_has_rr_true(self):
