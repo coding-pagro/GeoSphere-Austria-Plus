@@ -1043,6 +1043,44 @@ class TestPrecipitationTodayCoordinator:
                 await coord._async_update_data()
 
     @pytest.mark.asyncio
+    async def test_cache_rejected_when_monotonic_age_exceeds_60_min(self):
+        """Monotones Cache-Alter > 60 min lässt den Cache ablaufen."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        now_utc = datetime(2026, 12, 7, 13, 20, tzinfo=timezone.utc)
+        coord._last_good_data = {
+            "value": 2.1,
+            "day_start": day_start,
+            "available": True,
+            "last_valid_ts": now_utc - timedelta(minutes=10),
+        }
+        _age_cache(coord, 61)
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+
+    @pytest.mark.asyncio
+    async def test_cache_rejected_when_cached_entry_unavailable(self):
+        """Ein bereits als unavailable markierter Cache wird bei API-Fehler nicht ausgeliefert."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        now_utc = datetime(2026, 12, 7, 13, 20, tzinfo=timezone.utc)
+        coord._last_good_data = {
+            "value": None,
+            "day_start": day_start,
+            "available": False,
+            "last_valid_ts": None,
+        }
+        _age_cache(coord, 10)
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("now_utc", "expected_day_start", "expected_utc_start"),
         [

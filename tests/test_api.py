@@ -1116,3 +1116,14 @@ class TestGetPrecipitationToday:
             "total": 0.4,
             "last_valid_ts": datetime(2026, 12, 6, 23, 20, tzinfo=timezone.utc),
         }
+
+    def test_parse_treats_naive_timestamp_as_utc(self):
+        start = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc)
+        payload = _make_rr_history_payload(["2026-12-06T23:20:00"], [0.6])
+        result = GeoSphereApi._parse_precipitation_history(payload, start, end)
+        assert result == {
+            "has_rr": True,
+            "total": 0.6,
+            "last_valid_ts": datetime(2026, 12, 6, 23, 20, tzinfo=timezone.utc),
+        }
