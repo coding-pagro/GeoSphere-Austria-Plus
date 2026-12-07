@@ -394,6 +394,11 @@ class GeoSphereApi:
         if len(coords) >= 3:
             result["_alt"] = coords[2]
 
+        # Zeitstempel der Messung, für die Angleichung der Vorhersage (#92)
+        timestamps = data.get("timestamps") or []
+        if timestamps:
+            result["_time"] = timestamps[-1]
+
         return result
 
     # ------------------------------------------------------------------

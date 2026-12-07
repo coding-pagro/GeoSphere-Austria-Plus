@@ -19,14 +19,25 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfLength,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    ALIGNMENT_EDGE_TOLERANCE,
+    ALIGNMENT_MAX_OFFSET,
+    ALIGNMENT_PUSH_INTERVAL,
+    ALIGNMENT_SENSOR_MAX,
+    ALIGNMENT_SENSOR_MAX_AGE,
+    ALIGNMENT_SENSOR_MIN,
+    ALIGNMENT_TAU_HOURS,
+    ALIGNMENT_TAWES_HOLD,
     ATTRIBUTION,
+    CONF_FORECAST_ALIGNMENT,
+    CONF_REFERENCE_SENSOR,
     OPEN_METEO_ATTRIBUTION,
     DOMAIN,
     CONF_NAME,
@@ -45,6 +56,13 @@ from .const import (
     OPEN_METEO_FORECAST_DAYS_DEFAULT,
 )
 from .daily_window import in_daily_window
+from .forecast_alignment import (
+    Alignment,
+    apply_alignment,
+    compute_alignment,
+    parse_time,
+    temperature_series,
+)
 from .precipitation_phase import phase_from_wet_bulb, wet_bulb_temperature
 from .coordinator import (
     GeoSphereCurrentCoordinator,
@@ -268,6 +286,15 @@ async def async_setup_entry(
             entry.data.get(CONF_OPEN_METEO_FORECAST_DAYS, OPEN_METEO_FORECAST_DAYS_DEFAULT),
         )
     )
+    alignment_enabled = bool(
+        entry.options.get(
+            CONF_FORECAST_ALIGNMENT, entry.data.get(CONF_FORECAST_ALIGNMENT, False)
+        )
+    )
+    reference_sensor: str | None = (
+        entry.options.get(CONF_REFERENCE_SENSOR, entry.data.get(CONF_REFERENCE_SENSOR))
+        or None
+    )
 
     entities = [
         GeoSphereWeatherEntity(
@@ -281,9 +308,13 @@ async def async_setup_entry(
             all_forecast_coordinators=all_forecast_coordinators,
             open_meteo_coordinator=open_meteo_coordinator,
             open_meteo_forecast_days=open_meteo_forecast_days,
+            alignment_enabled=alignment_enabled,
+            reference_sensor=reference_sensor,
         )
         for model in models
     ]
+    # Für die Diagnose (Referenz und Versatz der Angleichung, #92)
+    coordinators["_weather_entities"] = entities
 
     # Aktive unique_ids für spätere Cleanup-Logik registrieren
     coordinators.setdefault("_active_unique_ids", set()).update(
@@ -321,8 +352,16 @@ class GeoSphereWeatherEntity(
         open_meteo_coordinator: GeoSphereOpenMeteoDailyCoordinator | None = None,
         open_meteo_forecast_days: int = OPEN_METEO_FORECAST_DAYS_DEFAULT,
         lat: float = 47.5,
+        alignment_enabled: bool = False,
+        reference_sensor: str | None = None,
     ) -> None:
         super().__init__(forecast_coordinator)
+        # Experimentelle Angleichung der Temperaturvorhersage (#92)
+        self._alignment_enabled = alignment_enabled
+        self._reference_sensor = reference_sensor if alignment_enabled else None
+        self._last_alignment_push: datetime | None = None
+        self._cancel_alignment_push: Any = None
+        self._last_tawes_alignment: Alignment | None = None
         self._current_coordinator = current_coordinator
         self._open_meteo_coordinator = open_meteo_coordinator
         self._open_meteo_forecast_days = open_meteo_forecast_days
@@ -670,6 +709,162 @@ class GeoSphereWeatherEntity(
     # Stündliche Vorhersage
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Angleichung der Temperaturvorhersage an eine Messung (experimentell, #92)
+    # ------------------------------------------------------------------
+
+    def _aligned_forecast(self) -> list[dict[str, Any]]:
+        """Vorhersagepunkte mit angeglichenem t2m (ohne Angleichung unverändert)."""
+        raw = self._forecast_raw
+        if not getattr(self, "_alignment_enabled", False):
+            return raw
+        return apply_alignment(raw, self.current_alignment(), ALIGNMENT_TAU_HOURS)
+
+    def current_alignment(self) -> Alignment | None:
+        """Referenz wählen: eigener Sensor, sonst TAWES-Station, sonst keine."""
+        if not getattr(self, "_alignment_enabled", False):
+            return None
+        return self._sensor_alignment() or self._tawes_alignment()
+
+    def _sensor_reading(self) -> tuple[float, datetime] | None:
+        """Gültiger Wert des eigenen Außensensors in °C samt Messzeitpunkt."""
+        if not self._reference_sensor or getattr(self, "hass", None) is None:
+            return None
+        state = self.hass.states.get(self._reference_sensor)
+        if state is None or state.state in ("unknown", "unavailable", None, ""):
+            return None
+        try:
+            value = float(state.state)
+        except (TypeError, ValueError):
+            return None
+        unit = state.attributes.get("unit_of_measurement")
+        if unit == "°F":
+            value = (value - 32.0) * 5.0 / 9.0
+        elif unit == "K":
+            value -= 273.15
+        elif unit not in (None, "°C"):
+            return None
+        if not math.isfinite(value) or not (
+            ALIGNMENT_SENSOR_MIN <= value <= ALIGNMENT_SENSOR_MAX
+        ):
+            return None
+        # last_reported zählt auch Meldungen ohne Wertänderung. Viele Sensoren
+        # melden aber nur bei Änderung: Bei gleichbleibender Temperatur (Nebel,
+        # Inversion) bleibt der Stand lange alt und gilt trotzdem. Das
+        # Höchstalter fängt nur ausgefallene Sensoren ab, die nicht
+        # „unavailable" werden.
+        reported = parse_time(
+            getattr(state, "last_reported", None) or getattr(state, "last_updated", None)
+        )
+        if reported is None:
+            return None
+        now = datetime.now(timezone.utc)
+        if now - reported > timedelta(minutes=ALIGNMENT_SENSOR_MAX_AGE):
+            return None
+        # Der Zustand ist der aktuell gültige Wert, also gegen das Modell von
+        # jetzt vergleichen, nicht gegen das vom Zeitpunkt der letzten Meldung.
+        return value, now
+
+    def _sensor_alignment(self) -> Alignment | None:
+        """Eigener Sensor: Versatz am konfigurierten Standort."""
+        reading = self._sensor_reading()
+        if reading is None:
+            return None
+        value, reported = reading
+        return compute_alignment(
+            value,
+            reported,
+            temperature_series(self._forecast_raw),
+            "sensor",
+            ALIGNMENT_MAX_OFFSET,
+            timedelta(minutes=ALIGNMENT_EDGE_TOLERANCE),
+        )
+
+    def _tawes_alignment(self) -> Alignment | None:
+        """TAWES: Versatz am Stationspunkt, angewendet auf den Standort.
+
+        Fehlt in einem einzelnen Zyklus der Messwert oder die Stationsreihe,
+        gilt der letzte Versatz noch ALIGNMENT_TAWES_HOLD Minuten ab seinem
+        Messzeitpunkt, damit die Vorhersage nicht für 10 min auf das rohe
+        Modell zurückspringt. Ohne gültige TAWES-Daten (_valid_data) gilt er nicht.
+        """
+        if _valid_data(self._current_coordinator) is None:
+            self._last_tawes_alignment = None
+            return None
+        alignment = self._compute_tawes_alignment()
+        if alignment is not None:
+            self._last_tawes_alignment = alignment
+            return alignment
+        held: Alignment | None = getattr(self, "_last_tawes_alignment", None)
+        if held is not None and datetime.now(timezone.utc) - held.reference_time <= timedelta(
+            minutes=ALIGNMENT_TAWES_HOLD
+        ):
+            return held
+        self._last_tawes_alignment = None
+        return None
+
+    def _compute_tawes_alignment(self) -> Alignment | None:
+        current = self._current
+        tl = current.get("TL")
+        measured_at = parse_time(current.get("_time"))
+        if not isinstance(tl, (int, float)) or measured_at is None:
+            return None
+        station_series = temperature_series(
+            getattr(self.coordinator, "station_forecast", None)
+        )
+        return compute_alignment(
+            float(tl),
+            measured_at,
+            station_series,
+            "tawes",
+            ALIGNMENT_MAX_OFFSET,
+            timedelta(minutes=ALIGNMENT_EDGE_TOLERANCE),
+        )
+
+    def alignment_diagnostics(self) -> dict[str, Any]:
+        """Zustand der Angleichung für die Diagnose."""
+        alignment = self.current_alignment()
+        result: dict[str, Any] = {
+            "enabled": self._alignment_enabled,
+            "reference_sensor_configured": bool(self._reference_sensor),
+            "source": alignment.source if alignment else None,
+        }
+        if alignment is not None:
+            result.update(
+                offset=round(alignment.offset, 2),
+                measured=round(alignment.measured, 2),
+                model=round(alignment.model, 2),
+                reference_time=alignment.reference_time.isoformat(),
+                tau_hours=ALIGNMENT_TAU_HOURS,
+            )
+        return result
+
+    @callback
+    def _handle_reference_sensor_change(self, event: Event[Any]) -> None:
+        """Eigener Sensor hat sich geändert: Abonnenten höchstens alle 10 min neu beliefern."""
+        if self._cancel_alignment_push is not None:
+            return  # nachlaufende Aktualisierung ist schon geplant
+        now = datetime.now(timezone.utc)
+        interval = timedelta(minutes=ALIGNMENT_PUSH_INTERVAL)
+        if self._last_alignment_push is None or now - self._last_alignment_push >= interval:
+            self._last_alignment_push = now
+            self._push_forecast_listeners()
+            return
+        delay = (self._last_alignment_push + interval - now).total_seconds()
+
+        @callback
+        def _delayed_push(_now: Any) -> None:
+            self._cancel_alignment_push = None
+            self._last_alignment_push = datetime.now(timezone.utc)
+            self._push_forecast_listeners()
+
+        self._cancel_alignment_push = async_call_later(self.hass, delay, _delayed_push)
+
+    def _cancel_pending_alignment_push(self) -> None:
+        if self._cancel_alignment_push is not None:
+            self._cancel_alignment_push()
+            self._cancel_alignment_push = None
+
     async def async_forecast_hourly(self) -> list[Forecast] | None:
         """Stündliche Vorhersage aus NWP-Daten."""
         if not self.coordinator.last_update_success:
@@ -688,7 +883,7 @@ class GeoSphereWeatherEntity(
             else None
         )
 
-        for entry in self._forecast_raw:
+        for entry in self._aligned_forecast():
             ts_str = entry.get("datetime")
             if not ts_str:
                 continue
@@ -778,7 +973,7 @@ class GeoSphereWeatherEntity(
         days: dict[str, list[dict[str, Any]]] = defaultdict(list)
         day_last_utc_hour: dict[str, int] = {}
 
-        for entry in self._forecast_raw:
+        for entry in self._aligned_forecast():
             ts_str = entry.get("datetime")
             if not ts_str:
                 continue
@@ -1097,9 +1292,10 @@ class GeoSphereWeatherEntity(
         if self._current_coordinator is not None:
             # Der TAWES-tcc-Proxy fließt in die Nowcast-Stundenkacheln ein; für
             # NWP/Ensemble ändert TAWES nur den aktuellen Zustand.
+            # Mit Angleichung verschiebt jede neue Messung die Vorhersage.
             tawes_cb = (
                 self._handle_secondary_update
-                if is_nowcast
+                if is_nowcast or self._alignment_enabled
                 else self.async_write_ha_state
             )
             self.async_on_remove(
@@ -1129,6 +1325,15 @@ class GeoSphereWeatherEntity(
                     self._handle_secondary_update
                 )
             )
+        if self._reference_sensor:
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass,
+                    [self._reference_sensor],
+                    self._handle_reference_sensor_change,
+                )
+            )
+            self.async_on_remove(self._cancel_pending_alignment_push)
 
     # HA liefert Vorhersagen an abonnierte Karten (weather/subscribe_forecast)
     # nur über async_update_listeners aus — ein reines State-Update reicht nicht.

@@ -10,6 +10,9 @@ CONF_LATITUDE = "lat"
 CONF_LONGITUDE = "lon"
 CONF_ENABLE_WARNINGS = "enable_warnings"
 CONF_ENABLE_AIR_QUALITY = "enable_air_quality"
+# Experimentell (#92): Temperaturvorhersage an eine aktuelle Messung angleichen
+CONF_FORECAST_ALIGNMENT = "forecast_alignment"
+CONF_REFERENCE_SENSOR = "reference_sensor"
 
 # Keys für hass.data
 DATA_CURRENT = "current"
@@ -55,6 +58,29 @@ NOWCAST_MAX_CACHE_AGE = 120       # ~2–3 h Horizont (15-min-Schritte)
 AIR_QUALITY_MAX_CACHE_AGE = 360   # stündliche Reihe, deckt mehrere Stunden ab
 FORECAST_MAX_CACHE_AGE = 360      # ~60 h Vorhersage (NWP/Ensemble), Modelllauf alle 3 h
 OPEN_METEO_MAX_CACHE_AGE = 1440   # Tagesverlängerung ab Tag 3, ändert sich langsam
+
+# Angleichung der Temperaturvorhersage (experimentell, #92). Versatz =
+# Messung − Modell zum Messzeitpunkt, klingt mit exp(−Vorlauf/tau) ab.
+# tau: Forecast-Log (25 Stationen, 25.10.–05.12.2026) bis 6 h Vorlauf am besten
+# mit 12–24 h; Startwert 12 h, mit den Daten bis +24 h (ab 05.12.) nachjustieren.
+ALIGNMENT_TAU_HOURS = 12.0
+ALIGNMENT_MAX_OFFSET = 10.0          # °C; am 05.12.2026 waren +7,6 °C nötig
+# Eigener Sensor: Wert gilt nur, wenn er höchstens so alt ist (last_reported).
+# Großzügig, weil viele Sensoren nur bei Wertänderung melden und die
+# Temperatur bei Nebel oder Inversion lange gleich bleibt.
+ALIGNMENT_SENSOR_MAX_AGE = 120       # Minuten
+# TAWES: Fällt ein Zyklus aus (TL fehlt), gilt der letzte Versatz noch so lange
+# ab seinem Messzeitpunkt
+ALIGNMENT_TAWES_HOLD = 30            # Minuten
+ALIGNMENT_SENSOR_MIN = -50.0         # °C, Plausibilitätsbereich
+ALIGNMENT_SENSOR_MAX = 50.0
+# Vorhersage-Abonnenten bei Sensoränderungen höchstens so oft benachrichtigen
+ALIGNMENT_PUSH_INTERVAL = 10         # Minuten
+# Liegt die Station näher am Standort, wird die Standortvorhersage als
+# Modellwert der Station genommen (kein zweiter Abruf)
+ALIGNMENT_SAME_POINT_DEG = 0.005
+# Messung bis so viele Minuten vor dem ersten Vorhersageschritt gilt noch als abgedeckt
+ALIGNMENT_EDGE_TOLERANCE = 60
 
 # GeoSphere API
 API_BASE = "https://dataset.api.hub.geosphere.at/v1"

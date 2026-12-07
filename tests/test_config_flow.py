@@ -356,8 +356,10 @@ class _FakeReconfigureFlow(_FakeConfigFlow):
     def _abort_if_unique_id_mismatch(self, reason="reconfigure_unique_id_mismatch"):
         self._mismatch_called = True
 
-    def async_update_reload_and_abort(self, entry, data=None, title=None):
-        self._update_args = {"entry": entry, "data": data, "title": title}
+    def async_update_reload_and_abort(self, entry, data=None, title=None, options=None):
+        self._update_args = {
+            "entry": entry, "data": data, "title": title, "options": options,
+        }
         return {"type": "abort", "reason": "reconfigure_successful"}
 
     def _build_schema_with_defaults(self, entry):
@@ -394,6 +396,28 @@ class TestReconfigureFlow:
         assert fake._update_args is not None
         assert fake._update_args["data"][CONF_LATITUDE] == 48.21
         assert fake._update_args["data"][CONF_LONGITUDE] == 16.37
+        # Ohne gespeicherte Options bleiben sie unberührt
+        assert fake._update_args["options"] is None
+
+    async def test_submit_overrides_saved_options(self):
+        """Options haben Vorrang vor Data: Reconfigure muss sie mitziehen."""
+        from custom_components.geosphere_austria_plus.config_flow import (
+            GeoSphereAustriaPlusConfigFlow,
+        )
+        fake = _FakeReconfigureFlow(
+            entry_data={**_BASE_USER_INPUT, CONF_LATITUDE: 47.5, CONF_LONGITUDE: 13.1},
+            entry_options={CONF_LATITUDE: 47.5, "enable_warnings": True, "fremd": 1},
+            stations=[_VALID_STATION],
+        )
+        new_input = {
+            **_BASE_USER_INPUT, CONF_LATITUDE: 48.21, CONF_LONGITUDE: 16.37,
+            "enable_warnings": False,
+        }
+        await GeoSphereAustriaPlusConfigFlow.async_step_reconfigure(fake, new_input)
+        # Nur bereits gespeicherte Schlüssel werden überschrieben, der Rest bleibt
+        assert fake._update_args["options"] == {
+            CONF_LATITUDE: 48.21, "enable_warnings": False, "fremd": 1,
+        }
 
     async def test_unique_id_mismatch_check_called_on_submit(self):
         """Bei Reconfigure muss die unique_id-Kollision mit ANDEREN Einträgen
