@@ -18,6 +18,7 @@ Läufen alle 20 Minuten; bis Dateiversion 2 ca. 3 KiB) mit
 | Nowcast | `nowcast-v1-15min-1km`: `t2m` (Temperatur), `rr` (Niederschlag), `pt` (Niederschlagstyp) | alle Schritte, ca. 3 h voraus |
 | NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol) | aktuelle Stunde + 24 h |
 | Messungen | `tawes-v1-10min`: `TL`, `RR`, `TP` (Taupunkt), `P` (Luftdruck) | letzte ca. 6 h |
+| INCA-Analyse | `inca-v1-1h-1km`: `RR` (Stundensumme des Niederschlags) | letzte 27 h |
 
 `pt`, `sf`, `sy`, `TP` und `P` gibt es ab Dateiversion 2 (`"version": 2`, seit 2026-11-28). Sie
 dienen dem Vergleich der **Niederschlagsart**: Welche Art sagen Nowcast (`pt`) und NWP (`sy`, Anteil
@@ -34,9 +35,17 @@ Angleichung der Vorhersage an die Stationsmessung abklingen soll (Issue #92). Da
 Messfenster schließt Lücken, wenn die Windows-Aufgabe nachts nicht läuft und nur der stündliche
 Reserve-Zeitplan einspringt.
 
+Ab Dateiversion 4 enthält jeder Lauf zusätzlich die INCA-Analyse `RR` der letzten 27 Stunden an den
+Stationskoordinaten. Hintergrund ist Issue #97 (Tagessumme des Niederschlags an den konfigurierten
+Koordinaten): Jeder Stundenwert wird über viele Läufe hinweg erneut abgerufen, daraus lässt sich
+ablesen, ob GeoSphere veröffentlichte Werte nachträglich ändert. 27 Stunden, damit jeder Lauf den
+ganzen lokalen Tag seit Mitternacht enthält. Änderungen nach mehr als 27 Stunden sieht das Log
+nicht; die lassen sich bei der Auswertung mit einem einzelnen Nachabruf prüfen. `RR` ist die Summe
+der Stunde, die am Zeitstempel endet (an fünf Stationen über 30 Tage gegen TAWES geprüft).
+
 für 25 Stationen (`stations.json`): gleichmäßig über die Höhe von 116 m bis 3437 m verteilt, dazu
 die Station des Users (11389, St. Pölten Landhaus). Neue Liste erzeugen:
-`python forecast_log.py init-stations --n 40`. Pro Lauf sind es nur **3 API-Abfragen**.
+`python forecast_log.py init-stations --n 40`. Pro Lauf sind es nur **4 API-Abfragen**.
 
 ## Auswerten
 
@@ -55,6 +64,11 @@ sind. Ausgegeben werden:
   mit Daten ab Dateiversion 3.
 * **Niederschlag** als Stundensumme: mittlerer Fehler, Bias sowie Trefferquote (POD),
   Fehlalarmquote (FAR) und CSI für Ereignisse ab 0,1 mm/h.
+* **INCA-Analyse** (ab Dateiversion 4): wie viele Stundenwerte sich nach dem ersten Erscheinen noch
+  geändert haben, um wie viel, in welche Richtung und wie alt der Wert dabei war, getrennt nach
+  nassen und trockenen Stunden. Dazu die Latenz bis zum ersten Erscheinen (Obergrenze, weil nur
+  alle 20 Minuten gesammelt wird) und wie oft die Tagessumme seit lokaler Mitternacht von einem
+  Lauf zum nächsten gesunken ist.
 
 Annahmen: TAWES-Zeitstempel bezeichnen das Ende des 10-Minuten-Intervalls, Prognose-Niederschlag gilt
 für das Intervall, das am Zeitstempel endet. Sollte der Nowcast-Bias beim Niederschlag auffällig
