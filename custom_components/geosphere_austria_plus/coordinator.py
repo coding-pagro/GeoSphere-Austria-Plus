@@ -236,6 +236,7 @@ class GeoSpherePrecipitationTodayCoordinator(
         )
         self._retry_init(CURRENT_MAX_CACHE_AGE)
         self._cancel_midnight_listener: CALLBACK_TYPE | None = None
+        self._missing_rr_logged: bool = False
 
     def start_midnight_listener(self) -> None:
         """Lokalen Mitternachts-Timer starten (erst nach erfolgreichem Setup, idempotent)."""
@@ -294,21 +295,25 @@ class GeoSpherePrecipitationTodayCoordinator(
 
         # Post-Request-Prüfung: Lief der Request über Mitternacht hinweg,
         # darf das Vortagesergebnis nicht mehr als heutiger Zustand landen.
-        post_now_utc, post_day_start = _current_day_bounds()
+        _post_now_utc, post_day_start = _current_day_bounds()
         if post_day_start != day_start:
-            is_stale_new_day = (
-                post_now_utc - post_day_start.astimezone(timezone.utc)
-            ) > self._max_cache_age
             result: PrecipitationTodayData = {
                 "value": None,
                 "day_start": post_day_start,
-                "available": reading["has_rr"] and not is_stale_new_day,
+                "available": reading["has_rr"],
                 "last_valid_ts": None,
             }
             self._retry_on_success(result)
             return result
 
         if not reading["has_rr"]:
+            if not self._missing_rr_logged:
+                _LOGGER.info(
+                    "TAWES-Station %s liefert keinen Niederschlagsparameter (RR) — "
+                    "Sensor 'Niederschlag heute' bleibt nicht verfügbar",
+                    self.station_id,
+                )
+                self._missing_rr_logged = True
             result = {
                 "value": None,
                 "day_start": day_start,
@@ -318,12 +323,15 @@ class GeoSpherePrecipitationTodayCoordinator(
             self._retry_on_success(result)
             return result
 
+        self._missing_rr_logged = False
         last_valid_ts = reading["last_valid_ts"]
         freshness_ref = (
             last_valid_ts
             if last_valid_ts is not None
             else day_start.astimezone(timezone.utc)
         )
+        # Der historische TAWES-Feed läuft nahezu in Echtzeit (gemessene Latenz
+        # wenige Minuten gegenüber /current), sodass 60 min reichlich Puffer bieten.
         is_stale = (now_utc - freshness_ref) > self._max_cache_age
         result = {
             "value": None if is_stale else reading["total"],

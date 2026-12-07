@@ -157,7 +157,8 @@ class GeoSphereApi:
             async with self._session.get(url, timeout=TIMEOUT) as resp:
                 if resp.status == 400:
                     body = await resp.json(content_type=None)
-                    detail = body.get("detail", "") if isinstance(body, dict) else ""
+                    raw_detail = body.get("detail", "") if isinstance(body, dict) else ""
+                    detail = raw_detail if isinstance(raw_detail, str) else str(raw_detail)
                     missing = self._extract_missing_params(detail)
                     if "RR" in missing:
                         _LOGGER.debug(
@@ -174,12 +175,22 @@ class GeoSphereApi:
                     )
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            if not isinstance(data, dict):
+                raise GeoSphereApiError(
+                    "Fehler beim Abrufen der Niederschlagssumme: unerwartetes Antwortformat"
+                )
+            return self._parse_precipitation_history(data, start_utc, end_utc)
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            KeyError,
+        ) as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der Niederschlagssumme: {err}"
             ) from err
-
-        return self._parse_precipitation_history(data, start_utc, end_utc)
 
     @staticmethod
     def _parse_precipitation_history(

@@ -941,18 +941,63 @@ class TestPrecipitationTodayCoordinator:
         assert result["value"] is None
 
     @pytest.mark.asyncio
-    async def test_station_without_rr_is_unavailable(self):
-        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="99999")
+    async def test_station_without_rr_is_unavailable_and_logs_once(self, caplog):
+        coord = _make_coordinator(
+            GeoSpherePrecipitationTodayCoordinator,
+            station_id="99999",
+            _missing_rr_logged=False,
+        )
         now_utc = datetime(2026, 12, 7, 11, 0, tzinfo=timezone.utc)
         coord._api.get_precipitation_today = AsyncMock(
             return_value={"has_rr": False, "total": None, "last_valid_ts": None}
         )
 
+        with caplog.at_level("INFO"), patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            first = await coord._async_update_data()
+            second = await coord._async_update_data()
+
+        assert first["available"] is False
+        assert first["value"] is None
+        assert second["available"] is False
+        info_logs = [r for r in caplog.records if "99999" in r.message]
+        assert len(info_logs) == 1
+
+    @pytest.mark.asyncio
+    async def test_malformed_api_response_serves_cache_and_schedules_retry(self):
+        """Unerwartetes 200-JSON (z. B. Liste) muss über GeoSphereApiError in Cache/Retry laufen."""
+        from custom_components.geosphere_austria_plus.api import GeoSphereApi
+
+        coord = _make_coordinator(
+            GeoSpherePrecipitationTodayCoordinator,
+            station_id="11035",
+            _missing_rr_logged=False,
+        )
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        now_utc = datetime(2026, 12, 7, 11, 30, tzinfo=timezone.utc)
+        cached = {
+            "value": 3.2,
+            "day_start": day_start,
+            "available": True,
+            "last_valid_ts": datetime(2026, 12, 7, 11, 10, tzinfo=timezone.utc),
+        }
+        coord._last_good_data = cached
+        _age_cache(coord, 20)
+
+        resp = AsyncMock()
+        resp.status = 200
+        resp.raise_for_status = MagicMock()
+        resp.json = AsyncMock(return_value=["unexpected", "list"])
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        coord._api = GeoSphereApi(session)
+
         with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
             result = await coord._async_update_data()
 
-        assert result["available"] is False
-        assert result["value"] is None
+        assert result == cached
+        coord.hass.async_call_later.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_post_request_midnight_crossing_discards_yesterday(self):

@@ -1127,3 +1127,45 @@ class TestGetPrecipitationToday:
             "total": 0.6,
             "last_valid_ts": datetime(2026, 12, 6, 23, 20, tzinfo=timezone.utc),
         }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            ["not", "a", "dict"],
+            {"timestamps": ["2026-12-07T00:00+00:00"], "features": ["bad-feature"]},
+        ],
+        ids=["list_body", "non_dict_feature"],
+    )
+    async def test_malformed_200_payload_raises_api_error(self, payload):
+        """Unerwartetes 200-JSON muss als GeoSphereApiError enden, damit Cache/Retry greifen."""
+        resp = _make_mock_response(payload)
+        resp.status = 200
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        api = GeoSphereApi(session)
+
+        with pytest.raises(GeoSphereApiError):
+            await api.get_precipitation_today(
+                "11035",
+                datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
+            )
+
+    @pytest.mark.asyncio
+    async def test_http_400_with_list_detail_raises_api_error(self):
+        """FastAPI-400 mit detail-Liste darf keinen TypeError außerhalb von GeoSphereApiError werfen."""
+        resp = _make_mock_response(
+            {"detail": [{"loc": ["query", "start"], "msg": "invalid datetime"}]}
+        )
+        resp.status = 400
+        session = MagicMock()
+        session.get = MagicMock(return_value=resp)
+        api = GeoSphereApi(session)
+
+        with pytest.raises(GeoSphereApiError, match="HTTP 400"):
+            await api.get_precipitation_today(
+                "11035",
+                datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
+            )
