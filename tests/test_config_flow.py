@@ -730,3 +730,76 @@ class TestSchemaConstruction:
         flow = _make_real_flow()
         schema = flow._build_schema()
         assert schema is not None
+
+
+# ---------------------------------------------------------------------------
+# Station wieder entfernen
+# ---------------------------------------------------------------------------
+
+def _station_field_kwargs(build):
+    """kwargs des Stationsfelds einsammeln (voluptuous ist in den Tests gemockt)."""
+    from unittest.mock import patch
+
+    from custom_components.geosphere_austria_plus import config_flow
+
+    captured: dict = {}
+
+    def _optional(key, **kwargs):
+        captured[key] = kwargs
+        return key
+
+    fake_vol = MagicMock()
+    fake_vol.Required.side_effect = lambda key, **_kw: key
+    fake_vol.Optional.side_effect = _optional
+    fake_vol.Schema.side_effect = lambda mapping: mapping
+    with patch.object(config_flow, "vol", fake_vol):
+        build()
+    return captured[CONF_STATION_ID]
+
+
+class TestStationCanBeCleared:
+    """Leert man das Stationsfeld mit dem X, schickt das Frontend den Schlüssel
+    nicht mit. Ein `default` würde dann wieder die alte Station einsetzen;
+    deshalb steht die Station nur als `suggested_value` im Schema."""
+
+    def test_options_schema_suggests_station_without_default(self):
+        handler = GeoSphereOptionsFlowHandler()
+        handler._stations = [_VALID_STATION]
+
+        kwargs = _station_field_kwargs(
+            lambda: handler._build_schema(
+                "Wien", _DEFAULT_LAT, _DEFAULT_LON, "11035", []
+            )
+        )
+
+        assert "default" not in kwargs
+        assert kwargs["description"] == {"suggested_value": "11035"}
+
+    def test_reconfigure_schema_suggests_station_without_default(self):
+        flow = _make_real_flow(stations=[_VALID_STATION])
+        entry = MagicMock()
+        entry.title = "Wien"
+        entry.data = {
+            CONF_LATITUDE: _DEFAULT_LAT,
+            CONF_LONGITUDE: _DEFAULT_LON,
+            CONF_STATION_ID: "11035",
+        }
+        entry.options = {}
+
+        kwargs = _station_field_kwargs(
+            lambda: flow._build_schema_with_defaults(entry)
+        )
+
+        assert "default" not in kwargs
+        assert kwargs["description"] == {"suggested_value": "11035"}
+
+    async def test_options_submit_without_station_key_removes_station(self):
+        user_input = {
+            k: v for k, v in _BASE_USER_INPUT.items() if k != CONF_STATION_ID
+        }
+        fake = _FakeOptionsFlow(data={CONF_STATION_ID: "11035"})
+
+        result = await _call(fake, user_input)
+
+        assert result["type"] == "create_entry"
+        assert result["data"][CONF_STATION_ID] is None
