@@ -903,9 +903,9 @@ class TestPrecipitationTodayCoordinator:
         }
 
     @pytest.mark.asyncio
-    async def test_midnight_window_without_previous_day_is_unknown(self):
-        """Um 00:05 MEZ ohne Messwerte und ohne Vortagssumme (erster Tag) gibt es
-        nichts zu halten → available=True, value=None, neuer Tag."""
+    async def test_midnight_window_without_any_valid_timestamp_is_unavailable(self):
+        """Um 00:05 MEZ ohne gültigen Messzeitpunkt in beiden Tagesfenstern fehlt
+        der Frischenachweis (z. B. Ausfall > 24 h) → available=False, value=None."""
         coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
         now_utc = datetime(2026, 12, 6, 23, 5, tzinfo=timezone.utc)  # 00:05 MEZ
         coord._api.get_precipitation_today = AsyncMock(
@@ -915,7 +915,7 @@ class TestPrecipitationTodayCoordinator:
         with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
             result = await coord._async_update_data()
 
-        assert result["available"] is True
+        assert result["available"] is False
         assert result["value"] is None
         assert result["day_start"] == datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
 
@@ -1036,7 +1036,8 @@ class TestPrecipitationTodayCoordinator:
 
     @pytest.mark.asyncio
     async def test_post_request_midnight_crossing_without_values_starts_new_day(self):
-        """Wie oben, aber der alte Tag hatte keinen gültigen Wert → nichts zu halten."""
+        """Wie oben, aber der alte Tag hatte keinen gültigen Wert → nichts zu halten,
+        und ohne Frischenachweis bleibt der neue Tag unavailable."""
         coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
         before = datetime(2026, 12, 6, 22, 59, 59, tzinfo=timezone.utc)
         after = datetime(2026, 12, 6, 23, 0, 2, tzinfo=timezone.utc)
@@ -1049,7 +1050,7 @@ class TestPrecipitationTodayCoordinator:
 
         assert result["day_start"] == datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
         assert result["value"] is None
-        assert result["available"] is True
+        assert result["available"] is False
         assert result["last_valid_ts"] is None
 
     @pytest.mark.asyncio
@@ -1172,6 +1173,25 @@ class TestPrecipitationTodayCoordinator:
             "last_valid_ts": None,
         }
         _age_cache(coord, 10)
+        coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+
+    @pytest.mark.asyncio
+    async def test_cache_rejected_when_cached_entry_has_no_last_valid_ts(self):
+        """Ein Cache-Eintrag ohne Messzeitpunkt gilt mangels Frischenachweis als abgelaufen."""
+        coord = _make_coordinator(GeoSpherePrecipitationTodayCoordinator, station_id="11035")
+        day_start = datetime(2026, 12, 7, 0, 0, tzinfo=_VIENNA)
+        now_utc = datetime(2026, 12, 6, 23, 10, tzinfo=timezone.utc)  # 00:10 MEZ
+        coord._last_good_data = {
+            "value": 0.0,
+            "day_start": day_start,
+            "available": True,
+            "last_valid_ts": None,
+        }
+        _age_cache(coord, 5)
         coord._api.get_precipitation_today = AsyncMock(side_effect=GeoSphereApiError("down"))
 
         with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
@@ -1537,7 +1557,7 @@ class TestPrecipitationDelayedReset:
     @pytest.mark.asyncio
     async def test_stale_previous_day_is_not_held(self):
         """Letzter Wert des Vortags älter als das Höchstalter (60 min): Die
-        Quelle war schon vor Mitternacht veraltet → nichts halten."""
+        Quelle war schon vor Mitternacht veraltet → nichts halten und unavailable."""
         prev_ts = _MIDNIGHT_UTC - timedelta(minutes=70)
         coord = self._coord(None)
 
@@ -1545,6 +1565,27 @@ class TestPrecipitationDelayedReset:
 
         assert result["day_start"] == _DAY_START
         assert result["value"] is None
+        assert result["available"] is False
+        assert result["last_valid_ts"] == prev_ts
+
+    @pytest.mark.asyncio
+    async def test_previous_day_timestamp_expires_after_deadline_without_today_values(self):
+        """Nach der Frist (00:30) ohne heutigen Messwert läuft die 60-min-Grenze ab
+        dem letzten Vortageswert (23:50 → 00:51 ist veraltet, nicht erst 01:01)."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(minutes=10)  # 23:50 MEZ
+        coord = self._coord(self._yesterday(8.4, prev_ts))
+        reading = _reading(None, None, 8.4, prev_ts, False)
+
+        fresh = await _poll(coord, _at(0, 30), reading)
+        assert fresh["day_start"] == _DAY_START
+        assert fresh["available"] is True
+        assert fresh["last_valid_ts"] == prev_ts
+
+        stale = await _poll(coord, _at(0, 51), reading)
+        assert stale["day_start"] == _DAY_START
+        assert stale["available"] is False
+        assert stale["value"] is None
+        assert stale["last_valid_ts"] == prev_ts
 
     @pytest.mark.asyncio
     async def test_api_error_during_hold_serves_held_value_until_deadline(self):

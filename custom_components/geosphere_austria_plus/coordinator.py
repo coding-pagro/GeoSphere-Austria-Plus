@@ -352,12 +352,9 @@ class GeoSpherePrecipitationTodayCoordinator(
         if not self._last_good_data["available"]:
             return True
         last_valid_ts = self._last_good_data["last_valid_ts"]
-        freshness_ref = (
-            last_valid_ts
-            if last_valid_ts is not None
-            else cached_day_start.astimezone(timezone.utc)
-        )
-        return (now_utc - freshness_ref) > self._max_cache_age
+        if last_valid_ts is None:
+            return True
+        return (now_utc - last_valid_ts) > self._max_cache_age
 
     async def _fetch_reading(
         self, previous_day_start: datetime, day_start: datetime, now_utc: datetime
@@ -440,6 +437,10 @@ class GeoSpherePrecipitationTodayCoordinator(
                 translation_placeholders={"error": str(err)},
             ) from err
 
+        # Letzten gültigen Messzeitpunkt über beide Tagesfenster sichern, bevor ein
+        # Mitternachtsübertritt `reading` auf das neue Tagespaar umschreibt.
+        fallback_ts = reading["last_valid_ts"] or reading.get("previous_last_valid_ts")
+
         # Post-Request-Prüfung: Lief der Request über Mitternacht hinweg, ist
         # seine Tagessumme inzwischen die (noch unvollständige) Vortagssumme.
         post_now_utc, post_day_start = _current_day_bounds()
@@ -474,15 +475,17 @@ class GeoSpherePrecipitationTodayCoordinator(
             self._retry_on_success(held)
             return held
 
-        last_valid_ts = reading["last_valid_ts"]
-        freshness_ref = (
-            last_valid_ts
-            if last_valid_ts is not None
-            else day_start.astimezone(timezone.utc)
+        last_valid_ts = (
+            reading["last_valid_ts"]
+            or reading.get("previous_last_valid_ts")
+            or fallback_ts
         )
-        # Der historische TAWES-Feed läuft nahezu in Echtzeit (gemessene Latenz
-        # wenige Minuten gegenüber /current), sodass 60 min reichlich Puffer bieten.
-        is_stale = (now_utc - freshness_ref) > self._max_cache_age
+        # Frische über beide Tagesfenster prüfen: Ohne gültigen Messzeitpunkt
+        # fehlt der Frischenachweis (z. B. Ausfall > 24 h) → nicht verfügbar.
+        is_stale = (
+            last_valid_ts is None
+            or (now_utc - last_valid_ts) > self._max_cache_age
+        )
         result = {
             "value": None if is_stale else reading["total"],
             "day_start": day_start,
@@ -550,8 +553,10 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
     Mit station_point (Angleichung an TAWES, #92) holt er zusätzlich die
     Vorhersage desselben Modells am Stationspunkt und hält sie in
     station_forecast. Scheitert nur dieser Zusatzabruf, bleibt die Haupt-
-    vorhersage gültig und die letzte Stationsreihe erhalten; der Abruf wird
-    beim nächsten TAWES-Update nachgeholt (async_retry_station_forecast).
+    vorhersage gültig und die letzte Stationsreihe bis zum Höchstalter des
+    Modells (_max_cache_age) erhalten; danach verfällt sie, damit veraltete
+    Modellstände keine neue Vorhersage verfälschen. Der Abruf wird beim
+    nächsten TAWES-Update nachgeholt (async_retry_station_forecast).
     """
 
     def __init__(
@@ -566,7 +571,8 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         self.lon = lon
         self.model = model
         self._station_point = station_point
-        self.station_forecast: list[dict[str, Any]] | None = None
+        self._station_forecast: list[dict[str, Any]] | None = None
+        self._station_forecast_time: float | None = None
         # True, wenn die Stationsreihe fehlt oder ihr letzter Abruf scheiterte
         self._station_forecast_stale: bool = False
         self._station_retry_running: bool = False
@@ -581,6 +587,41 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         self._retry_init(
             NOWCAST_MAX_CACHE_AGE if "nowcast" in model else FORECAST_MAX_CACHE_AGE
         )
+
+    def _station_forecast_max_age(self) -> timedelta:
+        """Höchstalter der Stationsreihe (identisch zum Cache-Limit des Modells)."""
+        max_age = getattr(self, "_max_cache_age", None)
+        if isinstance(max_age, timedelta):
+            return max_age
+        minutes = (
+            NOWCAST_MAX_CACHE_AGE
+            if "nowcast" in getattr(self, "model", "")
+            else FORECAST_MAX_CACHE_AGE
+        )
+        return timedelta(minutes=minutes)
+
+    def _station_forecast_expired(self) -> bool:
+        """True, wenn die Stationsreihe kein gültiges Alter mehr hat."""
+        fetched_at = getattr(self, "_station_forecast_time", None)
+        if not isinstance(fetched_at, (int, float)):
+            return True
+        return (
+            timedelta(seconds=_monotonic() - fetched_at)
+            > self._station_forecast_max_age()
+        )
+
+    @property
+    def station_forecast(self) -> list[dict[str, Any]] | None:
+        """Vorhersage am Stationspunkt, oder None, wenn sie abgelaufen ist."""
+        series: list[dict[str, Any]] | None = getattr(self, "_station_forecast", None)
+        if series is None or self._station_forecast_expired():
+            return None
+        return series
+
+    @station_forecast.setter
+    def station_forecast(self, value: list[dict[str, Any]] | None) -> None:
+        self._station_forecast = value
+        self._station_forecast_time = None if value is None else _monotonic()
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         # Die Stationsreihe läuft parallel zum Hauptabruf, damit sie die
@@ -635,7 +676,7 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             # Der Zusatzabruf darf die Hauptvorhersage nie scheitern lassen,
             # auch nicht bei einer unerwarteten Antwortform.
             _LOGGER.debug(
-                "Vorhersage am Stationspunkt (%s) nicht abrufbar, letzte Reihe bleibt: %s",
+                "Vorhersage am Stationspunkt (%s) nicht abrufbar: %s",
                 self.model, err,
             )
             return None
@@ -658,13 +699,21 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             self.station_forecast = None
             self._station_forecast_stale = True
         elif kind == "same":
-            self.station_forecast = data
+            self._station_forecast = data
+            last_good_time = getattr(self, "_last_good_time", None)
+            self._station_forecast_time = (
+                float(last_good_time)
+                if isinstance(last_good_time, (int, float))
+                else _monotonic()
+            )
             self._station_forecast_stale = False
         elif point is not None:
             if series is _NOT_FETCHED:
                 series = await self._fetch_station_series(point)
             if series is None:
                 self._station_forecast_stale = True
+                if self._station_forecast_expired():
+                    self.station_forecast = None
             else:
                 self.station_forecast = series
                 self._station_forecast_stale = False
@@ -682,12 +731,15 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             or self.data is None
         ):
             return
+        had_station = getattr(self, "_station_forecast", None) is not None
         self._station_retry_running = True
         try:
             await self._update_station_forecast(self.data)
         finally:
             self._station_retry_running = False
-        if not self._station_forecast_stale:
+        if not self._station_forecast_stale or (
+            had_station and getattr(self, "_station_forecast", None) is None
+        ):
             self.async_update_listeners()
 
 
