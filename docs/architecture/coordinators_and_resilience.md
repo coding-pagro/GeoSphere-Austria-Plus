@@ -4,16 +4,17 @@ Detailed reference for `coordinator.py`, `__init__.py`, and daily precipitation 
 
 ## Data Flow
 
-1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings and air quality in `config_flow.py`.
+1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings, air quality and the Open-Meteo tail in `config_flow.py`.
 2. `__init__.py` creates up to seven coordinator kinds (`current`, `precipitation_today`, `precipitation_today_location`, `forecast×N`, `warnings`, `air_quality`, `open_meteo`) and registers the weather entity plus sensors.
 3. **`GeoSphereCurrentCoordinator`** (`coordinator.py`) — fetches real-time TAWES station data every **10 minutes**. Optional; only created if a station is configured.
-4. **`GeoSpherePrecipitationTodayCoordinator`** (`coordinator.py`) — fetches historical 10-minute TAWES `RR` readings since local midnight every **10 minutes** to compute daily precipitation totals (`state_class=TOTAL` + `last_reset`). Optional; only created if a station is configured. Marks stale readings (> 60 min) as unavailable.
+4. **`GeoSpherePrecipitationTodayCoordinator`** (`coordinator.py`) — fetches historical 10-minute TAWES `RR` readings since the **previous** local midnight every **10 minutes** (see delayed reset below) to compute daily precipitation totals (`state_class=TOTAL` + `last_reset`). Optional; only created if a station is configured. Marks stale readings (> 60 min) as unavailable.
 5. **`GeoSpherePrecipitationLocationCoordinator`** (`coordinator.py`, subclass of `GeoSpherePrecipitationTodayCoordinator`) — daily precipitation total at the configured coordinates from the INCA analysis (`inca-v1-1h-1km`, hourly `RR`), polled every **15 minutes**.
 6. **`GeoSphereForecastCoordinator`** (`coordinator.py`) — fetches forecast data for the configured coordinates every **60 minutes**. One instance per selected model (NWP / Ensemble / Nowcast).
 7. **`GeoSphereWarningsCoordinator`** (`coordinator.py`) — fetches active weather warnings every **15 minutes** from `warnungen.zamg.at`.
 8. **`GeoSphereAirQualityCoordinator`** (`coordinator.py`) — fetches the chemical-forecast model (`chem-v2-1h-3km`) every **60 minutes** for NO₂, O₃, PM10, PM2.5.
-9. **`GeoSphereWeatherEntity`** (`weather.py`) — derives HA weather conditions from TAWES data (or first forecast point as fallback) and builds hourly/daily forecast objects.
-10. **`TawesSensor`**, **`GeoSpherePrecipitationTodaySensor`**, **`GeoSpherePrecipitationLocationSensor`**, **`AirQualitySensor`**, **`AirQualityIndexSensor`**, **`GeoSphereWarningSensor`** (`sensor.py`) — register one HA sensor entity per relevant data point.
+9. **`GeoSphereOpenMeteoDailyCoordinator`** (`coordinator.py`, client in `open_meteo_api.py`) — fetches the Open-Meteo daily forecast every **60 minutes** to extend the daily forecast beyond the GeoSphere horizon (tail days). Optional; only created when Open-Meteo is enabled (`enable_open_meteo`).
+10. **`GeoSphereWeatherEntity`** (`weather.py`) — derives HA weather conditions from TAWES data (or first forecast point as fallback) and builds hourly/daily forecast objects.
+11. **`TawesSensor`**, **`GeoSpherePrecipitationTodaySensor`**, **`GeoSpherePrecipitationLocationSensor`**, **`AirQualitySensor`**, **`AirQualityIndexSensor`**, **`GeoSphereWarningSensor`** (`sensor.py`) — register one HA sensor entity per relevant data point.
 
 ## Delayed Daily Precipitation Reset (`#101`)
 

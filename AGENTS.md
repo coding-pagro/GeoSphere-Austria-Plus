@@ -39,8 +39,33 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 | `daily_window.py` | Pure 6–21 h local-solar window helper shared by GeoSphere and Open-Meteo daily aggregation. |
 | `forecast_alignment.py` | Pure (HA-free) experimental temperature alignment helpers (`#92`). |
 | `diagnostics.py`, `system_health.py` | HA diagnostics (incl. `alignment_diagnostics()`) and system health reporting. |
-| `tests/` | Unit tests mirroring module/feature names (`test_api.py`, `test_coordinator.py`, `test_weather_entity.py`, `test_precipitation_location.py`, `test_forecast_alignment.py`, etc.). |
+
+Outside the integration, at the repository root:
+
+| Path | Responsibility |
+|------|---------------|
+| `tests/` | Unit tests mirroring module/feature names; HA is mocked in `tests/conftest.py`. |
 | `tools/` | Offline calibration/logging utilities (`forecast_log/`, `precipitation_phase/`). |
+| `docs/architecture/` | Deep-dive docs (see below). |
+
+### Test Files
+
+- `test_api.py` — HTTP client, parameter URL building, GeoJSON parsing, v2 + Nowcast normalisation (names, units).
+- `test_coordinator.py` — Fibonacci-backoff retry, last-known-good caching, cache maximum age, delayed precipitation reset (`TestPrecipitationDelayedReset`), `TestAsyncRefreshReachesBase`.
+- `test_weather_entity.py` — condition derivation, hourly/daily forecast building, forecast attributes (`snow_altitude`, `cape`, `solar_irradiance`, wind gust).
+- `test_conditions.py` — pure `nwp_to_condition` logic incl. `sy` code mapping.
+- `test_precipitation_phase.py` — wet-bulb temperature and phase thresholds.
+- `test_precipitation_location.py` — INCA daily total at the coordinates: request/summing, freshness, sensor, switch default, config/options schemas.
+- `test_forecast_alignment.py` — alignment helpers, reference selection, decay, throttled push, station-point forecast, options, diagnostics.
+- `test_daily_window.py` — 6–21 h local-solar window.
+- `test_open_meteo_api.py` — Open-Meteo daily client (`fetch_open_meteo_daily`).
+- `test_sensor.py` — sensor descriptions, `native_value` extraction.
+- `test_air_quality.py` — AQI aggregation, EU-index breakpoints.
+- `test_warnings.py` — warnings parser, level aggregation.
+- `test_init.py` — entry setup, options data flow, v1 → v2 migration.
+- `test_config_flow.py` — config/options/reconfigure UI, station validation.
+- `test_diagnostics.py`, `test_system_health.py` — diagnostics and system health output.
+- `live_integration_test.py` — against the real API (`.github/workflows/live-api.yml`), not part of the unit run.
 
 ## Critical Invariants & Gotchas
 
