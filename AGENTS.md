@@ -82,3 +82,5 @@ Do **not** preload these for unrelated tasks; read the relevant file only when w
 - `docs/architecture/coordinators_and_resilience.md` — Coordinator data flow, `_RetryMixin` cache ages & Fibonacci backoff, daily precipitation delayed reset (`#101`), and INCA location precipitation.
 - `docs/architecture/api_and_models.md` — API endpoints, NWP/Ensemble/Nowcast parameter normalisation & v1→v2 migration, weather condition derivation, and typed forecast attributes.
 - `docs/architecture/forecast_alignment.md` — Experimental temperature alignment (`#92`), reference selection, decay weighting, station-point forecasts, and throttled pushes.
+
+Keep `AGENTS.md` lean: document detailed behavior of new features or subsystems under `docs/architecture/` and add only a one-line pointer here.
