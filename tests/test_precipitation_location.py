@@ -371,11 +371,19 @@ class TestPrecipitationLocationCoordinator:
         }
 
     async def test_zero_shortly_after_midnight_is_available(self):
-        """00:20 lokal, noch keine Stunde des Tages veröffentlicht → 0,0 und verfügbar."""
+        """00:20 lokal nach abgeschlossener Mitternachtsstunde, noch keine Stunde
+        des neuen Tages veröffentlicht → 0,0 und verfügbar (Frische aus 00:00-Stunde)."""
         coord = _make_coordinator()
         now_utc = datetime(2026, 12, 6, 23, 20, tzinfo=timezone.utc)
         coord._api.get_precipitation_today_location = AsyncMock(
-            return_value={"has_rr": True, "total": 0.0, "last_valid_ts": None}
+            return_value={
+                "has_rr": True,
+                "total": 0.0,
+                "last_valid_ts": None,
+                "previous_total": 2.5,
+                "previous_last_valid_ts": DAY_START_UTC,
+                "previous_complete": True,
+            }
         )
 
         with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
@@ -384,6 +392,7 @@ class TestPrecipitationLocationCoordinator:
         assert result["available"] is True
         assert result["value"] == 0.0
         assert result["day_start"] == DAY_START_LOCAL
+        assert result["last_valid_ts"] == DAY_START_UTC
 
     async def test_nothing_published_three_hours_after_midnight_is_unavailable(self):
         coord = _make_coordinator()
@@ -581,6 +590,163 @@ class TestPrecipitationLocationCoordinator:
 
         assert result["value"] == 9.9
         assert result["day_start"] == PREV_START_LOCAL
+
+    async def test_stale_previous_day_stays_unavailable_after_midnight(self):
+        """00:10 lokal, letzter gültiger INCA-Wert von 20:00 des Vortags (4 h 10 min alt):
+        Der Tageswechsel darf den ausgefallenen Feed nicht wieder als 0,0 mm verfügbar melden."""
+        coord = _make_coordinator()
+        prev_ts = datetime(2026, 12, 6, 19, 0, tzinfo=timezone.utc)  # 20:00 MEZ
+        now_utc = datetime(2026, 12, 6, 23, 10, tzinfo=timezone.utc)  # 00:10 MEZ
+        coord._api.get_precipitation_today_location = AsyncMock(
+            return_value={
+                "has_rr": True,
+                "total": 0.0,
+                "last_valid_ts": None,
+                "previous_total": 3.0,
+                "previous_last_valid_ts": prev_ts,
+                "previous_complete": False,
+            }
+        )
+
+        with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
+            result = await coord._async_update_data()
+
+        assert result == {
+            "value": None,
+            "day_start": DAY_START_LOCAL,
+            "available": False,
+            "last_valid_ts": prev_ts,
+        }
+
+    async def test_previous_day_timestamp_governs_freshness_and_cache_after_deadline(self):
+        """Nach der Frist (01:30) zählt für die 3-h-Grenze weiter der letzte
+        Messzeitpunkt des Vortags (23:00 MEZ → Ablauf ab 02:01, nicht erst 03:01)."""
+        coord = _make_coordinator()
+        prev_ts = datetime(2026, 12, 6, 22, 0, tzinfo=timezone.utc)  # 23:00 MEZ
+        reading = {
+            "has_rr": True,
+            "total": 0.0,
+            "last_valid_ts": None,
+            "previous_total": 9.9,
+            "previous_last_valid_ts": prev_ts,
+            "previous_complete": False,
+        }
+        coord._api.get_precipitation_today_location = AsyncMock(return_value=reading)
+
+        # 01:30 MEZ: 150 min seit 23:00 MEZ → noch frisch
+        with patch(
+            "homeassistant.util.dt.utcnow",
+            return_value=datetime(2026, 12, 7, 0, 30, tzinfo=timezone.utc),
+        ):
+            fresh = await coord._async_update_data()
+        assert fresh == {
+            "value": 0.0,
+            "day_start": DAY_START_LOCAL,
+            "available": True,
+            "last_valid_ts": prev_ts,
+        }
+
+        # 02:01 MEZ: 181 min seit 23:00 MEZ → auch bei API-Ausfall kein Cache mehr
+        coord._api.get_precipitation_today_location = AsyncMock(
+            side_effect=GeoSphereApiError("down")
+        )
+        with patch(
+            "homeassistant.util.dt.utcnow",
+            return_value=datetime(2026, 12, 7, 1, 1, tzinfo=timezone.utc),
+        ):
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+
+        # Und bei erfolgreicher API-Antwort ohne neue Stunde: unavailable
+        coord._api.get_precipitation_today_location = AsyncMock(return_value=reading)
+        with patch(
+            "homeassistant.util.dt.utcnow",
+            return_value=datetime(2026, 12, 7, 1, 1, tzinfo=timezone.utc),
+        ):
+            stale = await coord._async_update_data()
+        assert stale["available"] is False
+        assert stale["value"] is None
+        assert stale["last_valid_ts"] == prev_ts
+
+    async def test_request_crossing_midnight_with_stale_data_is_unavailable(self):
+        """Request kreuzt Mitternacht, letzter Wert war schon 4 h alt → unavailable."""
+        coord = _make_coordinator()
+        stale_ts = datetime(2026, 12, 6, 19, 0, tzinfo=timezone.utc)  # 20:00 MEZ
+        coord._api.get_precipitation_today_location = AsyncMock(
+            return_value={"has_rr": True, "total": 9.9, "last_valid_ts": stale_ts}
+        )
+        before = datetime(2026, 12, 6, 22, 59, 59, tzinfo=timezone.utc)
+        after = datetime(2026, 12, 6, 23, 0, 2, tzinfo=timezone.utc)
+
+        with patch("homeassistant.util.dt.utcnow", side_effect=[before, after]):
+            result = await coord._async_update_data()
+
+        assert result["available"] is False
+        assert result["value"] is None
+        assert result["day_start"] == DAY_START_LOCAL
+        assert result["last_valid_ts"] == stale_ts
+
+    async def test_long_outage_over_24h_stays_unavailable_after_midnight(self):
+        """Ausfall > 24 h (letzter Wert 05.12. 23:00 → in beiden Tagesfenstern kein
+        gültiger Zeitstempel): am 06.12. 23:50 und 07.12. 00:10 durchgehend unavailable."""
+        coord = _make_coordinator()
+        empty_reading = {
+            "has_rr": True,
+            "total": 0.0,
+            "last_valid_ts": None,
+            "previous_total": None,
+            "previous_last_valid_ts": None,
+            "previous_complete": False,
+        }
+        coord._api.get_precipitation_today_location = AsyncMock(return_value=empty_reading)
+
+        with patch(
+            "homeassistant.util.dt.utcnow",
+            return_value=datetime(2026, 12, 6, 22, 50, tzinfo=timezone.utc),  # 23:50 MEZ
+        ):
+            before_midnight = await coord._async_update_data()
+        with patch(
+            "homeassistant.util.dt.utcnow",
+            return_value=datetime(2026, 12, 6, 23, 10, tzinfo=timezone.utc),  # 00:10 MEZ
+        ):
+            after_midnight = await coord._async_update_data()
+
+        assert before_midnight["available"] is False
+        assert before_midnight["value"] is None
+        assert after_midnight == {
+            "value": None,
+            "day_start": DAY_START_LOCAL,
+            "available": False,
+            "last_valid_ts": None,
+        }
+
+    async def test_request_crossing_midnight_preserves_previous_last_valid_ts(self):
+        """Mitternachtsrequest ohne heutigen Messwert behält einen nur in
+        previous_last_valid_ts vorhandenen Zeitstempel für die Frischeprüfung."""
+        coord = _make_coordinator()
+        two_days_ago_ts = datetime(2026, 12, 5, 22, 0, tzinfo=timezone.utc)
+        coord._api.get_precipitation_today_location = AsyncMock(
+            return_value={
+                "has_rr": True,
+                "total": 0.0,
+                "last_valid_ts": None,
+                "previous_total": 1.2,
+                "previous_last_valid_ts": two_days_ago_ts,
+                "previous_complete": False,
+            }
+        )
+        before = datetime(2026, 12, 6, 22, 59, 59, tzinfo=timezone.utc)
+        after = datetime(2026, 12, 6, 23, 0, 2, tzinfo=timezone.utc)
+
+        with patch("homeassistant.util.dt.utcnow", side_effect=[before, after]):
+            result = await coord._async_update_data()
+
+        assert result == {
+            "value": None,
+            "day_start": DAY_START_LOCAL,
+            "available": False,
+            "last_valid_ts": two_days_ago_ts,
+        }
 
     async def test_missing_rr_is_unavailable_and_logged_once_for_location(self):
         coord = _make_coordinator()

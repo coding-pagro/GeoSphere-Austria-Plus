@@ -362,6 +362,7 @@ class GeoSphereWeatherEntity(
         self._last_alignment_push: datetime | None = None
         self._cancel_alignment_push: Any = None
         self._last_tawes_alignment: Alignment | None = None
+        self._last_tawes_station_forecast: list[dict[str, Any]] | None = None
         self._current_coordinator = current_coordinator
         self._open_meteo_coordinator = open_meteo_coordinator
         self._open_meteo_forecast_days = open_meteo_forecast_days
@@ -783,35 +784,48 @@ class GeoSphereWeatherEntity(
     def _tawes_alignment(self) -> Alignment | None:
         """TAWES: Versatz am Stationspunkt, angewendet auf den Standort.
 
-        Fehlt in einem einzelnen Zyklus der Messwert oder die Stationsreihe,
-        gilt der letzte Versatz noch ALIGNMENT_TAWES_HOLD Minuten ab seinem
-        Messzeitpunkt, damit die Vorhersage nicht für 10 min auf das rohe
-        Modell zurückspringt. Ohne gültige TAWES-Daten (_valid_data) gilt er nicht.
+        Fehlt in einem einzelnen Zyklus der Messwert, gilt der letzte Versatz
+        noch ALIGNMENT_TAWES_HOLD Minuten ab seinem Messzeitpunkt, damit die
+        Vorhersage nicht für 10 min auf das rohe Modell zurückspringt. Ohne
+        gültige TAWES-Daten (_valid_data), ohne gültige Stationsreihe oder nach
+        einem Austausch der Stationsreihe gilt er nicht.
         """
-        if _valid_data(self._current_coordinator) is None:
+        station_forecast: list[dict[str, Any]] | None = getattr(
+            self.coordinator, "station_forecast", None
+        )
+        if _valid_data(self._current_coordinator) is None or not station_forecast:
             self._last_tawes_alignment = None
+            self._last_tawes_station_forecast = None
             return None
-        alignment = self._compute_tawes_alignment()
+        alignment = self._compute_tawes_alignment(station_forecast)
         if alignment is not None:
             self._last_tawes_alignment = alignment
+            self._last_tawes_station_forecast = station_forecast
             return alignment
         held: Alignment | None = getattr(self, "_last_tawes_alignment", None)
-        if held is not None and datetime.now(timezone.utc) - held.reference_time <= timedelta(
-            minutes=ALIGNMENT_TAWES_HOLD
+        held_series: list[dict[str, Any]] | None = getattr(
+            self, "_last_tawes_station_forecast", None
+        )
+        if (
+            held is not None
+            and held_series is station_forecast
+            and datetime.now(timezone.utc) - held.reference_time
+            <= timedelta(minutes=ALIGNMENT_TAWES_HOLD)
         ):
             return held
         self._last_tawes_alignment = None
+        self._last_tawes_station_forecast = None
         return None
 
-    def _compute_tawes_alignment(self) -> Alignment | None:
+    def _compute_tawes_alignment(
+        self, station_forecast: list[dict[str, Any]]
+    ) -> Alignment | None:
         current = self._current
         tl = current.get("TL")
         measured_at = parse_time(current.get("_time"))
         if not isinstance(tl, (int, float)) or measured_at is None:
             return None
-        station_series = temperature_series(
-            getattr(self.coordinator, "station_forecast", None)
-        )
+        station_series = temperature_series(station_forecast)
         return compute_alignment(
             float(tl),
             measured_at,
