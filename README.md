@@ -19,6 +19,7 @@ Custom Integration für Home Assistant mit vollständiger **Wetterbedingungen (C
 | Feature | Status |
 |---|---|
 | **14 TAWES-Sensoren** (Temperatur, Feuchte, Druck, Wind, Niederschlag heute, Strahlung, Bodentemperatur, …) | ✅ |
+| **Niederschlag heute am Standort** (INCA-Analyse an den Koordinaten, auch ohne TAWES-Station) | ✅ |
 | **Wetterbedingungen (condition)** inkl. Gewitter-Erkennung über GeoSphere-Symbolcode | ✅ |
 | **Stündliche Vorhersage (hourly forecast, 48 h)** mit Solarstrahlung, Schneefallgrenze, CAPE, Böen | ✅ |
 | **Tägliche Vorhersage** (2–3 Tage GeoSphere, optional 3–14 Tage via Open-Meteo-Verlängerung) | ✅ |
@@ -52,7 +53,18 @@ Die Integration fragt die TAWES-Station alle **10 Minuten** ab – 13 aktuelle M
 
 Alle Sensoren teilen sich dasselbe Gerät (Wetterstation) mit der Wetterentität und stehen sofort in Automationen, Dashboards und dem Energiemanagement zur Verfügung.
 
-> **Hinweis zu „Niederschlag heute“:** Die Tagessumme wird **am Standort der konfigurierten TAWES-Station** gemessen, nicht an den konfigurierten Koordinaten. Bei großflächigem Landregen ist das meist eine gute Näherung; bei lokalen Schauern und Gewittern kann die Regenmenge durch Entfernung und Höhenunterschied zur Station deutlich abweichen. Zwischen `00:00` und dem ersten `00:10`-Messwert (~`00:12`) zeigt der Sensor `unknown`. Einzelne kurze Messlücken (< 60 min) innerhalb des Tages werden übersprungen; bleiben gültige Messwerte länger als 60 Minuten aus, wechselt der Sensor auf *„nicht verfügbar“*, statt einen veralteten Stand einzufrieren.
+> **Hinweis zu „Niederschlag heute“:** Die Tagessumme wird **am Standort der konfigurierten TAWES-Station** gemessen, nicht an den konfigurierten Koordinaten. Bei großflächigem Landregen ist das meist eine gute Näherung; bei lokalen Schauern und Gewittern kann die Regenmenge durch Entfernung und Höhenunterschied zur Station deutlich abweichen. Der Sensor setzt nicht um Mitternacht zurück, sondern erst, wenn der letzte 10-Minuten-Wert des alten Tages (Zeitstempel `00:00`) veröffentlicht ist: Bis dahin zeigt er weiter die Summe des Vortags mit dem `last_reset` des Vortags, meist bis etwa `00:15`. Hat es in den letzten zehn Minuten des Tages geregnet, meldet er zuerst die vollständige Vortagssumme und wechselt mit dem nächsten Abruf (10 Minuten später). Spätestens um `00:30` setzt er auch ohne diesen Wert zurück. Die Summe des neuen Tages enthält dann bereits den Niederschlag seit Mitternacht. Einzelne kurze Messlücken (< 60 min) innerhalb des Tages werden übersprungen; bleiben gültige Messwerte länger als 60 Minuten aus, wechselt der Sensor auf *„nicht verfügbar“*, statt einen veralteten Stand einzufrieren.
+
+### Niederschlag heute am Standort (INCA-Analyse)
+
+Der Sensor **Niederschlag heute (Standort)** liefert die Niederschlagssumme seit lokaler Mitternacht **an den konfigurierten Koordinaten**, auch ohne TAWES-Station. Quelle ist die GeoSphere-**INCA-Analyse** (`inca-v2-1h-1km`, Stundensumme `tp`): ein 1-km-Raster, das Stationsmessungen, Wetterradar und Geländemodell kombiniert. Bis Version 3.3.0b3 kam sie aus `inca-v1-1h-1km`, das GeoSphere Ende Dezember 2026 einstellt.
+
+- **Wann er angelegt wird:** Ohne TAWES-Station ist er standardmäßig an, mit Station standardmäßig aus. Umschalten lässt er sich in den Optionen und beim Rekonfigurieren (*„Tagesniederschlag am Standort aktivieren“*). Bei der Ersteinrichtung gibt es den Schalter nicht. Der stationsabhängige Standard gilt nur, bis die Optionen zum ersten Mal gespeichert werden; danach bleibt der gespeicherte Wert, auch wenn später eine Station hinzukommt oder entfällt.
+- **Eigene Entität:** Er ersetzt den Stationssensor *Niederschlag heute* nicht. Mit Station und aktivem Schalter gibt es beide nebeneinander.
+- **Analyse, keine Messung:** Die beiden Sensoren zeigen in der Regel unterschiedliche Werte. Im Vergleich an fünf Stationen über 30 Tage lag die INCA-Summe der Stationszelle bei drei Stationen innerhalb von 2 % der Messung, bei zwei rund 10 % darüber (geprüft mit INCA v1; v2 liegt an den Stationen noch näher an der Messung). Bei lokalen Schauern ist INCA näher am eigenen Standort als eine entfernte Station.
+- **Stündliche Schritte:** INCA liefert Stundensummen. Ein Wert gilt für die Stunde, die am Zeitstempel endet, und erscheint meist 30 bis 40 Minuten danach. Regen kurz nach einer vollen Stunde erscheint deshalb erst nach knapp zwei Stunden im Sensor (Rest der Stunde, Veröffentlichung, Abruf alle 15 Minuten).
+- **Nach Mitternacht:** Der Sensor setzt nicht um `00:00` zurück, sondern erst, wenn die Stunde von 23 bis 24 Uhr veröffentlicht ist (meist nach 30 bis 40 Minuten). Bis dahin zeigt er weiter die Summe des Vortags mit dem `last_reset` des Vortags. Hat es in dieser Stunde geregnet, meldet er zuerst die vollständige Vortagssumme und wechselt mit dem nächsten Abruf (15 Minuten später), sonst sofort. Spätestens um `01:30` setzt er auch ohne diese Stunde zurück. Danach zeigt er `0,0 mm`, bis die erste Stunde des neuen Tages veröffentlicht ist.
+- **Ausfall:** Liegt der letzte veröffentlichte Stundenwert mehr als 3 Stunden zurück, wechselt der Sensor auf *„nicht verfügbar“*. Außerhalb des INCA-Gebiets (Österreich und Grenzraum) bleibt er dauerhaft *„nicht verfügbar“*.
 
 > Die TAWES-Station ist optional. Ohne Station werden Temperatur, Feuchte, Windgeschwindigkeit, Windrichtung, Böen, Luftdruck und Niederschlag aus dem ersten Vorhersagepunkt des gewählten Modells abgeleitet. Der Taupunkt hat kein Modell-Äquivalent und bleibt in diesem Fall leer.
 
@@ -112,6 +124,7 @@ Es können auch **0 Modelle** gewählt werden – in diesem Fall wird keine Wett
 | Vorhersagemodelle | 0–3 Modelle (NWP, Ensemble, Nowcast) | NWP (Standard) |
 | Wetterwarnungen | Warnungs-Sensor aktivieren | ✅ (Standard) |
 | Luftqualität | Luftqualitäts-Sensoren aktivieren | ✅ (Standard) |
+| Tagesniederschlag am Standort | Sensor *Niederschlag heute (Standort)* aus der INCA-Analyse (nur Optionen und Rekonfigurieren) | ✅ ohne Station, ❌ mit Station |
 | Open-Meteo-Verlängerung | Tagesvorhersage über GeoSphere hinaus verlängern | ❌ (opt-in) |
 | Tage Open-Meteo | Anzahl Tage im Daily-Forecast (3–14) | 7 |
 | Angleichung an Messung | Temperaturvorhersage an eine aktuelle Messung angleichen (experimentell, siehe unten) | ❌ (opt-in) |
@@ -224,7 +237,8 @@ Der Cache gilt nur begrenzt. Ist der letzte erfolgreiche Abruf älter als die Gr
 | Datenquelle | Höchstalter des Caches |
 |---|---|
 | TAWES (aktuelle Messwerte) | **60 min** |
-| TAWES (Niederschlag heute) | **60 min** (und nie über Mitternacht hinweg) |
+| TAWES (Niederschlag heute) | **60 min** (die Vortagssumme längstens bis `00:30`) |
+| INCA (Niederschlag heute am Standort) | **3 h** (die Vortagssumme längstens bis `01:30`) |
 | Wetterwarnungen | **2 h** |
 | Vorhersage (Nowcast) | **2 h** |
 | Luftqualität | **6 h** |
@@ -250,7 +264,8 @@ Die Integration ist ein reines **Cloud-Polling**-Modul — sie hält keine offen
 | Datenquelle | Intervall | Wann sinnvoll |
 |---|---|---|
 | TAWES (aktuelle Messwerte) | **10 Minuten** | Stationsdaten ändern sich nicht häufiger |
-| TAWES (Niederschlag heute) | **10 Minuten** | Summiert 10-Minuten-Werte (`RR`) seit lokaler Mitternacht |
+| TAWES (Niederschlag heute) | **10 Minuten** | Summiert 10-Minuten-Werte (`RR`) seit lokaler Mitternacht; derselbe Abruf liefert die Summe des Vortags für den Tageswechsel. Ein zusätzlicher Abruf um `00:30`, falls dann noch die Vortagssumme steht |
+| INCA (Niederschlag heute am Standort, optional) | **15 Minuten** | Summiert Stundenwerte (`tp`) seit lokaler Mitternacht; häufiger als stündlich, damit ein neuer Wert bald ankommt. Derselbe Abruf liefert die Summe des Vortags; ein zusätzlicher Abruf um `01:30`, falls dann noch die Vortagssumme steht |
 | NWP/Ensemble/Nowcast (Vorhersage) | **60 Minuten** | NWP/Ensemble rechnen alle 3 h neu, Nowcast häufiger |
 | Wetterwarnungen | **15 Minuten** | Reaktiver Push für neue Warnungen ist nicht verfügbar |
 | Luftqualität (chem-v2-1h-3km) | **60 Minuten** | Modell publiziert stündlich |
@@ -321,8 +336,9 @@ automation:
 - **Geltungsbereich:** Die Integration ist für Standorte in Österreich gedacht.
 - **Nowcast hat kein Daily-Forecast:** Das Nowcast-Modell liefert nur 2–3 h Voraus — die Entität exponiert daher nur die stündliche Vorhersage, kein `forecast.daily`.
 - **Ensemble liefert kein Wettersymbol:** Ohne `sy` wird die Condition im Ensemble aus Bewölkung, Niederschlag und Wind abgeleitet; Gewitter (`lightning-rainy`) werden daher nur vom NWP-Modell erkannt.
-- **Niederschlag heute (Standort & Langzeitstatistiken):** Der Sensor misst am Standort der gewählten TAWES-Station (nicht an den konfigurierten Koordinaten). Abgeleitete Wochen- oder Monatsstatistiken in Home Assistant sind systembedingt nicht vollständig: Niederschlag nach dem letzten erfolgreichen Abruf vor Mitternacht (typischerweise 10–20 Minuten, bei API-Ausfällen auch mehr) fehlt in der Tages-Endsumme.
-- **API-Rate-Limits:** Die GeoSphere-API erlaubt 5 Anfragen pro Sekunde und 240 pro Stunde und nennt beide Grenzen in jedem Antwort-Header. Ein Standort mit Station (inkl. Tagessumme), einem Vorhersagemodell und Luftqualität verursacht rund 14 Anfragen pro Stunde; jedes weitere Modell eine zusätzliche.
+- **Niederschlag heute (Standort & Langzeitstatistiken):** Der Sensor misst am Standort der gewählten TAWES-Station (nicht an den konfigurierten Koordinaten). Die letzten 10-Minuten-Werte eines Tages erscheinen erst nach Mitternacht. Der Sensor setzt deshalb später zurück (meist gegen `00:15`, spätestens `00:30`) und zählt sie noch zum alten Tag. Das hat zwei Folgen: Kurz nach `00:00` zeigt der Sensor noch die Summe des Vortags, nicht `0`; Automationen, die um Mitternacht den Tageswert lesen oder auf den Reset warten, müssen das berücksichtigen. Und die Langzeitstatistik verbucht den Nachtrag zu dem Zeitpunkt, an dem er eintrifft: Es geht nichts mehr verloren, Wochen- und Monatssummen stimmen. In stunden- und tagesgenauen Auswertungen der Statistik landet der Rest des alten Tages aber in der Stunde von 0 bis 1 Uhr des neuen Tages. Der vollständige Tageswert steht im Sensor selbst, unmittelbar vor dem Reset. Erscheint der letzte Wert bis `00:30` nicht (API-Ausfall), fehlt er wie bisher in der Tages-Endsumme.
+- **Niederschlag heute (Standort) – letzte Stunde des Tages kommt verspätet:** Die INCA-Stunde, die um Mitternacht endet, erscheint erst nach dem Tageswechsel. Der Sensor wartet auf sie und setzt erst danach zurück, spätestens um `01:30`. Bis dahin (in Stichproben bis etwa `00:45`, nach Regen in der letzten Stunde bis etwa `01:00`) zeigt er die Summe des Vortags. Die Langzeitstatistik verbucht den Niederschlag von 23 bis 24 Uhr in der Stunde, in der er eintrifft, also nach Mitternacht: Wochen- und Monatssummen stimmen, stunden- und tagesgenaue Auswertungen der Statistik rechnen ihn dem neuen Tag zu. Fehlt die Stunde um `01:30` noch, ist sie in der Tagessumme des alten Tages nicht enthalten und zählt auch nicht zum neuen Tag. Ob GeoSphere veröffentlichte Stundenwerte nachträglich korrigiert, ist noch nicht belegt (der Forecast-Log zeichnet das seit 2026-12-07 auf). Der Sensor rechnet die Summe bei jedem Abruf neu; eine Korrektur nach unten ließe sie im Tagesverlauf sinken.
+- **API-Rate-Limits:** Die GeoSphere-API erlaubt 5 Anfragen pro Sekunde und 240 pro Stunde und nennt beide Grenzen in jedem Antwort-Header. Ein Standort mit Station (inkl. Tagessumme), einem Vorhersagemodell und Luftqualität verursacht rund 14 Anfragen pro Stunde; jedes weitere Modell eine zusätzliche, der Sensor *Niederschlag heute (Standort)* vier weitere.
 - **Warnungs-API ist deutsch-only:** Die Warntexte aus `warnungen.zamg.at` sind ausschließlich deutsch.
 
 ---

@@ -15,6 +15,7 @@ from .const import (
     DATA_CURRENT,
     DATA_FORECASTS,
     DATA_OPEN_METEO_DAILY,
+    DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
     DATA_WARNINGS,
     DOMAIN,
@@ -107,6 +108,7 @@ async def async_get_config_entry_diagnostics(
 
     for key in (
         DATA_PRECIPITATION_TODAY,
+        DATA_PRECIPITATION_LOCATION,
         DATA_WARNINGS,
         DATA_AIR_QUALITY,
         DATA_OPEN_METEO_DAILY,

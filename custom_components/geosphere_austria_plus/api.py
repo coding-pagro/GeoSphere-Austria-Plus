@@ -5,14 +5,17 @@ import asyncio
 import logging
 import math
 import re
-from datetime import datetime, timezone
-from typing import Any, TypedDict
+from datetime import datetime, timedelta, timezone
+from typing import Any, NotRequired, TypedDict
 from urllib.parse import quote
 
 import aiohttp
 
 from .const import (
     API_BASE,
+    INCA_QUERY_LEAD_HOURS,
+    INCA_PRECIPITATION_PARAM,
+    INCA_RESOURCE,
     TAWES_RESOURCE,
     TAWES_PARAMS,
     NWP_PARAMS,
@@ -39,11 +42,20 @@ class GeoSphereApiError(Exception):
 
 
 class PrecipitationTodayReading(TypedDict):
-    """Ergebnis des historischen TAWES-RR-Abrufs für die Tagessumme."""
+    """Ergebnis des historischen RR-Abrufs für die Tagessumme.
+
+    Die `previous_*`-Schlüssel gibt es nur, wenn der Abruf mit
+    `previous_start` auch den Vortag abdeckt (#101). `previous_complete`
+    heißt: Der Wert mit dem Zeitstempel genau auf `start` (lokale
+    Mitternacht), also das letzte Intervall des Vortags, ist veröffentlicht.
+    """
 
     has_rr: bool
     total: float | None
     last_valid_ts: datetime | None
+    previous_total: NotRequired[float | None]
+    previous_last_valid_ts: NotRequired[datetime | None]
+    previous_complete: NotRequired[bool]
 
 
 class GeoSphereApi:
@@ -130,6 +142,7 @@ class GeoSphereApi:
         station_id: str,
         start: datetime,
         end: datetime,
+        previous_start: datetime | None = None,
     ) -> PrecipitationTodayReading:
         """Historische 10-Minuten-RR-Werte einer TAWES-Station seit `start` summieren.
 
@@ -137,13 +150,18 @@ class GeoSphereApi:
         10 Minuten vor seinem Zeitstempel ab. Daher werden clientseitig nur
         Zeitstempel mit ``start < ts <= end`` berücksichtigt (der 00:00-Wert
         gehört noch zum Vortag).
+
+        Mit `previous_start` (lokale Mitternacht des Vortags) beginnt der
+        Abruf dort, und das Ergebnis enthält zusätzlich die Summe des Vortags
+        (``previous_start < ts <= start``) aus derselben Antwort.
         """
         start_utc = start.astimezone(timezone.utc)
         end_utc = end.astimezone(timezone.utc)
         if start_utc > end_utc:
             raise ValueError("start must not be after end")
+        previous_start_utc = self._previous_start_utc(previous_start, start_utc)
 
-        start_str = start_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        start_str = (previous_start_utc or start_utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         end_str = end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         url = (
             f"{API_BASE}/station/historical/{TAWES_RESOURCE}"
@@ -179,7 +197,9 @@ class GeoSphereApi:
                 raise GeoSphereApiError(
                     "Fehler beim Abrufen der Niederschlagssumme: unerwartetes Antwortformat"
                 )
-            return self._parse_precipitation_history(data, start_utc, end_utc)
+            return self._parse_precipitation_history(
+                data, start_utc, end_utc, previous_start_utc
+            )
         except (
             aiohttp.ClientError,
             asyncio.TimeoutError,
@@ -192,29 +212,150 @@ class GeoSphereApi:
                 f"Fehler beim Abrufen der Niederschlagssumme: {err}"
             ) from err
 
+    async def get_precipitation_today_location(
+        self,
+        lat: float,
+        lon: float,
+        start: datetime,
+        end: datetime,
+        previous_start: datetime | None = None,
+    ) -> PrecipitationTodayReading:
+        """INCA-Stundensummen (INCA_PRECIPITATION_PARAM) an einem Punkt seit `start` summieren.
+
+        Jeder Wert deckt die Stunde ab, die am Zeitstempel endet; gezählt
+        werden daher Zeitstempel mit ``start < ts <= end``. Abgerufen wird ab
+        INCA_QUERY_LEAD_HOURS vor `start`, damit die Antwort auch kurz nach
+        Mitternacht Zeitstempel enthält.
+
+        Mit `previous_start` (lokale Mitternacht des Vortags) beginnt der
+        Abruf INCA_QUERY_LEAD_HOURS vor diesem Zeitpunkt, und das Ergebnis
+        enthält zusätzlich die Summe des Vortags
+        (``previous_start < ts <= start``) aus derselben Antwort.
+
+        Ist seit `start` noch keine Stunde veröffentlicht, ist die Summe 0,0
+        (bisher kein gemeldeter Niederschlag), nicht unbekannt. Ob die Daten
+        zu alt sind, entscheidet der Koordinator über `last_valid_ts`.
+        """
+        start_utc = start.astimezone(timezone.utc)
+        end_utc = end.astimezone(timezone.utc)
+        if start_utc > end_utc:
+            raise ValueError("start must not be after end")
+
+        previous_start_utc = self._previous_start_utc(previous_start, start_utc)
+        query_start = (previous_start_utc or start_utc) - timedelta(
+            hours=INCA_QUERY_LEAD_HOURS
+        )
+        url = (
+            f"{API_BASE}/timeseries/historical/{INCA_RESOURCE}"
+            f"?parameters={INCA_PRECIPITATION_PARAM}"
+            f"&lat_lon={lat},{lon}"
+            f"&start={query_start.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            f"&end={end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            f"&output_format=geojson"
+        )
+        try:
+            async with self._session.get(url, timeout=TIMEOUT) as resp:
+                if resp.status == 400:
+                    # z. B. Punkt außerhalb des INCA-Gebiets
+                    body = await resp.json(content_type=None)
+                    detail = body.get("detail", "") if isinstance(body, dict) else ""
+                    raise GeoSphereApiError(
+                        f"Fehler beim Abrufen der INCA-Niederschlagssumme: HTTP 400 – {detail}"
+                    )
+                resp.raise_for_status()
+                data = await resp.json(content_type=None)
+            if not isinstance(data, dict):
+                raise GeoSphereApiError(
+                    "Fehler beim Abrufen der INCA-Niederschlagssumme: unerwartetes Antwortformat"
+                )
+            reading = self._parse_precipitation_history(
+                data, start_utc, end_utc, previous_start_utc,
+                param=INCA_PRECIPITATION_PARAM,
+            )
+            if (
+                reading["has_rr"]
+                and reading["total"] is None
+                and not self._has_timestamp_in_window(data, start_utc, end_utc)
+            ):
+                reading["total"] = 0.0
+            return reading
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            KeyError,
+        ) as err:
+            raise GeoSphereApiError(
+                f"Fehler beim Abrufen der INCA-Niederschlagssumme: {err}"
+            ) from err
+
+    @staticmethod
+    def _previous_start_utc(
+        previous_start: datetime | None, start_utc: datetime
+    ) -> datetime | None:
+        """`previous_start` nach UTC umrechnen und gegen `start` prüfen."""
+        if previous_start is None:
+            return None
+        previous_start_utc = previous_start.astimezone(timezone.utc)
+        if previous_start_utc > start_utc:
+            raise ValueError("previous_start must not be after start")
+        return previous_start_utc
+
+    @staticmethod
+    def _has_timestamp_in_window(
+        data: dict[str, Any], start_utc: datetime, end_utc: datetime
+    ) -> bool:
+        """Enthält die Antwort einen Zeitstempel mit ``start < ts <= end``?"""
+        for ts_str in data.get("timestamps", []):
+            try:
+                ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            if start_utc < ts <= end_utc:
+                return True
+        return False
+
     @staticmethod
     def _parse_precipitation_history(
         data: dict[str, Any],
         start_utc: datetime,
         end_utc: datetime,
+        previous_start_utc: datetime | None = None,
+        *,
+        param: str = "RR",
     ) -> PrecipitationTodayReading:
-        """GeoJSON-Antwort des historischen TAWES-RR-Abrufs parsen und summieren."""
+        """GeoJSON-Antwort eines historischen Niederschlagsabrufs parsen und summieren.
+
+        `param` ist der Name der Stundensumme in der Antwort: ``RR`` bei TAWES,
+        INCA_PRECIPITATION_PARAM bei INCA.
+
+        Summiert ``start < ts <= end`` und, falls `previous_start_utc` gesetzt
+        ist, getrennt davon den Vortag ``previous_start < ts <= start``.
+        """
         features = data.get("features", [])
         if not features:
             return {"has_rr": False, "total": None, "last_valid_ts": None}
 
         parameters = features[0].get("properties", {}).get("parameters", {})
-        if "RR" not in parameters:
+        if param not in parameters:
             return {"has_rr": False, "total": None, "last_valid_ts": None}
 
         timestamps: list[str] = data.get("timestamps", [])
-        raw_values: list[Any] = parameters["RR"].get("data", [])
+        raw_values: list[Any] = parameters[param].get("data", [])
         if timestamps and not raw_values:
             return {"has_rr": False, "total": None, "last_valid_ts": None}
 
         total = 0.0
         valid_count = 0
         last_valid_ts: datetime | None = None
+        previous_total = 0.0
+        previous_count = 0
+        previous_last_valid_ts: datetime | None = None
+        previous_complete = False
 
         for ts_str, value in zip(timestamps, raw_values):
             try:
@@ -226,23 +367,43 @@ class GeoSphereApi:
             else:
                 ts = ts.astimezone(timezone.utc)
 
-            if not (start_utc < ts <= end_utc):
+            in_current = start_utc < ts <= end_utc
+            in_previous = (
+                previous_start_utc is not None
+                and previous_start_utc < ts <= start_utc
+            )
+            if not (in_current or in_previous):
                 continue
             if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
                 continue
             if value < 0:
                 continue
 
-            total += float(value)
-            valid_count += 1
-            if last_valid_ts is None or ts > last_valid_ts:
-                last_valid_ts = ts
+            if in_current:
+                total += float(value)
+                valid_count += 1
+                if last_valid_ts is None or ts > last_valid_ts:
+                    last_valid_ts = ts
+            else:
+                previous_total += float(value)
+                previous_count += 1
+                if previous_last_valid_ts is None or ts > previous_last_valid_ts:
+                    previous_last_valid_ts = ts
+                if ts == start_utc:
+                    previous_complete = True
 
-        return {
+        reading: PrecipitationTodayReading = {
             "has_rr": True,
             "total": round(total, 1) if valid_count > 0 else None,
             "last_valid_ts": last_valid_ts,
         }
+        if previous_start_utc is not None:
+            reading["previous_total"] = (
+                round(previous_total, 1) if previous_count > 0 else None
+            )
+            reading["previous_last_valid_ts"] = previous_last_valid_ts
+            reading["previous_complete"] = previous_complete
+        return reading
 
     @staticmethod
     def _normalize_v2_params(

@@ -10,15 +10,15 @@ Nur Python-Standardbibliothek.
 
 ## Was gesammelt wird
 
-Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ca. 8,5 KiB, rund 18 MB pro Monat bei
-Läufen alle 20 Minuten; Dateiversion 3 ca. 5,5 KiB, bis Version 2 ca. 3 KiB) mit
+Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ca. 11 KiB, rund 23 MB pro Monat bei
+Läufen alle 20 Minuten; bis Dateiversion 2 ca. 3 KiB) mit
 
 | Inhalt | Quelle | Umfang |
 |---|---|---|
 | Nowcast | `nowcast-v1-15min-1km`: `t2m` (Temperatur), `rr` (Niederschlag), `pt` (Niederschlagstyp), `fx` (Böe) | alle Schritte, ca. 3 h voraus |
 | NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol), `10fg` (Böe) | aktuelle Stunde + 24 h |
 | Messungen | `tawes-v1-10min`: `TL`, `RR`, `TP` (Taupunkt), `P` (Luftdruck), `FFX` (Windspitze) | letzte ca. 6 h |
-| INCA-Analyse | `inca-v1-1h-1km`: `RR` (Stundensumme des Niederschlags) | letzte 27 h |
+| INCA-Analyse | `inca-v2-1h-1km`: `tp` (Stundensumme des Niederschlags); Dateiversion 4: `inca-v1-1h-1km`, `RR` | letzte 27 h |
 
 `pt`, `sf`, `sy`, `TP` und `P` gibt es ab Dateiversion 2 (`"version": 2`, seit 2026-11-28). Sie
 dienen dem Vergleich der **Niederschlagsart**: Welche Art sagen Nowcast (`pt`) und NWP (`sy`, Anteil
@@ -26,7 +26,8 @@ dienen dem Vergleich der **Niederschlagsart**: Welche Art sagen Nowcast (`pt`) u
 (`synop-v1-1h`, Code `ww`). Die bleiben im Archiv der API abrufbar und werden deshalb nicht
 mitgeloggt. Von den 25 Stationen melden 15 auch SYNOP. `TP` und `P` erlauben, für dieselben
 Zeitpunkte die Feuchttemperatur der Station zu rechnen, die die Integration für die aktuelle
-Bedingung nutzt (siehe [`tools/precipitation_phase/`](../precipitation_phase/README.md)).
+Bedingung nutzt (siehe [`tools/precipitation_phase/`](../precipitation_phase/README.md)). Ältere
+Dateien ohne diese Felder bleiben auswertbar.
 
 Ab Dateiversion 3 (seit 2026-12-05) reicht NWP 24 statt 6 Stunden voraus, und jeder Lauf enthält
 die Messungen der letzten 6 statt 2 Stunden. Der längere Vorlauf dient der Frage, wie schnell eine
@@ -42,7 +43,12 @@ ganzen lokalen Tag seit Mitternacht enthält. Änderungen nach mehr als 27 Stund
 nicht; die lassen sich bei der Auswertung mit einem einzelnen Nachabruf prüfen. `RR` ist die Summe
 der Stunde, die am Zeitstempel endet (an fünf Stationen über 30 Tage gegen TAWES geprüft).
 
-`fx`, `10fg` und `FFX` (alle in m/s) gibt es ab Dateiversion 5 (`"version": 5`). Damit lässt sich
+Ab Dateiversion 5 (seit 2026-12-10) kommt die Stundensumme aus INCA v2 (`inca-v2-1h-1km`, `tp`),
+weil GeoSphere v1 Ende Dezember 2026 einstellt. `tp` hat dieselbe Stempelung und Einheit wie `RR`
+(über zehn Tage an vier Stationen verglichen). Die Auswertung behandelt beide Datensätze getrennt,
+damit die Umstellung nicht als nachträgliche Änderung zählt.
+
+`fx`, `10fg` und `FFX` (alle in m/s) gibt es ab Dateiversion 6 (`"version": 6`). Damit lässt sich
 prüfen, wie gut die **Böenprognosen** je nach Vorlauf sind: Treffer, verpasste Böen und Fehlalarme.
 Das ist die Grundlage für die Entscheidung über die Böen-Sensoren aus
 [#67](https://github.com/coding-pagro/GeoSphere-Austria-Plus/issues/67). Für den Vergleich wichtig:

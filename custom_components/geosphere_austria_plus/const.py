@@ -10,6 +10,9 @@ CONF_LATITUDE = "lat"
 CONF_LONGITUDE = "lon"
 CONF_ENABLE_WARNINGS = "enable_warnings"
 CONF_ENABLE_AIR_QUALITY = "enable_air_quality"
+# Tagessumme des Niederschlags an den Koordinaten (INCA-Analyse, #97). Fehlt der
+# Schlüssel, gilt: an ohne TAWES-Station, sonst aus (precipitation_location_enabled).
+CONF_ENABLE_PRECIPITATION_LOCATION = "enable_precipitation_location"
 # Experimentell (#92): Temperaturvorhersage an eine aktuelle Messung angleichen
 CONF_FORECAST_ALIGNMENT = "forecast_alignment"
 CONF_REFERENCE_SENSOR = "reference_sensor"
@@ -17,6 +20,7 @@ CONF_REFERENCE_SENSOR = "reference_sensor"
 # Keys für hass.data
 DATA_CURRENT = "current"
 DATA_PRECIPITATION_TODAY = "precipitation_today"
+DATA_PRECIPITATION_LOCATION = "precipitation_today_location"
 DATA_FORECASTS = "forecasts"
 DATA_WARNINGS = "warnings"
 DATA_AIR_QUALITY = "air_quality"
@@ -48,6 +52,9 @@ CURRENT_UPDATE_INTERVAL = 10    # Minuten
 FORECAST_UPDATE_INTERVAL = 60   # Minuten
 WARNINGS_UPDATE_INTERVAL = 15   # Minuten
 AIR_QUALITY_UPDATE_INTERVAL = 60  # Minuten (Modell aktualisiert stündlich)
+# INCA-Analyse: stündliche Werte; v2 erschien im Forecast-Log 28–38 min nach der
+# vollen Stunde. 15 min, damit ein neuer Wert bald ankommt.
+INCA_UPDATE_INTERVAL = 15       # Minuten
 
 # Höchstalter des Last-known-good-Caches (Minuten): Bis dahin überbrückt ein
 # Coordinator API-Fehler mit den letzten Daten, danach meldet er den Fehler
@@ -58,6 +65,17 @@ NOWCAST_MAX_CACHE_AGE = 120       # ~2–3 h Horizont (15-min-Schritte)
 AIR_QUALITY_MAX_CACHE_AGE = 360   # stündliche Reihe, deckt mehrere Stunden ab
 FORECAST_MAX_CACHE_AGE = 360      # ~60 h Vorhersage (NWP/Ensemble), Modelllauf alle 3 h
 OPEN_METEO_MAX_CACHE_AGE = 1440   # Tagesverlängerung ab Tag 3, ändert sich langsam
+# INCA: Der letzte veröffentlichte Stundenwert ist im Normalbetrieb bis zu
+# ~100 min alt (Stunde + Publikationslatenz). 180 min lassen eine Stunde Luft.
+INCA_MAX_CACHE_AGE = 180
+
+# Tagessumme des Niederschlags (#101): Das letzte Intervall eines Tages trägt
+# den Zeitstempel der lokalen Mitternacht und erscheint erst danach. Die
+# Sensoren zeigen deshalb nach Mitternacht weiter die Vortagssumme, bis dieser
+# Wert veröffentlicht ist. Kommt er nicht, setzen sie so viele Minuten nach
+# Mitternacht trotzdem zurück.
+PRECIPITATION_TODAY_RESET_DEADLINE = 30   # TAWES: Wert meist nach 10–20 min da
+INCA_RESET_DEADLINE = 90                  # INCA: meist nach 28–38 min
 
 # Angleichung der Temperaturvorhersage (experimentell, #92). Versatz =
 # Messung − Modell zum Messzeitpunkt, klingt mit exp(−Vorlauf/tau) ab.
@@ -98,6 +116,29 @@ AQI_BREAKPOINTS: dict[str, list[float]] = {
     "pm10surf": [20.0, 40.0, 50.0, 100.0, 150.0],
     "pm25surf": [10.0, 20.0, 25.0, 50.0, 75.0],
 }
+
+# INCA-Analyse v2 (1 km, 1 h): tp ist die Niederschlagssumme der Stunde, die am
+# Zeitstempel endet, in kg m-2 (= mm). Gleiche Stempelung wie RR aus v1, das an
+# fünf Stationen über 30 Tage gegen TAWES geprüft wurde (#97); v1 wird von
+# GeoSphere Ende Dezember 2026 eingestellt.
+INCA_RESOURCE = "inca-v2-1h-1km"
+INCA_PRECIPITATION_PARAM = "tp"
+# Der Abruf beginnt einige Stunden vor Mitternacht: Kurz nach Mitternacht ist
+# noch kein Zeitstempel des neuen Tages veröffentlicht, und ein Zeitraum ohne
+# Daten soll keine Fehlerantwort auslösen. Gezählt wird erst ab Mitternacht.
+INCA_QUERY_LEAD_HOURS = 3
+
+
+def precipitation_location_enabled(configured: bool | None, station_id: str | None) -> bool:
+    """Wirksamer Wert des Schalters „Niederschlag heute (Standort)“.
+
+    Ohne gespeicherte Auswahl ist der Sensor an, wenn keine TAWES-Station
+    konfiguriert ist (dann gibt es sonst keine Tagessumme), sonst aus.
+    """
+    if configured is None:
+        return not station_id
+    return bool(configured)
+
 
 # Aktuelle Messwerte (TAWES – 10-Minuten-Auflösung)
 TAWES_RESOURCE = "tawes-v1-10min"

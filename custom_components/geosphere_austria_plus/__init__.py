@@ -22,7 +22,9 @@ from .const import (
     CONF_ENABLE_WARNINGS,
     CONF_ENABLE_AIR_QUALITY,
     CONF_ENABLE_OPEN_METEO,
+    CONF_ENABLE_PRECIPITATION_LOCATION,
     DATA_CURRENT,
+    DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
     CONF_FORECAST_ALIGNMENT,
     DATA_FORECASTS,
@@ -31,9 +33,11 @@ from .const import (
     DATA_OPEN_METEO_DAILY,
     DEFAULT_FORECAST_MODEL,
     LEGACY_FORECAST_MODEL_MAP,
+    precipitation_location_enabled,
 )
 from .coordinator import (
     GeoSphereCurrentCoordinator,
+    GeoSpherePrecipitationLocationCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
     GeoSphereForecastCoordinator,
     GeoSphereWarningsCoordinator,
@@ -207,6 +211,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         coordinators[DATA_PRECIPITATION_TODAY] = precip_today_coordinator
 
+    # Tagessumme an den Koordinaten (INCA, #97): ohne gespeicherte Auswahl an,
+    # wenn keine Station konfiguriert ist, sonst aus.
+    if precipitation_location_enabled(
+        entry.options.get(
+            CONF_ENABLE_PRECIPITATION_LOCATION,
+            entry.data.get(CONF_ENABLE_PRECIPITATION_LOCATION),
+        ),
+        station_id,
+    ):
+        precip_location_coordinator = GeoSpherePrecipitationLocationCoordinator(hass, lat, lon)
+        await _async_refresh_optional(precip_location_coordinator, "INCA-Tagessumme")
+        coordinators[DATA_PRECIPITATION_LOCATION] = precip_location_coordinator
+
     # Für die Angleichung an TAWES braucht jeder Vorhersage-Koordinator auch
     # die Modellreihe am Stationspunkt.
     station_point = (
@@ -258,14 +275,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    # Mitternachts-Timer erst nach erfolgreichem Setup starten, damit ein
-    # fehlgeschlagenes Setup (ConfigEntryNotReady) keinen Timer leakt.
-    if DATA_PRECIPITATION_TODAY in coordinators:
-        precip_coord: GeoSpherePrecipitationTodayCoordinator = coordinators[
-            DATA_PRECIPITATION_TODAY
-        ]
-        precip_coord.start_midnight_listener()
-        entry.async_on_unload(precip_coord.cancel_midnight_listener)
+    # Timer für die Rücksetzfrist der Tagessummen erst nach erfolgreichem Setup
+    # starten, damit ein fehlgeschlagenes Setup (ConfigEntryNotReady) keinen
+    # Timer leakt.
+    for key in (DATA_PRECIPITATION_TODAY, DATA_PRECIPITATION_LOCATION):
+        if key in coordinators:
+            precip_coord: GeoSpherePrecipitationTodayCoordinator = coordinators[key]
+            precip_coord.start_reset_listener()
+            entry.async_on_unload(precip_coord.cancel_reset_listener)
 
     # Veraltete Entities entfernen (z.B. nach Modell-Deaktivierung oder Station-Entfernung).
     # Bei 0 aktiven Entities wird der Set leer → alle veralteten Entities werden entfernt.
@@ -329,11 +346,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         coordinators = hass.data[DOMAIN].pop(entry.entry_id, {})
-        # Geplante Retry-Timer/Tasks sowie Mitternachts-Timer aller Coordinatoren abbrechen,
+        # Geplante Retry-Timer/Tasks sowie Rücksetz-Timer aller Coordinatoren abbrechen,
         # damit kein Refresh oder Callback auf einem zerstörten Coordinator läuft.
         for coord in _iter_coordinators(coordinators):
             coord._cancel_pending_retry()
-            cancel_midnight = getattr(coord, "cancel_midnight_listener", None)
-            if callable(cancel_midnight):
-                cancel_midnight()
+            cancel_reset = getattr(coord, "cancel_reset_listener", None)
+            if callable(cancel_reset):
+                cancel_reset()
     return unload_ok

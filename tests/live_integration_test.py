@@ -128,6 +128,23 @@ async def run_tests():
             except Exception as e:
                 fail(f"get_forecast: {e}")
 
+        # --- INCA analysis: precipitation at the coordinates (#97) ---
+        print(f"\nINCA precipitation, last 12 h (lat={lat:.3f}, lon={lon:.3f}):")
+        try:
+            from datetime import datetime, timedelta, timezone
+
+            now = datetime.now(timezone.utc)
+            reading = await api.get_precipitation_today_location(
+                lat, lon, now - timedelta(hours=12), now
+            )
+            if not reading["has_rr"] or reading["last_valid_ts"] is None:
+                fail(f"no precipitation values: {reading}")
+            else:
+                age_min = (now - reading["last_valid_ts"]).total_seconds() / 60
+                ok(f"total={reading['total']} mm  last hour ends {reading['last_valid_ts']:%H:%M} UTC ({age_min:.0f} min ago)")
+        except Exception as e:
+            fail(f"get_precipitation_today_location: {e}")
+
         # --- Open-Meteo daily extension ---
         print(f"\nOpen-Meteo daily (lat={lat:.3f}, lon={lon:.3f}):")
         try:

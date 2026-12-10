@@ -10,14 +10,15 @@ Gedacht fuer einen Lauf alle 20 Minuten (siehe README.md). Jeder Lauf schreibt E
   Boee ``10fg``) fuer die naechsten 24 Stunden (bis Dateiversion 2: 6 Stunden),
 * den TAWES-Messungen (``TL``, ``RR``, Taupunkt ``TP``, Luftdruck ``P``, Windspitze ``FFX``) der
   letzten ~6 Stunden (bis Dateiversion 2: ~2 Stunden),
-* der INCA-Analyse (``RR``, Stundensumme des Niederschlags) der letzten 27 Stunden an den
-  Stationskoordinaten (ab Dateiversion 4). Jede Stunde wird so ueber viele Laeufe hinweg erneut
+* der INCA-Analyse (Stundensumme des Niederschlags; Dateiversion 4: v1 ``RR``, ab Dateiversion 5:
+  v2 ``tp``) der letzten 27 Stunden an den Stationskoordinaten. Jede Stunde wird so ueber viele
+  Laeufe hinweg erneut
   abgerufen; daraus laesst sich ablesen, ob GeoSphere veroeffentlichte Stundenwerte nachtraeglich
   aendert (Issue #97).
 
 ``pt``, ``sf`` und ``sy`` (ab Dateiversion 2) dienen dem spaeteren Vergleich der Niederschlagsart
 der Modelle mit beobachteten SYNOP-Meldungen; ``TP`` und ``P`` erlauben, fuer dieselben Zeitpunkte
-die Feuchttemperatur der Station zu rechnen. ``fx``, ``10fg`` und ``FFX`` (ab Dateiversion 5)
+die Feuchttemperatur der Station zu rechnen. ``fx``, ``10fg`` und ``FFX`` (ab Dateiversion 6)
 dienen dem spaeteren Vergleich der Boeenprognosen mit gemessenen Windspitzen (Issue #67).
 
 Ausgewertet wird spaeter mit ``analyze.py``: Prognosen eines Laufs gegen die Messungen,
@@ -58,10 +59,11 @@ OBS_PARAMS = "TL,RR,TP,P,FFX"  # FFX: Windspitze der letzten 10 min (m/s)
 # Windows-Aufgabe nachts ausfallen kann (PC aus) und dann nur der stuendliche Reserve-Zeitplan
 # laeuft, den GitHub oft erst nach Stunden startet.
 OBS_WINDOW_MIN = 370
-# INCA-Analyse: RR ist die Summe der Stunde, die am Zeitstempel endet (gegen TAWES geprueft, #97).
+# INCA-Analyse v2: tp ist die Summe der Stunde, die am Zeitstempel endet (gleiche Stempelung wie
+# RR aus v1, das gegen TAWES geprueft wurde, #97; v1 wird Ende Dezember 2026 eingestellt).
 # 27 h, damit jeder Lauf den ganzen lokalen Tag seit Mitternacht enthaelt: Eine Tagessumme sinkt
 # auch dann, wenn die erste Stunde des Tages erst am spaeten Abend korrigiert wird.
-INCA = ("inca-v1-1h-1km", "RR")
+INCA = ("inca-v2-1h-1km", "tp")
 INCA_WINDOW_H = 27
 ALWAYS_INCLUDE = "11389"  # ST.POELTEN LANDHAUS, Station des Users
 USER_AGENT = "geosphere-forecast-log/1.0"
@@ -122,7 +124,7 @@ def fetch_obs(stations: list[dict], end: datetime) -> dict:
 
 
 def fetch_inca(stations: list[dict], end: datetime) -> dict:
-    """INCA-Analyse (RR, 1 h) der letzten INCA_WINDOW_H Stunden, alle Stationen in einem Request.
+    """INCA-Analyse (Stundensumme, 1 h) der letzten INCA_WINDOW_H Stunden, alle Stationen in einem Request.
 
     Die Zeitstempel bleiben wie geliefert: Die Reihe endet an der letzten veroeffentlichten Stunde.
     So bleibt "noch nicht veroeffentlicht" (Stunde fehlt) von "als null veroeffentlicht" getrennt.
@@ -151,9 +153,9 @@ def collect(data_dir: Path, stations_file: Path) -> int:
     stations = json.loads(stations_file.read_text("utf-8"))
     now = datetime.now(timezone.utc)
     run: dict = {
-        # 2: pt, sf, sy, TP, P; 3: NWP bis +24 h, Messungen der letzten 6 h; 4: INCA-Analyse RR;
-        # 5: fx, 10fg, FFX
-        "version": 5,
+        # 2: pt, sf, sy, TP, P; 3: NWP bis +24 h, Messungen der letzten 6 h; 4: INCA-Analyse RR (v1);
+        # 5: INCA-Analyse tp (v2); 6: fx, 10fg, FFX
+        "version": 6,
         "fetched_at": now.isoformat(timespec="seconds"),
         "nowcast": None, "nwp": None, "obs": None, "inca": None, "errors": [],
     }

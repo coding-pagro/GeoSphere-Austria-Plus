@@ -1,0 +1,66 @@
+# API Endpoints, Forecast Models & Weather Condition Derivation
+
+Detailed reference for `api.py`, `const.py`, `weather.py`, `precipitation_phase.py`, and `daily_window.py`.
+
+## API Endpoints
+
+Base URL for GeoSphere DataHub: `https://dataset.api.hub.geosphere.at/v1`
+
+- **TAWES (current):** `GET /station/current/tawes-v1-10min?station_ids=<id>&parameters=...`
+- **TAWES (historical daily rain):** `GET /station/historical/tawes-v1-10min?parameters=RR&station_ids=<id>&start=<utc>&end=<utc>&output_format=geojson`. `start` is the local midnight of the previous day (one request yields yesterday's and today's total, `#101`).
+- **INCA analysis (daily rain at coordinates):** `GET /timeseries/historical/inca-v2-1h-1km?parameters=tp&lat_lon=<lat>,<lon>&start=<utc>&end=<utc>&output_format=geojson` (`tp` in kg m-2 = mm, same stamping as `RR` from `inca-v1-1h-1km`, which GeoSphere shuts down at the end of December 2026; `_parse_precipitation_history` takes the parameter name, `RR` for TAWES). Starts `INCA_QUERY_LEAD_HOURS` before the local midnight of the previous day; `prev_start < ts <= day_start` is summed as yesterday's total and `day_start < ts <= now` as today's. Points outside the INCA domain return HTTP 400.
+- **NWP / Ensemble / Nowcast forecast:** `GET /timeseries/forecast/<model-id>?lat=...&lon=...&parameters=...`
+- **Air quality:** `GET /timeseries/forecast/chem-v2-1h-3km?lat=...&lon=...&parameters=no2surf,o3surf,pm10surf,pm25surf`
+- **Warnings:** `GET https://warnungen.zamg.at/wsapp/api/getWarningsForCoords?lon=...&lat=...&lang=de` (separate base URL, not DataHub).
+- Station metadata (coordinates) is retrieved from the TAWES response and used for forecast queries.
+
+## Forecast Models
+
+| Model | Resolution | Update | Use case |
+|-------|-----------|--------|----------|
+| NWP (default) | 1h / 1 km | Every 3 h | General-purpose forecast, ~60 h |
+| Ensemble | 1h / 1 km | Every 3 h | Smoother averaged forecast (median percentile) |
+| Nowcast | 15 min / 1 km | Sub-hourly | Radar-extrapolation precipitation, 2–3 h horizon, no daily forecast |
+
+### Parameter Normalisation Conventions
+
+The three forecast models use different parameter naming and value semantics. `api.py` normalises everything so `weather.py` can treat them uniformly (with 400-error retry + parameter-removal fallback when an API model rejects an unknown parameter):
+
+- **NWP (`nwp-v2-1h-1km`, C-LAEF control run):** Requests `2t,2r,10u,10v,10fg,rain,sf,tcc,ssrd,sy,snowlmt,cape,msl`, renamed via `NWP_PARAM_MAP` (`t2m`, `rh2m`, `u10m`/`v10m`, `wind_gust_speed`, `rain_acc`/`snow_acc`, `tcc`, `grad`, `sy`, `snowlmt`, `cape`, `pressure`). All values are **per interval** (no accumulation since model start → no de-accumulation).
+  - Interval parameters (`10fg`, `rain`, `sf`, `ssrd`, `sy` — `V2_INTERVAL_KEYS`) cover the hour **ending** at their timestamp (null at the run's `t0`); `_normalize_v2_params` moves them one step forward so every entry describes the hour **starting** at its timestamp, and drops the last step.
+  - `tcc` is instantaneous but moves with them (`V2_SHIFTED_KEYS`): the cloud classes of `sy` bin `tcc` at `sy`'s own stamp, so condition and `cloud_coverage` of an entry agree.
+  - Unit conversions: `tcc` % → fraction `0–1`, `msl` Pa → hPa. No `mxt2m`/`mnt2m` → daily extremes come from min/max of hourly `t2m`.
+- **Ensemble (`ensemble-v2-1h-1km`):** Requests `_p50` (median) variants of the same parameters except `sy` (not offered). `ENSEMBLE_PARAM_MAP` is derived from `NWP_PARAM_MAP`; same normalisation as NWP.
+- **Legacy v1 models (`nwp-v1-1h-2500m`, `ensemble-v1-1h-2500m`):** Shut down by GeoSphere on 2026-11-04. `async_migrate_entry` (config entry VERSION 1 → 2) rewrites stored model IDs via `LEGACY_FORECAST_MODEL_MAP` and migrates weather entities' unique IDs (`geosphere_plus_{entry_id}_{model}`) so entity IDs survive.
+- **Nowcast (`nowcast-v1-15min-1km`):** Requests `t2m,rh2m,ff,dd,fx,rr,pt`. Wind components are reconstructed from scalar `ff`/`dd`. Precipitation type `pt` (GeoSphere's table: `1` rain, `3` freezing rain, `5` snow, `7` rain and snow, `255` none — see `const.py`) splits `rr` into `rain_acc`/`snow_acc`; the raw code stays on the entry as `pt`. `_with_freezing_rain` shows `pt == 3` as `snowy-rainy` in the forecast-based current condition and hourly Nowcast tiles, matching the TAWES path. `tcc` is unavailable (`None`).
+
+### Typed Forecast Attributes
+
+Beyond standard HA `Forecast` fields (`native_temperature`, `native_precipitation`, etc.), each hourly/daily entry includes:
+
+| Attribute | Unit | Hourly | Daily aggregation |
+|-----------|------|--------|-------------------|
+| `solar_irradiance` | W/m² | from `ssrd` (NWP/Ensemble) | — |
+| `snow_altitude` | m | from `snowlmt` | day-minimum |
+| `cape` | m²/s² | from `cape` | day-maximum |
+
+Daily aggregation uses `daily_window.in_daily_window` (6–21 h local-solar window) for both GeoSphere days and Open-Meteo tail days (cloud cover is the window mean on both sides).
+
+## Weather Condition Derivation
+
+### Current Conditions (TAWES parameters, priority order)
+
+1. **Precipitation (`RR >= 0.2` mm/10 min)**, resolved in `_precipitation_condition`:
+   1. Thunderstorm `sy` (26–32) of the current NWP hour → `lightning-rainy`
+   2. Nowcast `pt == 3` (freezing rain) of the step within 15 min of now → `snowy-rainy`
+   3. Wet-bulb temperature from `TL`, `TP` (else `RF`) and `P` (`precipitation_phase.py`): `<= 0.5 °C` → `snowy`, `<= 1.0 °C` → `snowy-rainy`
+   4. Else `RR >= 1.0` → `pouring`, otherwise `rainy` (also when `TL` or humidity is missing)
+   - Thresholds are calibrated on SYNOP `ww` observations (`tools/precipitation_phase/`). Snow depth (`SCHNEE`) is lying snow, not snowfall, and is not used.
+2. **Fog:** `RF >= 97%` AND `FF < 2 m/s` → `fog`
+3. **Overcast / partly cloudy:** Based on `SO` (sunshine duration) while the sun is at least 5° high (`_SUNSHINE_MIN_ELEVATION_DEG`); below that `SO` is 0 under any sky, so the cloud cover of the current forecast hour is used instead. The Nowcast `tcc` blend uses the same rule (`_sunshine_cloud_fraction`).
+4. **Windy:** `FF >= 10 m/s`
+5. **Default:** `sunny` / `clear-night`
+
+### Forecast Conditions (NWP / Ensemble)
+
+The GeoSphere symbol code `sy` is preferred when present (32 codes covering thunderstorms, fog, all rain/snow/mix variants). Falls back to a derived chain over `tcc` (cloud cover), `rain_acc`/`snow_acc` (per-interval precipitation), and `u10m`/`v10m` (wind vector). Daily forecasts upgrade to `lightning-rainy` if any hourly entry carries a thunderstorm `sy` code (`26–32`).

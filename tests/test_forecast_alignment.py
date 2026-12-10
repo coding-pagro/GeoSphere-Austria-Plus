@@ -25,7 +25,10 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_REFERENCE_SENSOR,
     CONF_STATION_ID,
     DOMAIN,
+    FORECAST_MAX_CACHE_AGE,
+    NOWCAST_MAX_CACHE_AGE,
 )
+from custom_components.geosphere_austria_plus import coordinator as coordinator_module
 from custom_components.geosphere_austria_plus.coordinator import (
     GeoSphereForecastCoordinator,
 )
@@ -309,18 +312,21 @@ class TestEntityReferenceSelection:
 
     def test_tawes_hold_expires(self):
         start = _now_hour() - timedelta(hours=1)
+        station = _hourly(start, [-6.0] * 30)
         ent = _entity(
             _hourly(start, [-8.0] * 30),
             current=_tawes(None),
-            station_forecast=_hourly(start, [-6.0] * 30),
+            station_forecast=station,
             sensor=None,
         )
         ent._last_tawes_alignment = Alignment(
             offset=4.0, measured=-2.0, model=-6.0, source="tawes",
             reference_time=_NOW - timedelta(minutes=ALIGNMENT_TAWES_HOLD + 1),
         )
+        ent._last_tawes_station_forecast = station
         assert ent.current_alignment() is None
         assert ent._last_tawes_alignment is None
+        assert ent._last_tawes_station_forecast is None
 
     def test_tawes_hold_dropped_when_coordinator_failed(self):
         start = _now_hour() - timedelta(hours=1)
@@ -642,6 +648,263 @@ class TestStationForecast:
         await coord._update_station_forecast([])
         coord._api.get_forecast.assert_not_awaited()
         assert coord.station_forecast is None
+
+    @pytest.mark.asyncio
+    async def test_expired_station_forecast_is_discarded_on_failure(self):
+        """Scheitert nur der Stationsabruf, läuft station_forecast nach dem
+        Höchstalter des Modells ab und wird nicht endlos weiterverwendet."""
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord._retry_init(FORECAST_MAX_CACHE_AGE)
+        home_v1 = [{"t2m": -8.0}]
+        home_v2 = [{"t2m": -2.0}]
+        station_v1 = [{"t2m": -6.0}]
+        station_v2 = [{"t2m": -2.0}]
+        t0 = 10_000.0
+
+        with patch.object(coordinator_module, "_monotonic", return_value=t0):
+            coord._api.get_forecast = AsyncMock(
+                side_effect=lambda lat, lon, model: home_v1 if lat == 48.2 else station_v1
+            )
+            assert await coord._async_update_data() is home_v1
+            assert coord.station_forecast is station_v1
+
+        # Knapp vor Ablauf: Fehler beim Stationsabruf behält die alte Reihe
+        async def _station_fails(lat, lon, model):
+            if lat == 48.2:
+                return home_v2
+            raise GeoSphereApiError("500")
+
+        coord._api.get_forecast = _station_fails
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + (FORECAST_MAX_CACHE_AGE - 1) * 60,
+        ):
+            assert await coord._async_update_data() is home_v2
+            assert coord.station_forecast is station_v1
+            assert coord._station_forecast_stale is True
+
+        # Über dem Höchstalter: Property liefert sofort None, und ein weiterer
+        # fehlgeschlagener Abruf räumt den Cache ab.
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + (FORECAST_MAX_CACHE_AGE + 1) * 60,
+        ):
+            assert coord.station_forecast is None
+            assert await coord._async_update_data() is home_v2
+            assert coord.station_forecast is None
+            assert coord._station_forecast is None
+            assert coord._station_forecast_stale is True
+
+        # Erholt sich der Stationsabruf, gilt die neue Reihe wieder
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + (FORECAST_MAX_CACHE_AGE + 10) * 60,
+        ):
+            coord._api.get_forecast = AsyncMock(
+                side_effect=lambda lat, lon, model: home_v2 if lat == 48.2 else station_v2
+            )
+            assert await coord._async_update_data() is home_v2
+            assert coord.station_forecast is station_v2
+            assert coord._station_forecast_stale is False
+
+    @pytest.mark.asyncio
+    async def test_nowcast_station_forecast_uses_nowcast_max_cache_age(self):
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord.model = "nowcast-v1-15min-1km"
+        coord._retry_init(NOWCAST_MAX_CACHE_AGE)
+        station = [{"t2m": -3.0}]
+        t0 = 20_000.0
+
+        with patch.object(coordinator_module, "_monotonic", return_value=t0):
+            coord.station_forecast = station
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + (NOWCAST_MAX_CACHE_AGE - 1) * 60,
+        ):
+            assert coord.station_forecast is station
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + (NOWCAST_MAX_CACHE_AGE + 1) * 60,
+        ):
+            assert coord.station_forecast is None
+
+    @pytest.mark.asyncio
+    async def test_retry_notifies_listeners_when_expired_station_forecast_is_dropped(self):
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord._retry_init(FORECAST_MAX_CACHE_AGE)
+        coord.data, coord.last_update_success = [{"t2m": -2.0}], True
+        coord.async_update_listeners = MagicMock()
+        t0 = 30_000.0
+
+        with patch.object(coordinator_module, "_monotonic", return_value=t0):
+            coord.station_forecast = [{"t2m": -6.0}]
+            coord._station_forecast_stale = True
+
+        coord._api.get_forecast = AsyncMock(side_effect=GeoSphereApiError("500"))
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + (FORECAST_MAX_CACHE_AGE + 5) * 60,
+        ):
+            await coord.async_retry_station_forecast()
+
+        assert coord._station_forecast is None
+        assert coord.station_forecast is None
+        coord.async_update_listeners.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_same_point_inherits_main_forecast_timestamp(self):
+        coord = _forecast_coord(lambda: (48.201, 15.601))
+        coord._retry_init(FORECAST_MAX_CACHE_AGE)
+        t0 = 40_000.0
+        coord._last_good_time = t0
+        home = [{"t2m": -4.0}]
+
+        with patch.object(coordinator_module, "_monotonic", return_value=t0 + 60 * 60):
+            await coord._update_station_forecast(home)
+        assert coord._station_forecast_time == t0
+
+    @pytest.mark.asyncio
+    async def test_expired_station_forecast_clears_held_alignment_after_retry(self):
+        """Vor Ablauf (5:59 h) wird ein Versatz von +4 °C in _last_tawes_alignment
+        gespeichert; nach Ablauf (6:01 h) verwirft der Retry die Stationsreihe,
+        benachrichtigt die Listener und die Entität verwirft auch den gespeicherten
+        Versatz (kein 30-min-Nachwirken auf +2 °C)."""
+        start = _now_hour() - timedelta(hours=1)
+        old_station = _hourly(_now_hour() - timedelta(hours=6), [-6.0] * 30)
+        new_home = _hourly(start, [-2.0] * 30)
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord._retry_init(FORECAST_MAX_CACHE_AGE)
+        coord.data = new_home
+        coord.last_update_success = True
+        t0 = 50_000.0
+
+        with patch.object(coordinator_module, "_monotonic", return_value=t0):
+            coord.station_forecast = old_station
+            coord._station_forecast_stale = True
+
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=_coord(_tawes(-2.0, minutes_ago=2.0)),
+            forecast_coordinator=coord,
+            entry_id="e",
+            model="nwp-v2-1h-1km",
+            location_name="Test",
+            lon=15.6,
+            lat=48.2,
+            alignment_enabled=True,
+            reference_sensor=None,
+        )
+        ent.hass = MagicMock()
+        notified: list[float] = []
+        coord.async_add_listener(
+            lambda: notified.append(
+                ent._build_hourly_forecasts()[0]["native_temperature"]
+            )
+        )
+
+        # Bei 5:59 h: Stationsreihe gilt noch → Versatz +4 °C wird gespeichert
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + (FORECAST_MAX_CACHE_AGE - 1) * 60,
+        ):
+            before_expiry = ent.current_alignment()
+            assert before_expiry is not None
+            assert before_expiry.offset == pytest.approx(4.0)
+            assert ent._last_tawes_alignment is before_expiry
+
+        # Bei 6:01 h: Retry scheitert, Stationsreihe verfällt, Listener laufen →
+        # gespeicherter Versatz darf trotz < 30 min Alter nicht mehr wirken.
+        coord._api.get_forecast = AsyncMock(side_effect=GeoSphereApiError("500"))
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + (FORECAST_MAX_CACHE_AGE + 1) * 60,
+        ):
+            await coord.async_retry_station_forecast()
+            assert coord._station_forecast is None
+            assert coord.station_forecast is None
+            assert ent.current_alignment() is None
+            assert ent._last_tawes_alignment is None
+            assert notified == [pytest.approx(-2.0)]
+            assert ent._build_hourly_forecasts()[0]["native_temperature"] == pytest.approx(
+                -2.0
+            )
+
+    @pytest.mark.asyncio
+    async def test_successful_retry_replaces_station_forecast_and_drops_held_alignment(
+        self,
+    ):
+        """Bei 5:59:50 entsteht +4 °C aus der alten Stationsreihe; ein TAWES-Update
+        ohne TL hält diesen Versatz. Ersetzt ein erfolgreicher Retry bei 6:00:10 die
+        Stationsreihe, darf der alte Versatz bei weiterhin fehlendem TL nicht auf die
+        neue Standortprognose wirken."""
+        start = _now_hour() - timedelta(hours=1)
+        old_station = _hourly(_now_hour() - timedelta(hours=6), [-6.0] * 30)
+        new_station = _hourly(start, [-2.0] * 30)
+        new_home = _hourly(start, [-2.0] * 30)
+        coord = _forecast_coord(lambda: (48.3, 15.7))
+        coord._retry_init(FORECAST_MAX_CACHE_AGE)
+        coord.data = new_home
+        coord.last_update_success = True
+        t0 = 60_000.0
+
+        with patch.object(coordinator_module, "_monotonic", return_value=t0):
+            coord.station_forecast = old_station
+            coord._station_forecast_stale = True
+
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=_coord(_tawes(-2.0, minutes_ago=2.0)),
+            forecast_coordinator=coord,
+            entry_id="e",
+            model="nwp-v2-1h-1km",
+            location_name="Test",
+            lon=15.6,
+            lat=48.2,
+            alignment_enabled=True,
+            reference_sensor=None,
+        )
+        ent.hass = MagicMock()
+        notified: list[float] = []
+        coord.async_add_listener(
+            lambda: notified.append(
+                ent._build_hourly_forecasts()[0]["native_temperature"]
+            )
+        )
+
+        # 5:59:50: alter Versatz +4 °C wird berechnet und bei fehlendem TL gehalten
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + FORECAST_MAX_CACHE_AGE * 60 - 10,
+        ):
+            before = ent.current_alignment()
+            assert before is not None and before.offset == pytest.approx(4.0)
+            ent._current_coordinator.data = _tawes(None, minutes_ago=0.0)
+            assert ent.current_alignment() is before
+
+        # 6:00:10: Retry liefert erfolgreich eine neue Stationsreihe, TL fehlt noch →
+        # alter Versatz muss verworfen werden (kein +2 °C statt −2 °C).
+        coord._api.get_forecast = AsyncMock(return_value=new_station)
+        with patch.object(
+            coordinator_module,
+            "_monotonic",
+            return_value=t0 + FORECAST_MAX_CACHE_AGE * 60 + 10,
+        ):
+            await coord.async_retry_station_forecast()
+            assert coord.station_forecast is new_station
+            assert ent.current_alignment() is None
+            assert ent._last_tawes_alignment is None
+            assert ent._last_tawes_station_forecast is None
+            assert notified == [pytest.approx(-2.0)]
+            assert ent._build_hourly_forecasts()[0]["native_temperature"] == pytest.approx(
+                -2.0
+            )
 
 
 # ---------------------------------------------------------------------------
