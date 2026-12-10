@@ -78,15 +78,16 @@ class TestPrecipitationLocationEnabled:
 # API: get_precipitation_today_location
 # ---------------------------------------------------------------------------
 
-def _inca_payload(timestamps, values, *, include_feature=True):
+def _inca_payload(timestamps, values, *, include_feature=True, param="tp"):
+    """Antwort von inca-v2-1h-1km; v2 nennt die Stundensumme `tp` (v1: `RR`)."""
     if not include_feature:
         return {"timestamps": timestamps, "features": []}
     return {
         "timestamps": timestamps,
         "features": [{
             "geometry": {"type": "Point", "coordinates": [16.374, 48.197]},
-            "properties": {"parameters": {"RR": {
-                "name": "1-hour precipitation sum", "unit": "kg m-2", "data": values,
+            "properties": {"parameters": {param: {
+                "name": "total precipitation", "unit": "kg m-2", "data": values,
             }}},
         }],
     }
@@ -125,8 +126,9 @@ class TestGetPrecipitationTodayLocation:
         result = await api.get_precipitation_today_location(LAT, LON, DAY_START_UTC, end)
 
         url = session.get.call_args.args[0]
-        assert "/timeseries/historical/inca-v1-1h-1km" in url
-        assert "parameters=RR" in url
+        # INCA v1 wird Ende Dezember 2026 eingestellt; Nachfolger ist v2 mit `tp`
+        assert "/timeseries/historical/inca-v2-1h-1km" in url
+        assert "parameters=tp" in url
         assert f"lat_lon={LAT},{LON}" in url
         assert INCA_QUERY_LEAD_HOURS == 3
         assert "start=2026-12-06T20:00:00Z" in url
@@ -147,6 +149,17 @@ class TestGetPrecipitationTodayLocation:
         )
 
         assert "start=2026-12-06T20:00:00Z" in session.get.call_args.args[0]
+
+    async def test_v1_parameter_name_is_not_read(self):
+        """Eine Antwort mit `RR` (INCA v1) liefert bei INCA keine Summe; nur `tp` zählt."""
+        payload = _inca_payload(["2026-12-07T00:00+00:00"], [1.0], param="RR")
+        api = GeoSphereApi(_session_for(payload))
+
+        result = await api.get_precipitation_today_location(
+            LAT, LON, DAY_START_UTC, datetime(2026, 12, 7, 0, 40, tzinfo=timezone.utc)
+        )
+
+        assert result == {"has_rr": False, "total": None, "last_valid_ts": None}
 
     async def test_no_hour_published_since_midnight_is_zero(self):
         """00:20 lokal: Nur Stunden des Vortags sind da → 0,0 statt unbekannt."""
@@ -771,7 +784,7 @@ class TestPrecipitationLocationCoordinator:
         mock_logger.info.assert_called_once()
         message, *args = mock_logger.info.call_args.args
         assert "INCA" in message
-        assert args == [LAT, LON]
+        assert args == [LAT, LON, "tp"]
 
 
 # ---------------------------------------------------------------------------

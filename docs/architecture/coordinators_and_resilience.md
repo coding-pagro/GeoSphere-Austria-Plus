@@ -8,7 +8,7 @@ Detailed reference for `coordinator.py`, `__init__.py`, and daily precipitation 
 2. `__init__.py` creates up to seven coordinator kinds (`current`, `precipitation_today`, `precipitation_today_location`, `forecast×N`, `warnings`, `air_quality`, `open_meteo`) and registers the weather entity plus sensors.
 3. **`GeoSphereCurrentCoordinator`** (`coordinator.py`) — fetches real-time TAWES station data every **10 minutes**. Optional; only created if a station is configured.
 4. **`GeoSpherePrecipitationTodayCoordinator`** (`coordinator.py`) — fetches historical 10-minute TAWES `RR` readings since the **previous** local midnight every **10 minutes** (see delayed reset below) to compute daily precipitation totals (`state_class=TOTAL` + `last_reset`). Optional; only created if a station is configured. Marks stale readings (> 60 min) as unavailable.
-5. **`GeoSpherePrecipitationLocationCoordinator`** (`coordinator.py`, subclass of `GeoSpherePrecipitationTodayCoordinator`) — daily precipitation total at the configured coordinates from the INCA analysis (`inca-v1-1h-1km`, hourly `RR`), polled every **15 minutes**.
+5. **`GeoSpherePrecipitationLocationCoordinator`** (`coordinator.py`, subclass of `GeoSpherePrecipitationTodayCoordinator`) — daily precipitation total at the configured coordinates from the INCA analysis (`inca-v2-1h-1km`, hourly `tp` = `INCA_PRECIPITATION_PARAM`; `inca-v1-1h-1km` with `RR` until GeoSphere shuts it down at the end of December 2026), polled every **15 minutes**.
 6. **`GeoSphereForecastCoordinator`** (`coordinator.py`) — fetches forecast data for the configured coordinates every **60 minutes**. One instance per selected model (NWP / Ensemble / Nowcast).
 7. **`GeoSphereWarningsCoordinator`** (`coordinator.py`) — fetches active weather warnings every **15 minutes** from `warnungen.zamg.at`.
 8. **`GeoSphereAirQualityCoordinator`** (`coordinator.py`) — fetches the chemical-forecast model (`chem-v2-1h-3km`) every **60 minutes** for NO₂, O₃, PM10, PM2.5.
@@ -33,7 +33,7 @@ A value covers the interval **ending** at its timestamp and is published after i
 
 - Independent of the TAWES station: without a stored choice (`enable_precipitation_location`), it is on when no station is configured and off otherwise (`precipitation_location_enabled` in `const.py`). The switch exists in the options and reconfigure steps only.
 - Overrides the hooks `_fetch_reading` / `_log_missing_rr` and the class attributes `_source_label` / `_error_translation_key` / `reset_deadline_minutes` / `_empty_day_total`. Because tests build coordinators without `__init__`, anything the shared update path reads must stay a class attribute or method.
-- An INCA value covers the hour **ending** at its timestamp and shows up within about 40 minutes, so the sensor holds the previous day's total until the hour ending at local midnight is published (delayed reset above, deadline `01:30`).
+- An INCA value covers the hour **ending** at its timestamp and usually shows up 28–38 minutes after it (v2, forecast log), so the sensor holds the previous day's total until the hour ending at local midnight is published (delayed reset above, deadline `01:30`).
 - After the switch, before the first hour of the day is published, the total is `0.0`; it turns unavailable when the last published hour is more than 3 h old.
 
 ## Resilience Layer (`_RetryMixin`)

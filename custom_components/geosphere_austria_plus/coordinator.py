@@ -19,6 +19,7 @@ from .api import GeoSphereApi, GeoSphereApiError, PrecipitationTodayReading
 from .const import (
     DOMAIN,
     INCA_MAX_CACHE_AGE,
+    INCA_PRECIPITATION_PARAM,
     INCA_RESET_DEADLINE,
     INCA_UPDATE_INTERVAL,
     PRECIPITATION_TODAY_RESET_DEADLINE,
@@ -500,7 +501,7 @@ class GeoSpherePrecipitationLocationCoordinator(GeoSpherePrecipitationTodayCoord
     """Niederschlagssumme seit lokaler Mitternacht an den Koordinaten (INCA-Analyse).
 
     INCA liefert Stundensummen, die erst einige Zeit nach der vollen Stunde
-    erscheinen (in Stichproben innerhalb von rund 40 min). Die Stunde, die um
+    erscheinen (v2 meist nach 28–38 min). Die Stunde, die um
     Mitternacht endet, erscheint deshalb erst nach dem Tageswechsel; bis dahin
     (längstens INCA_RESET_DEADLINE) bleibt die Vortagssumme stehen.
     """
@@ -537,9 +538,9 @@ class GeoSpherePrecipitationLocationCoordinator(GeoSpherePrecipitationTodayCoord
 
     def _log_missing_rr(self) -> None:
         _LOGGER.info(
-            "INCA-Analyse liefert für %s, %s keinen Niederschlag (RR) — "
+            "INCA-Analyse liefert für %s, %s keinen Niederschlag (%s) — "
             "Sensor 'Niederschlag heute (Standort)' bleibt nicht verfügbar",
-            self.lat, self.lon,
+            self.lat, self.lon, INCA_PRECIPITATION_PARAM,
         )
 
 

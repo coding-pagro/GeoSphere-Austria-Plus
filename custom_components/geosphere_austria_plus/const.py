@@ -52,8 +52,8 @@ CURRENT_UPDATE_INTERVAL = 10    # Minuten
 FORECAST_UPDATE_INTERVAL = 60   # Minuten
 WARNINGS_UPDATE_INTERVAL = 15   # Minuten
 AIR_QUALITY_UPDATE_INTERVAL = 60  # Minuten (Modell aktualisiert stündlich)
-# INCA-Analyse: stündliche Werte, die in Stichproben innerhalb von rund 40 min
-# nach der vollen Stunde erschienen. 15 min, damit ein neuer Wert bald ankommt.
+# INCA-Analyse: stündliche Werte; v2 erschien im Forecast-Log 28–38 min nach der
+# vollen Stunde. 15 min, damit ein neuer Wert bald ankommt.
 INCA_UPDATE_INTERVAL = 15       # Minuten
 
 # Höchstalter des Last-known-good-Caches (Minuten): Bis dahin überbrückt ein
@@ -75,7 +75,7 @@ INCA_MAX_CACHE_AGE = 180
 # Wert veröffentlicht ist. Kommt er nicht, setzen sie so viele Minuten nach
 # Mitternacht trotzdem zurück.
 PRECIPITATION_TODAY_RESET_DEADLINE = 30   # TAWES: Wert meist nach 10–20 min da
-INCA_RESET_DEADLINE = 90                  # INCA: in Stichproben nach rund 40 min
+INCA_RESET_DEADLINE = 90                  # INCA: meist nach 28–38 min
 
 # Angleichung der Temperaturvorhersage (experimentell, #92). Versatz =
 # Messung − Modell zum Messzeitpunkt, klingt mit exp(−Vorlauf/tau) ab.
@@ -117,9 +117,12 @@ AQI_BREAKPOINTS: dict[str, list[float]] = {
     "pm25surf": [10.0, 20.0, 25.0, 50.0, 75.0],
 }
 
-# INCA-Analyse (1 km, 1 h): RR ist die Niederschlagssumme der Stunde, die am
-# Zeitstempel endet (an fünf Stationen über 30 Tage gegen TAWES geprüft, #97).
-INCA_RESOURCE = "inca-v1-1h-1km"
+# INCA-Analyse v2 (1 km, 1 h): tp ist die Niederschlagssumme der Stunde, die am
+# Zeitstempel endet, in kg m-2 (= mm). Gleiche Stempelung wie RR aus v1, das an
+# fünf Stationen über 30 Tage gegen TAWES geprüft wurde (#97); v1 wird von
+# GeoSphere Ende Dezember 2026 eingestellt.
+INCA_RESOURCE = "inca-v2-1h-1km"
+INCA_PRECIPITATION_PARAM = "tp"
 # Der Abruf beginnt einige Stunden vor Mitternacht: Kurz nach Mitternacht ist
 # noch kein Zeitstempel des neuen Tages veröffentlicht, und ein Zeitraum ohne
 # Daten soll keine Fehlerantwort auslösen. Gezählt wird erst ab Mitternacht.
