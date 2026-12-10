@@ -264,6 +264,12 @@ class TestWarningSensorAttributes:
         attrs = sensor.extra_state_attributes["warnings"][0]
         assert attrs["type"] == "Sturm"
 
+    def test_black_ice_type_is_spelled_glatteis(self):
+        """Warntyp 4 hieß bis 3.3.0b4 „Glatteeis“ (#109)."""
+        sensor = _make_sensor(warnings=[_warning(type_id=4)])
+        attrs = sensor.extra_state_attributes["warnings"][0]
+        assert attrs["type"] == "Glatteis"
+
     def test_unknown_type_id_falls_back_to_string(self):
         sensor = _make_sensor(warnings=[_warning(type_id=99)])
         attrs = sensor.extra_state_attributes["warnings"][0]

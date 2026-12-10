@@ -30,7 +30,7 @@ WARNING_TYPES: dict[int, str] = {
     1: "Sturm",
     2: "Regen",
     3: "Schnee",
-    4: "Glatteeis",
+    4: "Glatteis",
     5: "Gewitter",
     6: "Hitze",
     7: "Kälte",
