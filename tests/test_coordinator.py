@@ -1503,6 +1503,18 @@ class TestPrecipitationDelayedReset:
         assert "30 min" in message
         assert "8.4 mm" in message
 
+    def test_deadline_warning_guard_holds_while_previous_day_is_still_cached(self, caplog):
+        """Absicherung unabhängig vom Ablauf: Bleibt `_last_good_data` beim
+        Vortag (z. B. Abbruch nach der Warnung), wird nicht erneut gewarnt."""
+        coord = self._coord(self._yesterday(8.4, _MIDNIGHT_UTC - timedelta(minutes=10)))
+
+        with caplog.at_level("WARNING"):
+            coord._warn_incomplete_previous_day(_PREV_START, _DAY_START)
+            coord._warn_incomplete_previous_day(_PREV_START, _DAY_START)
+
+        assert len(self._deadline_warnings(caplog)) == 1
+        assert coord._deadline_warned_day == _DAY_START
+
     @pytest.mark.asyncio
     async def test_deadline_with_reported_complete_total_logs_no_warning(self, caplog):
         """Vollständige Vortagssumme schon gemeldet, nur der neue Tag hatte
