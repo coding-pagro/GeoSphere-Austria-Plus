@@ -289,6 +289,9 @@ class GeoSpherePrecipitationTodayCoordinator(
     reset_deadline_minutes: int = PRECIPITATION_TODAY_RESET_DEADLINE
     # Summe eines Tages, für den die Quelle noch nichts veröffentlicht hat
     _empty_day_total: float | None = None
+    # `day_start` des Tageswechsels, für den die Fristwarnung schon geschrieben
+    # wurde. Klassenattribut, weil Tests Koordinatoren ohne __init__ bauen.
+    _deadline_warned_day: datetime | None = None
 
     def __init__(self, hass: HomeAssistant, station_id: str) -> None:
         self.station_id = station_id
@@ -372,6 +375,44 @@ class GeoSpherePrecipitationTodayCoordinator(
             self.station_id,
         )
 
+    def _warn_incomplete_previous_day(
+        self, previous_day_start: datetime, day_start: datetime
+    ) -> None:
+        """Einmal je Tageswechsel warnen, wenn die Frist die Vortagssumme kappt.
+
+        Läuft die Frist ab, bevor die vollständige Vortagssumme gemeldet
+        wurde, wechselt der Sensor trotzdem auf den neuen Tag. Ein später
+        erscheinendes letztes Intervall wird nicht mehr gebucht; die
+        Vortagssumme in der Statistik bleibt um dieses Intervall zu klein.
+        Nur Protokoll, das Verhalten des Sensors ändert sich nicht.
+        """
+        last = self._last_good_data
+        if last is None or last["day_start"] != previous_day_start:
+            return  # nichts vom Vortag gemeldet (Neustart) oder schon gewechselt
+        if not last["available"] or last["value"] is None:
+            return  # Quelle war ausgefallen: keine Summe, die zu kurz bliebe
+        last_valid_ts = last["last_valid_ts"]
+        if last_valid_ts is not None and last_valid_ts >= day_start:
+            # Gemeldete Summe enthält das Intervall bis Mitternacht, ist also
+            # vollständig. Unabhängig von `reading`, weil der Mitternachtswert
+            # aus einer späteren Antwort wieder verschwinden kann.
+            return
+        # Absicherung; im normalen Ablauf verhindert schon der Wechsel von
+        # `_last_good_data` auf den neuen Tag eine zweite Warnung.
+        if self._deadline_warned_day == day_start:
+            return
+        self._deadline_warned_day = day_start
+        _LOGGER.warning(
+            "%s (%s): Rücksetzfrist von %d min nach Mitternacht abgelaufen, "
+            "ohne dass das letzte Intervall des Vortags gemeldet wurde. "
+            "Wechsel auf den neuen Tag; die Vortagssumme bleibt unvollständig "
+            "bei %s mm",
+            self._source_label,
+            getattr(self, "name", "?"),
+            self.reset_deadline_minutes,
+            last["value"],
+        )
+
     def _held_previous_day(
         self,
         reading: PrecipitationTodayReading,
@@ -389,6 +430,7 @@ class GeoSpherePrecipitationTodayCoordinator(
         Außerdem braucht der Wechsel einen Wert für den neuen Tag.
         """
         if now_utc >= _reset_deadline(day_start, self.reset_deadline_minutes):
+            self._warn_incomplete_previous_day(previous_day_start, day_start)
             return None
         previous_total = reading.get("previous_total")
         previous_ts = reading.get("previous_last_valid_ts")

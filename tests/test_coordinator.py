@@ -1458,16 +1458,109 @@ class TestPrecipitationDelayedReset:
         assert result["available"] is True
 
     @pytest.mark.asyncio
-    async def test_deadline_switches_even_if_complete_total_was_never_reported(self):
+    async def test_deadline_switches_even_if_complete_total_was_never_reported(self, caplog):
         coord = self._coord(self._yesterday(8.4, _MIDNIGHT_UTC - timedelta(minutes=10)))
         last_ts = _MIDNIGHT_UTC + timedelta(minutes=20)
 
-        result = await _poll(
-            coord, _at(0, 30), _reading(0.6, last_ts, 8.9, _MIDNIGHT_UTC, True)
-        )
+        with caplog.at_level("WARNING"):
+            result = await _poll(
+                coord, _at(0, 30), _reading(0.6, last_ts, 8.9, _MIDNIGHT_UTC, True)
+            )
 
         assert result["day_start"] == _DAY_START
         assert result["value"] == 0.6
+        # Die vollständige Summe (8.9) wurde nie gemeldet → Warnung mit 8.4
+        warnings = self._deadline_warnings(caplog)
+        assert len(warnings) == 1
+        assert "8.4 mm" in warnings[0].getMessage()
+
+    @staticmethod
+    def _deadline_warnings(caplog):
+        return [
+            r for r in caplog.records
+            if r.levelname == "WARNING" and "Rücksetzfrist" in r.getMessage()
+        ]
+
+    @pytest.mark.asyncio
+    async def test_deadline_without_midnight_value_logs_warning_once(self, caplog):
+        """Frist läuft ohne Mitternachtswert ab → genau eine Warnung mit
+        Quelle, Frist und unvollständiger Vortagssumme; vor der Frist keine."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(minutes=10)
+        coord = self._coord(self._yesterday(8.4, prev_ts))
+        reading = _reading(None, None, 8.4, prev_ts, False)
+
+        with caplog.at_level("WARNING"):
+            await _poll(coord, _at(0, 29), reading)
+            assert self._deadline_warnings(caplog) == []
+
+            await _poll(coord, _at(0, 30), reading)
+            await _poll(coord, _at(0, 40), reading)
+
+        warnings = self._deadline_warnings(caplog)
+        assert len(warnings) == 1
+        message = warnings[0].getMessage()
+        assert "GeoSphere Niederschlag heute" in message
+        assert "30 min" in message
+        assert "8.4 mm" in message
+
+    def test_deadline_warning_guard_holds_while_previous_day_is_still_cached(self, caplog):
+        """Absicherung unabhängig vom Ablauf: Bleibt `_last_good_data` beim
+        Vortag (z. B. Abbruch nach der Warnung), wird nicht erneut gewarnt."""
+        coord = self._coord(self._yesterday(8.4, _MIDNIGHT_UTC - timedelta(minutes=10)))
+
+        with caplog.at_level("WARNING"):
+            coord._warn_incomplete_previous_day(_PREV_START, _DAY_START)
+            coord._warn_incomplete_previous_day(_PREV_START, _DAY_START)
+
+        assert len(self._deadline_warnings(caplog)) == 1
+        assert coord._deadline_warned_day == _DAY_START
+
+    @pytest.mark.asyncio
+    async def test_deadline_with_reported_complete_total_logs_no_warning(self, caplog):
+        """Vollständige Vortagssumme schon gemeldet, nur der neue Tag hatte
+        bis zur Frist noch keinen Wert → keine Warnung."""
+        coord = self._coord(self._yesterday(8.4, _MIDNIGHT_UTC))
+        reading = _reading(None, None, 8.4, _MIDNIGHT_UTC, True)
+
+        with caplog.at_level("WARNING"):
+            result = await _poll(coord, _at(0, 30), reading)
+
+        assert result["day_start"] == _DAY_START
+        assert self._deadline_warnings(caplog) == []
+
+    @pytest.mark.asyncio
+    async def test_deadline_with_unavailable_previous_day_logs_no_warning(self, caplog):
+        """Quelle schon vor Mitternacht ausgefallen: Es gibt keine gemeldete
+        Summe, die zu kurz bliebe → keine Warnung."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(minutes=70)
+        coord = self._coord(
+            {"value": None, "day_start": _PREV_START, "available": False, "last_valid_ts": prev_ts}
+        )
+
+        with caplog.at_level("WARNING"):
+            await _poll(coord, _at(0, 30), _reading(None, None, 3.1, prev_ts, False))
+
+        assert self._deadline_warnings(caplog) == []
+
+    @pytest.mark.asyncio
+    async def test_location_deadline_warning_needs_no_station_id(self, caplog):
+        """INCA hat keine station_id: Die Warnung nennt Quelle und INCA-Frist."""
+        prev_ts = _MIDNIGHT_UTC - timedelta(hours=1)
+        coord = _make_coordinator(GeoSpherePrecipitationLocationCoordinator, lat=48.2, lon=16.37)
+        coord._last_good_data = self._yesterday(5.0, prev_ts)
+        coord._api.get_precipitation_today_location = AsyncMock(
+            return_value=_reading(0.0, None, 5.0, prev_ts, False)
+        )
+
+        with caplog.at_level("WARNING"), patch(
+            "homeassistant.util.dt.utcnow", return_value=_at(1, 30)
+        ):
+            await coord._async_update_data()
+
+        warnings = self._deadline_warnings(caplog)
+        assert len(warnings) == 1
+        assert "GeoSphere INCA-Niederschlag heute" in warnings[0].getMessage()
+        assert "90 min" in warnings[0].getMessage()
 
     @pytest.mark.asyncio
     async def test_start_during_hold_shows_previous_total(self):
