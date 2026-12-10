@@ -72,7 +72,7 @@ Der Sensor **Niederschlag heute (Standort)** liefert die Niederschlagssumme seit
 
 Der Warnungs-Sensor zeigt die **höchste aktive Warnstufe** (0 = keine, 1 = gelb, 2 = orange, 3 = rot). Als Attribute werden alle aktiven Warnungen mit Typ, Stufe, Zeitraum, Auswirkungen und Empfehlungen aufgelistet.
 
-Unterstützte Warntypen: Sturm, Regen, Schnee, Glatteeis, Gewitter, Hitze, Kälte.
+Unterstützte Warntypen: Sturm, Regen, Schnee, Glatteis, Gewitter, Hitze, Kälte.
 
 ### Luftqualitätssensoren
 
