@@ -14,7 +14,8 @@ Niederschlag: Stundensummen (mm/h). Prognose (Nowcast: 4 x 15 min, NWP: tp) gege
   Ereignis = mindestens PRECIP_THRESHOLD mm/h. POD = Trefferquote, FAR = Fehlalarmquote,
   CSI = Treffer / (Treffer + verpasst + Fehlalarm).
 
-INCA-Analyse (ab Dateiversion 4): Jeder Lauf enthaelt die Stundensummen RR der letzten 27 Stunden.
+INCA-Analyse (ab Dateiversion 4): Jeder Lauf enthaelt die Stundensummen der letzten 27 Stunden
+  (Dateiversion 4: inca-v1 RR, ab Dateiversion 5: inca-v2 tp; ausgewertet je Datensatz getrennt).
   Verglichen wird derselbe Stundenwert ueber alle Laeufe hinweg: Wie oft, um wie viel und wie lange
   nach dem Zeitstempel aendert GeoSphere einen veroeffentlichten Wert, und sinkt dadurch die
   Tagessumme seit lokaler Mitternacht (Issue #97)? Aenderungen nach mehr als 27 Stunden sieht das
@@ -44,6 +45,9 @@ PRECIP_THRESHOLD = 0.1  # mm/h
 LOW, HIGH = "Flachland (<600 m)", "Berg (>=600 m)"
 USER_STATION = "11389"
 INCA_TOLERANCE = 0.005  # mm; kleinere Unterschiede zaehlen nicht als Aenderung
+# Stundensumme je INCA-Datensatz; v1 (bis Dateiversion 4) wird Ende Dezember 2026 eingestellt
+INCA_V1 = "inca-v1-1h-1km"
+INCA_PARAMS = {INCA_V1: "RR", "inca-v2-1h-1km": "tp"}
 INCA_AGE_BUCKETS = [(0, 1), (1, 3), (3, 6), (6, 12), (12, 28)]  # Stunden seit dem Zeitstempel
 
 try:
@@ -322,12 +326,26 @@ def local_day(t):
 
 
 def eval_inca(runs, stations):
-    """Aendert GeoSphere veroeffentlichte INCA-Stundenwerte nachtraeglich?"""
-    print("\n=== INCA-Analyse RR: nachtraegliche Aenderungen veroeffentlichter Stundenwerte ===")
+    """Aendert GeoSphere veroeffentlichte INCA-Stundenwerte nachtraeglich? Je Datensatz getrennt,
+    weil v1 (bis Dateiversion 4) und v2 (ab Dateiversion 5) verschiedene Werte liefern."""
     inca_runs = sorted((r for r in runs if r.get("inca")), key=lambda r: r["_fetched"])
     if len(inca_runs) < 2:
+        print("\n=== INCA-Analyse: nachtraegliche Aenderungen veroeffentlichter Stundenwerte ===")
         print("(noch keine passenden Daten; INCA wird ab Dateiversion 4 mitgeloggt)")
         return
+    models = sorted({r["inca"].get("model", INCA_V1) for r in inca_runs})
+    for model in models:
+        subset = [r for r in inca_runs if r["inca"].get("model", INCA_V1) == model]
+        param = INCA_PARAMS.get(model, "RR")
+        print(f"\n=== INCA-Analyse {model} ({param}): nachtraegliche Aenderungen "
+              f"veroeffentlichter Stundenwerte ===")
+        if len(subset) < 2:
+            print("(weniger als zwei Laeufe)")
+            continue
+        _eval_inca_model(subset, stations, param)
+
+
+def _eval_inca_model(inca_runs, stations, param):
     ids = [st["id"] for st in stations]
 
     # Latenz: erster Lauf, der die Stunde enthaelt. Obergrenze, weil nur alle ~20 min gesammelt wird;
@@ -350,7 +368,7 @@ def eval_inca(runs, stations):
     history = defaultdict(list)
     for run in inca_runs:
         for sid in ids:
-            values = run["inca"]["values"].get(sid, {}).get("RR")
+            values = run["inca"]["values"].get(sid, {}).get(param)
             if values:
                 for t, v in zip(run["inca"]["_times"], values):
                     history[(sid, t)].append((run["_fetched"], v))
@@ -397,7 +415,7 @@ def eval_inca(runs, stations):
     for run in inca_runs:
         day = run["_fetched"].astimezone(LOCAL_TZ).date()
         for sid in ids:
-            values = run["inca"]["values"].get(sid, {}).get("RR")
+            values = run["inca"]["values"].get(sid, {}).get(param)
             if not values:
                 continue
             total = sum(v for t, v in zip(run["inca"]["_times"], values)

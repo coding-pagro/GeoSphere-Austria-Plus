@@ -14,6 +14,7 @@ import aiohttp
 from .const import (
     API_BASE,
     INCA_QUERY_LEAD_HOURS,
+    INCA_PRECIPITATION_PARAM,
     INCA_RESOURCE,
     TAWES_RESOURCE,
     TAWES_PARAMS,
@@ -219,7 +220,7 @@ class GeoSphereApi:
         end: datetime,
         previous_start: datetime | None = None,
     ) -> PrecipitationTodayReading:
-        """INCA-Stundensummen (RR) an einem Punkt seit `start` summieren.
+        """INCA-Stundensummen (INCA_PRECIPITATION_PARAM) an einem Punkt seit `start` summieren.
 
         Jeder Wert deckt die Stunde ab, die am Zeitstempel endet; gezählt
         werden daher Zeitstempel mit ``start < ts <= end``. Abgerufen wird ab
@@ -246,7 +247,7 @@ class GeoSphereApi:
         )
         url = (
             f"{API_BASE}/timeseries/historical/{INCA_RESOURCE}"
-            f"?parameters=RR"
+            f"?parameters={INCA_PRECIPITATION_PARAM}"
             f"&lat_lon={lat},{lon}"
             f"&start={query_start.strftime('%Y-%m-%dT%H:%M:%SZ')}"
             f"&end={end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}"
@@ -268,7 +269,8 @@ class GeoSphereApi:
                     "Fehler beim Abrufen der INCA-Niederschlagssumme: unerwartetes Antwortformat"
                 )
             reading = self._parse_precipitation_history(
-                data, start_utc, end_utc, previous_start_utc
+                data, start_utc, end_utc, previous_start_utc,
+                param=INCA_PRECIPITATION_PARAM,
             )
             if (
                 reading["has_rr"]
@@ -323,8 +325,13 @@ class GeoSphereApi:
         start_utc: datetime,
         end_utc: datetime,
         previous_start_utc: datetime | None = None,
+        *,
+        param: str = "RR",
     ) -> PrecipitationTodayReading:
-        """GeoJSON-Antwort des historischen RR-Abrufs parsen und summieren.
+        """GeoJSON-Antwort eines historischen Niederschlagsabrufs parsen und summieren.
+
+        `param` ist der Name der Stundensumme in der Antwort: ``RR`` bei TAWES,
+        INCA_PRECIPITATION_PARAM bei INCA.
 
         Summiert ``start < ts <= end`` und, falls `previous_start_utc` gesetzt
         ist, getrennt davon den Vortag ``previous_start < ts <= start``.
@@ -334,11 +341,11 @@ class GeoSphereApi:
             return {"has_rr": False, "total": None, "last_valid_ts": None}
 
         parameters = features[0].get("properties", {}).get("parameters", {})
-        if "RR" not in parameters:
+        if param not in parameters:
             return {"has_rr": False, "total": None, "last_valid_ts": None}
 
         timestamps: list[str] = data.get("timestamps", [])
-        raw_values: list[Any] = parameters["RR"].get("data", [])
+        raw_values: list[Any] = parameters[param].get("data", [])
         if timestamps and not raw_values:
             return {"has_rr": False, "total": None, "last_valid_ts": None}
 

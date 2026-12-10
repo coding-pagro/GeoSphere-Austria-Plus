@@ -18,7 +18,7 @@ Läufen alle 20 Minuten; bis Dateiversion 2 ca. 3 KiB) mit
 | Nowcast | `nowcast-v1-15min-1km`: `t2m` (Temperatur), `rr` (Niederschlag), `pt` (Niederschlagstyp) | alle Schritte, ca. 3 h voraus |
 | NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol) | aktuelle Stunde + 24 h |
 | Messungen | `tawes-v1-10min`: `TL`, `RR`, `TP` (Taupunkt), `P` (Luftdruck) | letzte ca. 6 h |
-| INCA-Analyse | `inca-v1-1h-1km`: `RR` (Stundensumme des Niederschlags) | letzte 27 h |
+| INCA-Analyse | `inca-v2-1h-1km`: `tp` (Stundensumme des Niederschlags); Dateiversion 4: `inca-v1-1h-1km`, `RR` | letzte 27 h |
 
 `pt`, `sf`, `sy`, `TP` und `P` gibt es ab Dateiversion 2 (`"version": 2`, seit 2026-11-28). Sie
 dienen dem Vergleich der **Niederschlagsart**: Welche Art sagen Nowcast (`pt`) und NWP (`sy`, Anteil
@@ -42,6 +42,11 @@ ablesen, ob GeoSphere veröffentlichte Werte nachträglich ändert. 27 Stunden, 
 ganzen lokalen Tag seit Mitternacht enthält. Änderungen nach mehr als 27 Stunden sieht das Log
 nicht; die lassen sich bei der Auswertung mit einem einzelnen Nachabruf prüfen. `RR` ist die Summe
 der Stunde, die am Zeitstempel endet (an fünf Stationen über 30 Tage gegen TAWES geprüft).
+
+Ab Dateiversion 5 (seit 2026-12-10) kommt die Stundensumme aus INCA v2 (`inca-v2-1h-1km`, `tp`),
+weil GeoSphere v1 Ende Dezember 2026 einstellt. `tp` hat dieselbe Stempelung und Einheit wie `RR`
+(über zehn Tage an vier Stationen verglichen). Die Auswertung behandelt beide Datensätze getrennt,
+damit die Umstellung nicht als nachträgliche Änderung zählt.
 
 für 25 Stationen (`stations.json`): gleichmäßig über die Höhe von 116 m bis 3437 m verteilt, dazu
 die Station des Users (11389, St. Pölten Landhaus). Neue Liste erzeugen:
