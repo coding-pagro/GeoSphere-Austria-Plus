@@ -157,7 +157,7 @@ def test_hours_published_in_parts_are_reported(capsys: pytest.CaptureFixture[str
     def run(minute: int, count: int, **series: list[Any]) -> dict[str, Any]:
         hours = [_h(k) for k in range(count)]
         # Station 2 liefert tp nie; das ist keine verteilte Veroeffentlichung.
-        return _inca(_m(minute), hours, {"1": series, "2": {"2t": [1.0] * count, "tp": [None] * count}})
+        return _inca(_m(minute), hours, {"1": series, "2": {"2t": [1.0] * count}})
 
     incas = [
         run(40, 1, **{"2t": [1.0], "tp": [None]}),                         # Stunde 0: nicht beobachtet
@@ -168,11 +168,12 @@ def test_hours_published_in_parts_are_reported(capsys: pytest.CaptureFixture[str
         run(215, 4, **{"2t": [1.0] * 4, "tp": [0.0] * 4}),                 # Stunde 3: gemeinsam
         run(235, 4, **{"2t": [1.0] * 4, "tp": [0.0, 0.0, 0.0, None]}),     # spaeterer Ausfall
     ]
-    analyze._eval_inca_together(incas, {"2t": ("Grad C", 0.05), "tp": ("mm", 0.005)})
+    # Ueber eval_inca: Auch der Lauf ganz ohne tp muss mitzaehlen.
+    analyze.eval_inca([{"version": 6, "_fetched": x["_fetched"], "inca": x} for x in incas], STATIONS)
     out = capsys.readouterr().out
     assert "2 von 3 Stunden" in out
-    assert "07:00 UTC: zuerst ohne tp (1 Stationen), vollstaendig nach 20 min" in out
-    assert "08:00 UTC: zuerst ohne tp (1 Stationen), vollstaendig nach 20 min" in out
+    assert "07:00 UTC: zuerst ohne tp (1 Stationen), alle Werte erschienen nach 20 min" in out
+    assert "08:00 UTC: zuerst ohne tp (1 Stationen), alle Werte erschienen nach 20 min" in out
 
 
 def test_changes_per_parameter_survive_null(capsys: pytest.CaptureFixture[str]) -> None:
@@ -210,6 +211,18 @@ def test_metadata_jump_after_long_standstill_leaves_no_missing_hours() -> None:
     assert [t for t, *_ in appeared] == [_h(k) for k in range(1, 36)]
 
 
+def test_metadata_going_back_publishes_no_hours() -> None:
+    metas = [{"_end": _h(end), "_fetched": _m(minute)} for end, minute in ((6, 400), (5, 410), (6, 420), (7, 460))]
+    appeared, pending = analyze.publication(analyze.metadata_snapshots(metas))
+    assert appeared == [(_h(7), 0.0, 40.0, 40.0)]
+    assert pending == []
+
+
+def test_p90_is_the_smallest_value_covering_90_percent() -> None:
+    assert analyze.p90(list(range(10, 101, 10))) == 90
+    assert analyze.p90([5]) == 5
+
+
 def test_inca_runs_are_ordered_by_response_time(capsys: pytest.CaptureFixture[str]) -> None:
     def run(start: int, response: int, value: float) -> dict[str, Any]:
         return {"version": 6, "_fetched": _m(start), "inca": _inca(_m(response), [_h(0)], {"1": {"tp": [value]}})}
@@ -224,16 +237,22 @@ def test_load_skips_only_broken_parts(tmp_path: Path, capsys: pytest.CaptureFixt
     def write(name: str, data: bytes) -> None:
         (tmp_path / name).write_bytes(data)
 
-    good = {"model": V2, "times": [_iso(T0), _iso(_h(1))], "values": {"1": {"2t": [1.0, 2.0], "tp": [0.1]}}}
+    times = [_iso(T0), _iso(_h(1))]
+    good = {"model": V2, "times": times, "values": {"1": {"2t": [1.0, 2.0], "tp": [0.1], "2r": [0.1, "unknown"]}}}
     run = {"version": 6, "fetched_at": _iso(_m(73)), "inca": good,
-           "nwp": {"times": ["kaputt"], "values": {}},
+           "nwp": {"times": ["kaputt"], "values": {}}, "nowcast": {"times": [_iso(T0)] * 2, "values": {}},
            "inca_meta": {"model": V2, "end_time": "unknown", "fetched_at": _iso(_m(73))}}
     write("run_0713.json.gz", gzip.compress(json.dumps(run).encode()))
     write("run_0733.json.gz", gzip.compress(b'{"x": "' + b"a" * 5000 + b'"}')[:-12])
-    (loaded,), _ = analyze.load(tmp_path)
-    assert loaded["nwp"] is None and loaded["inca_meta"] is None
+    write("run_0753.json.gz", gzip.compress(b'{"version": 6}'))
+    late = {"version": 6, "fetched_at": _iso(_m(133)), "inca": {**good, "fetched_at": "kaputt"}}
+    write("run_0813.json.gz", gzip.compress(json.dumps(late).encode()))
+    (loaded, without_inca), _ = analyze.load(tmp_path)
+    assert loaded["nwp"] is None and loaded["nowcast"] is None and loaded["inca_meta"] is None
     assert loaded["inca"]["values"]["1"] == {"2t": [1.0, 2.0]}
-    assert capsys.readouterr().err.count("WARNUNG") == 4
+    assert without_inca["inca"] is None
+    # je 2 Reihen in beiden Laeufen, nwp, nowcast, inca_meta, inca.fetched_at, 2 Dateien
+    assert capsys.readouterr().err.count("WARNUNG") == 10
 
 
 def test_change_from_version_5_to_6_is_not_a_late_publication(
@@ -253,13 +272,18 @@ def test_change_from_version_5_to_6_is_not_a_late_publication(
 
 
 def test_metadata_lead_and_lag(capsys: pytest.CaptureFixture[str]) -> None:
-    def run(end: int) -> dict[str, Any]:
-        return {"inca": _inca(_m(95), [_h(0), _h(1)], {"1": {"2t": [1.0, 2.0]}}),
+    def run(end: int, *values: float | None) -> dict[str, Any]:
+        return {"inca": _inca(_m(95), [_h(k) for k in range(len(values))], {"1": {"2t": list(values)}}),
                 "inca_meta": {"model": V2, "_end": _h(end), "_fetched": _m(95)}}
 
-    analyze._eval_inca_metadata([run(1), run(2), run(0)], V2, {"2t": ("Grad C", 0.05)})
-    out = capsys.readouterr().out
-    assert "gleich 1, Metadaten voraus 1 (max. 1 h, davon Stunde schon da, aber nur null: 0), Metadaten hinterher 1 (max. 1 h)" in out
+    analyze._eval_inca_metadata(
+        [run(1, 1.0, 2.0), run(3, 1.0, 2.0), run(0, 1.0, None), run(1, 1.0, None), run(1, None, None), run(1)],
+        V2, {"2t": ("Grad C", 0.05)})
+    stamps, values = [x.strip() for x in capsys.readouterr().out.splitlines()[1:]]
+    assert stamps == ("neuester Zeitstempel: gleich 3, Metadaten voraus 1 (max. 2 h), "
+                      "Metadaten hinterher 1 (max. 1 h), keine Stunde 1")
+    assert values == ("neueste Stunde mit Werten: gleich 2, Metadaten voraus 2 (max. 2 h), "
+                      "Metadaten hinterher 0 (max. 0 h), keine Stunde 2")
 
 
 def test_eval_inca_reports_outages_late_missing_and_excluded_hours(capsys: pytest.CaptureFixture[str]) -> None:
