@@ -1,6 +1,6 @@
 name: Forecast log
 
-# Mitschnitt von Nowcast-/NWP-Prognosen und TAWES-Messungen fuer den spaeteren
+# Mitschnitt von Nowcast-, NWP- und Ensemble-Prognosen, INCA und TAWES-Messungen fuer den spaeteren
 # Modellvergleich (siehe tools/forecast_log/README.md). Ausgeloest wird er alle
 # 20 Minuten per workflow_dispatch von einer Windows-Aufgabe; der Zeitplan ist nur
 # Reserve, weil GitHub ihn unzuverlaessig startet (25.10.-14.11.2026: 76 von 468
@@ -24,7 +24,8 @@ jobs:
   collect:
     name: Prognosen und Messungen sichern
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Haengen mehrere Abfragen gleichzeitig, brauchen die Wiederholungen ueber 10 Minuten.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 

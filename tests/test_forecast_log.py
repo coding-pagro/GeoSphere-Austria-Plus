@@ -104,6 +104,12 @@ def test_collect_writes_version_6(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert runs[0]["inca_meta"]["_end"] == T0
 
 
+def test_metadata_without_end_time_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(logger, "fetch", lambda _url, _tries=4: {"end_time": None})
+    with pytest.raises(ValueError, match="end_time"):
+        logger.fetch_inca_meta()
+
+
 @pytest.mark.parametrize(("fail", "key"), [("/metadata", "inca_meta"), ("ensemble", "ensemble")])
 def test_failed_extra_request_keeps_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str, key: str
@@ -184,6 +190,41 @@ def test_metadata_lead_and_lag(capsys: pytest.CaptureFixture[str]) -> None:
     analyze._eval_inca_metadata([run(1), run(2), run(0)], V2, {"2t": ("Grad C", 0.05)})
     out = capsys.readouterr().out
     assert "gleich 1, Metadaten voraus 1 (max. 1 h), Metadaten hinterher 1 (max. 1 h)" in out
+
+
+def test_eval_inca_reports_outages_late_missing_and_excluded_hours(capsys: pytest.CaptureFixture[str]) -> None:
+    def run(minute: int, last: int | None, value: float = 1.0) -> dict[str, Any]:
+        out: dict[str, Any] = {"version": 6, "_fetched": _m(minute), "inca": None, "inca_meta": None}
+        if last is not None:
+            hours = [_h(k) for k in range(last + 1) if k != 5]  # Stunde 5 erscheint nie
+            # Antwort 5 min nach dem Start des Laufs: zaehlt fuer die Verzoegerung
+            out["inca"] = _inca(_m(minute + 5), hours, {"1": {"tp": [value] * len(hours)}})
+            out["inca_meta"] = {"model": V2, "_end": _h(last), "_fetched": _m(minute + 5)}
+        return out
+
+    runs = [
+        run(40, 0), run(80, 0), run(100, 1),           # Stunde 1: 25-45 min
+        run(180, 1), run(190, 1), run(210, 2),         # Stunde 2: 75-95 min, verspaetet
+        run(230, None), run(250, None),                # Ausfall
+        run(270, 4),                                   # Stunden 3 und 4: Abstand zu gross
+        run(360, 4), run(380, 4), run(395, 6, 0.5), run(415, 6, 0.5),
+    ]
+    analyze.eval_inca(runs, STATIONS)
+    out = capsys.readouterr().out
+    assert "Zeitreihe: 2 von 13 Laeufen" in out
+    assert "Metadaten: 2 von 13 Laeufen" in out
+    assert "2026-12-14 09:50 bis 2026-12-14 10:10 UTC: 2 Laeufe" in out
+
+    def row(name: str) -> list[str]:
+        return next(x for x in out.splitlines() if x.startswith(name + " ")).replace("|", " ").split()[1:]
+
+    # n, Untergrenze Median, Obergrenze Median/P90/Max, verspaetet, fehlend, Abstand zu gross
+    assert row("tp") == ["3", "25", "45", "95", "95", "1", "1", "2"]
+    # end_time nennt nur die neueste Stunde, Stunde 5 gilt dort mit Stunde 6 als erschienen.
+    assert row("end_time")[5:] == ["2", "0", "2"]
+    assert "08:00 UTC: 75-95 min (tp, end_time)" in out
+    assert "11:00 UTC: fehlte nach 120 min noch (tp)" in out
+    assert "in 1 von 10 aufeinanderfolgenden Laeufen gesunken, groesster Rueckgang 2.00 mm" in out
 
 
 def test_first_step_uses_the_shown_step_and_pairs_models(capsys: pytest.CaptureFixture[str]) -> None:

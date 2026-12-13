@@ -68,7 +68,7 @@ OBS_WINDOW_MIN = 370
 INCA = ("inca-v2-1h-1km", ("2t", "2r", "2d", "10u", "10v", "msl", "ssrd", "tp"))
 INCA_WINDOW_H = 27
 # Verzichtbare Abfragen nur einmal wiederholen: Haengen NWP und Ensemble gemeinsam, braeche sonst
-# das Zeitlimit des Workflows (10 min) den Lauf ab, bevor die Datei geschrieben ist.
+# das Zeitlimit des Workflows (15 min) den Lauf ab, bevor die Datei geschrieben ist.
 OPTIONAL_TRIES = 2
 ALWAYS_INCLUDE = "11389"  # ST.POELTEN LANDHAUS, Station des Users
 USER_AGENT = "geosphere-forecast-log/1.0"
@@ -166,6 +166,8 @@ def fetch_inca_meta() -> dict:
     """Neueste Stunde des INCA-Datensatzes laut Metadaten (Zeitstempel der Stunde, keine Uhrzeit)."""
     model = INCA[0]
     data = fetch(f"{BASE}/timeseries/historical/{model}/metadata", OPTIONAL_TRIES)
+    if not data.get("end_time"):
+        raise ValueError(f"{model}: Metadaten ohne end_time")
     return {"model": model, "fetched_at": utc_now(), "end_time": data["end_time"]}
 
 

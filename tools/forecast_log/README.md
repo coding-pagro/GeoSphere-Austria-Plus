@@ -79,6 +79,7 @@ sind. Ausgegeben werden:
   die Integration die aktuelle Temperatur, wenn keine Station eingerichtet ist. Eine Prognose gilt
   60 Minuten, angezeigt wird der erste Schritt, der höchstens 60 Minuten zurückliegt. Der faire
   Vergleich steht im Block „nur gemeinsame Fälle“, weil das Ensemble erst ab Dateiversion 6 dabei ist.
+  `n` ist kein Maß für die Sicherheit: Dieselbe Messung zählt für jeden Lauf der letzten 60 Minuten.
 * **Abklingen der Angleichung** (nur NWP): Fehler, wenn der Versatz zwischen Messung und Modell mit
   `exp(-Vorlauf/tau)` abklingt, für mehrere `tau` von „roh“ bis „konstant“, getrennt nach Tag und
   Nacht (Sonne am Gültigkeitszeitpunkt über oder unter dem Horizont). Vorläufe über 6 h gibt es erst
@@ -86,9 +87,12 @@ sind. Ausgegeben werden:
 * **Niederschlag** als Stundensumme: mittlerer Fehler, Bias sowie Trefferquote (POD),
   Fehlalarmquote (FAR) und CSI für Ereignisse ab 0,1 mm/h.
 * **INCA-Analyse** (ab Dateiversion 4, je Parameter):
+  * **Abrufe ohne Ergebnis**: Läufe, in denen die Zeitreihe oder die Metadaten nicht abrufbar waren,
+    mit Zeitraum.
   * **Verzögerung der Veröffentlichung**: Eine Stunde erschien zwischen dem letzten Lauf ohne und dem
     ersten Lauf mit Wert, deshalb stehen dort Unter- und Obergrenze. Dazu Stunden, die 60 Minuten
-    nach ihrem Zeitstempel noch fehlten, Stunden, deren Parameter nicht gemeinsam erschienen sind,
+    nach ihrem Zeitstempel noch fehlten, die Zahl der Stunden, die wegen einer Lücke über 30 Minuten
+    zwischen den Läufen nicht in die Verteilung eingehen, Stunden, deren Parameter nicht gemeinsam erschienen sind,
     und der Vergleich der Metadaten mit der Zeitreihe.
   * **Nachträgliche Änderungen**: wie viele Stundenwerte sich nach dem ersten Erscheinen noch geändert
     haben, um wie viel, in welche Richtung und wie alt der Wert dabei war. Unterschiede unter der
@@ -146,7 +150,8 @@ Läufe.
 Zu beachten:
 
 * **Rate-Limit und Ausfälle:** GeoSphere begrenzt Abfragen, und GitHub-Server teilen sich
-  IP-Adressen mit vielen anderen Nutzern. Das Skript wiederholt vier Mal mit Pausen. Bis 14.11.
+  IP-Adressen mit vielen anderen Nutzern. Das Skript versucht jede Abfrage bis zu
+  vier Mal mit Pausen, Ensemble und INCA-Metadaten nur zwei Mal. Bis 14.11.
   hatten 12 von 175 Läufen einen Teilausfall, alle beim NWP (Zeitüberschreitung oder HTTP 503),
   keiner wegen Rate-Limit. Der Lauf schlägt nur fehl (E-Mail von GitHub), wenn gar nichts
   gesammelt werden konnte.

@@ -450,6 +450,7 @@ def percentile(ordered, share):
 def eval_inca(runs, stations):
     """Wann erscheinen INCA-Stunden, und aendert GeoSphere sie nachtraeglich? Je Datensatz getrennt,
     weil v1 (bis Dateiversion 4) und v2 (ab Dateiversion 5) verschiedene Werte liefern."""
+    _eval_inca_outages(runs)
     inca_runs = sorted((r for r in runs if r.get("inca")), key=lambda r: r["_fetched"])
     if len(inca_runs) < 2:
         print("\n=== INCA-Analyse ===")
@@ -475,6 +476,26 @@ def eval_inca(runs, stations):
                 _eval_inca_daily_total(incas, stations, param, params[param][1])
 
 
+def _eval_inca_outages(runs):
+    """Laeufe, in denen der Abruf selbst scheiterte. Die Stunden dieser Zeit fehlen in der
+    Verteilung der Verzoegerung, weil niemand gesehen hat, wann sie erschienen."""
+    print("\n=== INCA-Abrufe ohne Ergebnis ===")
+    for key, label, version in (("inca", "Zeitreihe", 4), ("inca_meta", "Metadaten", 6)):
+        logged = sorted((r for r in runs if r.get("version", 1) >= version), key=lambda r: r["_fetched"])
+        periods: list = []  # [erster, letzter fehlgeschlagener Lauf, Anzahl]
+        previous_failed = False
+        for run in logged:
+            failed = not run.get(key)
+            if failed and previous_failed:
+                periods[-1][1] = run["_fetched"]
+                periods[-1][2] += 1
+            elif failed:
+                periods.append([run["_fetched"], run["_fetched"], 1])
+            previous_failed = failed
+        print(f"{label}: {sum(n for _, _, n in periods)} von {len(logged)} Laeufen (ab Dateiversion {version})")
+        _print_limited([f"{a:%Y-%m-%d %H:%M} bis {b:%Y-%m-%d %H:%M} UTC: {n} Laeufe" for a, b, n in periods])
+
+
 def _eval_inca_publication(incas, metas, params):
     rows = {}
     for param in params:
@@ -489,7 +510,7 @@ def _eval_inca_publication(incas, metas, params):
         ]
     print(f"\nVerzoegerung der Veroeffentlichung in Minuten (Laeufe im Abstand <= {INCA_MAX_GAP_MIN} min; "
           f"end_time = Metadaten):")
-    print("Parameter     n | Untergrenze: Median | Obergrenze: Median   P90   Max | verspaetet  fehlend")
+    print("Parameter     n | Untergrenze: Median | Obergrenze: Median   P90   Max | verspaetet  fehlend  Abstand zu gross")
     late: dict = defaultdict(list)  # (Stunde, Text) -> Parameter
     for param, snapshots in rows.items():
         appeared, pending = publication(snapshots)
@@ -501,7 +522,8 @@ def _eval_inca_publication(incas, metas, params):
             late[entry].append(param)
         cells = (f"{percentile(lows, 0.5):19.0f} | {percentile(highs, 0.5):18.0f} "
                  f"{percentile(highs, 0.9):5.0f} {highs[-1]:5.0f}") if close else f"{'-':>19s} | {'-':>30s}"
-        print(f"{param:9s} {len(close):5d} | {cells} | {len(is_late):10d} {len(is_open):8d}")
+        print(f"{param:9s} {len(close):5d} | {cells} | {len(is_late):10d} {len(is_open):8d} "
+              f"{len(appeared) - len(close):17d}")
     if late:
         print(f"Verspaetete oder fehlende Stunden (>= {INCA_LATE_MIN} min nach dem Zeitstempel noch nicht da):")
         _print_limited([f"{t:%Y-%m-%d %H:%M} UTC: {text} ({', '.join(names)})"
