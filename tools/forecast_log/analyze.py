@@ -39,7 +39,9 @@ import argparse
 import gzip
 import json
 import math
+import statistics
 import sys
+import zlib
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -85,6 +87,28 @@ def parse_t(text: str) -> datetime:
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
+def _usable(run, key, path, convert):
+    """Teilblock eines Laufs umwandeln. Ist er unbrauchbar, entfaellt nur er, nicht die Auswertung."""
+    if not run.get(key):
+        return False
+    try:
+        convert(run[key])
+    except (AttributeError, KeyError, TypeError, ValueError) as err:
+        print(f"WARNUNG: {path}: {key} unbrauchbar: {err!r}", file=sys.stderr)
+        run[key] = None
+        return False
+    return True
+
+
+def _parse_series(block):
+    """Zeitstempel umwandeln; Reihen mit falscher Laenge verwerfen, sie waeren nicht zuzuordnen."""
+    block["_times"] = [parse_t(t) for t in block["times"]]
+    for sid, params in block["values"].items():
+        for param in [p for p, v in params.items() if not isinstance(v, list) or len(v) != len(block["_times"])]:
+            print(f"WARNUNG: Station {sid}, {param}: Laenge passt nicht zu den Zeitstempeln", file=sys.stderr)
+            del params[param]
+
+
 def load(data_dir: Path):
     runs = []
     obs: dict = defaultdict(lambda: defaultdict(dict))  # sid -> Parameter -> {Zeit: Wert}
@@ -92,25 +116,25 @@ def load(data_dir: Path):
         try:
             with gzip.open(path, "rt", encoding="utf-8") as fh:
                 run = json.load(fh)
-        except (OSError, ValueError) as err:
+        except (OSError, EOFError, ValueError, zlib.error) as err:
             print(f"WARNUNG: {path} nicht lesbar: {err}", file=sys.stderr)
             continue
         run["_fetched"] = parse_t(run["fetched_at"])
         for key in MODELS:
-            if run.get(key):
-                run[key]["_times"] = [parse_t(t) for t in run[key]["times"]]
-        if run.get("inca"):
-            run["inca"]["_times"] = [parse_t(t) for t in run["inca"]["times"]]
+            _usable(run, key, path, _parse_series)
+        if _usable(run, "inca", path, _parse_series):
             # Ab Dateiversion 6 eigener Zeitpunkt der Antwort, davor der Start des Laufs
             run["inca"]["_fetched"] = parse_t(run["inca"].get("fetched_at", run["fetched_at"]))
-        if run.get("inca_meta"):
-            run["inca_meta"]["_end"] = parse_t(run["inca_meta"]["end_time"])
-            run["inca_meta"]["_fetched"] = parse_t(run["inca_meta"]["fetched_at"])
-        if run.get("obs"):
-            times = [parse_t(t) for t in run["obs"]["times"]]
+
+        def parse_meta(meta):
+            meta["_end"] = parse_t(meta["end_time"])
+            meta["_fetched"] = parse_t(meta["fetched_at"])
+
+        _usable(run, "inca_meta", path, parse_meta)
+        if _usable(run, "obs", path, _parse_series):
             for sid, params in run["obs"]["values"].items():
                 for param, values in params.items():
-                    for t, v in zip(times, values):
+                    for t, v in zip(run["obs"]["_times"], values):
                         if v is not None:
                             obs[sid][param][t] = v
         runs.append(run)
@@ -443,8 +467,27 @@ def published_hours(inca, param):
     return out
 
 
-def percentile(ordered, share):
-    return ordered[min(len(ordered) - 1, int(share * len(ordered)))]
+def metadata_snapshots(metas):
+    """end_time nennt nur die neueste Stunde; alle Stunden davor gelten als veroeffentlicht, auch
+    die, die end_time nach einem langen Stillstand uebersprungen hat."""
+    snapshots = []
+    prev = None
+    for meta in metas:
+        t = meta["_end"] - INCA_WINDOW
+        if prev is not None:
+            t = min(t, prev)
+        hours = set()
+        while t <= meta["_end"]:
+            hours.add(t)
+            t += timedelta(hours=1)
+        snapshots.append((meta["_fetched"], hours))
+        prev = meta["_end"]
+    return snapshots
+
+
+def p90(ordered):
+    """Kleinster Wert, den mindestens 90 % der Werte nicht ueberschreiten."""
+    return ordered[math.ceil(0.9 * len(ordered)) - 1]
 
 
 def eval_inca(runs, stations):
@@ -457,7 +500,9 @@ def eval_inca(runs, stations):
         print("(noch keine passenden Daten; INCA wird ab Dateiversion 4 mitgeloggt)")
         return
     for model in sorted({r["inca"].get("model", INCA_V1) for r in inca_runs}):
-        incas = [r["inca"] for r in inca_runs if r["inca"].get("model", INCA_V1) == model]
+        # Nach dem Zeitpunkt der Antwort, nicht nach dem Start des Laufs: Laeufe koennen sich ueberholen
+        incas = sorted((r["inca"] for r in inca_runs if r["inca"].get("model", INCA_V1) == model),
+                       key=lambda inca: inca["_fetched"])
         logged = {p for inca in incas for values in inca["values"].values() for p in values}
         params = {p: spec for p, spec in INCA_PARAMS.get(model, {}).items() if p in logged}
         print(f"\n=== INCA-Analyse {model} ({', '.join(params)}) ===")
@@ -504,10 +549,7 @@ def _eval_inca_publication(incas, metas, params):
         rows[param] = [(inca["_fetched"], published_hours(inca, param)) for inca in incas
                        if any(param in values for values in inca["values"].values())]
     if metas:
-        # end_time nennt nur die neueste Stunde; alle Stunden davor gelten als veroeffentlicht.
-        rows["end_time"] = [
-            (m["_fetched"], {m["_end"] - timedelta(hours=k) for k in range(28)}) for m in metas
-        ]
+        rows["end_time"] = metadata_snapshots(metas)
     print(f"\nVerzoegerung der Veroeffentlichung in Minuten (Laeufe im Abstand <= {INCA_MAX_GAP_MIN} min; "
           f"end_time = Metadaten):")
     print("Parameter     n | Untergrenze: Median | Obergrenze: Median   P90   Max | verspaetet  fehlend  Abstand zu gross")
@@ -520,8 +562,8 @@ def _eval_inca_publication(incas, metas, params):
         is_open = [(t, f"fehlte nach {age:.0f} min noch") for t, age in pending if age >= INCA_LATE_MIN]
         for entry in is_late + is_open:
             late[entry].append(param)
-        cells = (f"{percentile(lows, 0.5):19.0f} | {percentile(highs, 0.5):18.0f} "
-                 f"{percentile(highs, 0.9):5.0f} {highs[-1]:5.0f}") if close else f"{'-':>19s} | {'-':>30s}"
+        cells = (f"{statistics.median(lows):19.0f} | {statistics.median(highs):18.0f} "
+                 f"{p90(highs):5.0f} {highs[-1]:5.0f}") if close else f"{'-':>19s} | {'-':>30s}"
         print(f"{param:9s} {len(close):5d} | {cells} | {len(is_late):10d} {len(is_open):8d} "
               f"{len(appeared) - len(close):17d}")
     if late:
@@ -538,47 +580,49 @@ def _print_limited(lines):
 
 
 def _eval_inca_together(incas, params):
-    """Stunden, die in einem Lauf nur fuer einen Teil der Parameter oder Stationen Werte hatten."""
-    if len(params) < 2:
+    """Stunden, die beim ersten Erscheinen nur fuer einen Teil der Parameter oder Stationen Werte
+    hatten. Spaetere Ausfaelle zaehlen nicht; die zeigt "Wert->null" bei den Aenderungen."""
+    # Nur Laeufe, die mehrere Parameter mitloggen (ab Dateiversion 6)
+    incas = [inca for inca in incas
+             if len({p for values in inca["values"].values() for p in values if p in params}) > 1]
+    first: dict = defaultdict(dict)  # Stunde -> (Station, Parameter) -> Index des ersten Laufs mit Wert
+    for i, inca in enumerate(incas):
+        for sid, values in inca["values"].items():
+            for p in params:
+                for t, v in zip(inca["_times"], values.get(p) or []):
+                    if v is not None:
+                        first[t].setdefault((sid, p), i)
+    if not first:
         return
     # Reihen ganz ohne Werte sind kein Zeichen fuer eine verteilte Veroeffentlichung.
-    alive = {(sid, p) for inca in incas for sid, values in inca["values"].items()
-             for p in params if any(v is not None for v in values.get(p) or [])}
-    hours = set()
-    partial: dict = {}  # Stunde -> [Laeufe, fehlende Parameter, Stationen, letzter Lauf unvollstaendig]
-    for inca in incas:
-        series = [(sid, p, values[p]) for sid, values in inca["values"].items()
-                  for p in params if p in values and (sid, p) in alive]
-        if len({p for _, p, _ in series}) < 2:
+    alive = set().union(*first.values())
+    lines = []
+    observed = 0
+    for t, seen in sorted(first.items()):
+        start = min(seen.values())
+        if start == 0:  # schon im ersten Lauf da: Das Erscheinen hat niemand gesehen.
             continue
-        for i, t in enumerate(inca["_times"]):
-            gaps = [(sid, p) for sid, p, values in series if values[i] is None]
-            if len(gaps) == len(series):
-                continue
-            hours.add(t)
-            if gaps:
-                entry = partial.setdefault(t, [0, set(), set(), True])
-                entry[0] += 1
-                entry[1].update(p for _, p in gaps)
-                entry[2].update(sid for sid, _ in gaps)
-                entry[3] = True
-            elif t in partial:
-                partial[t][3] = False
-    if not hours:
-        return
-    print(f"Nicht gemeinsam veroeffentlicht: {len(partial)} von {len(hours)} Stunden hatten in mindestens "
-          f"einem Lauf nur fuer einen Teil der Parameter oder Stationen Werte")
-    _print_limited([
-        f"{t:%Y-%m-%d %H:%M} UTC: in {n} Laeufen ohne {', '.join(sorted(names))} "
-        f"({len(sids)} Stationen), {'bis zuletzt unvollstaendig' if still else 'spaeter vollstaendig'}"
-        for t, (n, names, sids, still) in sorted(partial.items())
-    ])
+        observed += 1
+        expected = {(sid, p) for sid, p in alive if sid in incas[start]["values"]}
+        late = {key for key in expected if seen.get(key) != start}
+        if not late:
+            continue
+        if all(key in seen for key in late):
+            delay = incas[max(seen[key] for key in late)]["_fetched"] - incas[start]["_fetched"]
+            end = f"vollstaendig nach {delay.total_seconds() / 60:.0f} min"
+        else:
+            end = "nie vollstaendig"
+        lines.append(f"{t:%Y-%m-%d %H:%M} UTC: zuerst ohne {', '.join(sorted({p for _, p in late}))} "
+                     f"({len({sid for sid, _ in late})} Stationen), {end}")
+    print(f"Nicht gemeinsam veroeffentlicht: {len(lines)} von {observed} Stunden hatten beim ersten "
+          f"Erscheinen nur fuer einen Teil der Parameter oder Stationen Werte")
+    _print_limited(lines)
 
 
 def _eval_inca_metadata(runs, model, params):
     """Nennen die Metadaten eine Stunde frueher oder spaeter, als die Zeitreihe sie liefert?"""
     diffs = []
-    empty = 0
+    empty = only_null = 0
     for run in runs:
         inca, meta = run.get("inca"), run.get("inca_meta")
         if not inca or not meta or inca.get("model") != model or meta["model"] != model:
@@ -586,23 +630,25 @@ def _eval_inca_metadata(runs, model, params):
         hours = set().union(*(published_hours(inca, p) for p in params))
         if hours:
             diffs.append((meta["_end"] - max(hours)).total_seconds() / 3600)
+            only_null += diffs[-1] > 0 and meta["_end"] in inca["_times"]
         else:
             empty += 1
     if not diffs and not empty:
         return
     ahead, behind = [d for d in diffs if d > 0], [-d for d in diffs if d < 0]
-    print(f"Metadaten gegen Zeitreihe (neueste Stunde, {len(diffs) + empty} Laeufe): "
+    print(f"Metadaten gegen Zeitreihe (neueste Stunde mit Werten, {len(diffs) + empty} Laeufe): "
           f"gleich {len(diffs) - len(ahead) - len(behind)}, "
-          f"Metadaten voraus {len(ahead)} (max. {max(ahead, default=0):.0f} h), "
+          f"Metadaten voraus {len(ahead)} (max. {max(ahead, default=0):.0f} h, "
+          f"davon Stunde schon da, aber nur null: {only_null}), "
           f"Metadaten hinterher {len(behind)} (max. {max(behind, default=0):.0f} h), "
           f"Zeitreihe leer {empty}")
 
 
 def _eval_inca_changes(incas, stations, params):
-    print(f"\nNachtraegliche Aenderungen, Stundenwerte mit mindestens zwei Abrufen "
+    print(f"\nNachtraegliche Aenderungen, Stundenwerte mit mindestens zwei gelieferten Werten "
           f"(nass = irgendwann >= {PRECIP_THRESHOLD} mm):")
     print("Parameter Art      Stundenwerte  geaendert  Aenderungen  erhoeht  gesenkt  "
-          " mittl. |d|    max. |d|  Einheit  null->Wert")
+          " mittl. |d|    max. |d|  Einheit  null->Wert  Wert->null")
     ages: dict = {}
     for param, (unit, tolerance) in params.items():
         # (Station, Stunde) -> [(Abrufzeit, Wert)] in Abrufreihenfolge
@@ -613,21 +659,20 @@ def _eval_inca_changes(incas, stations, params):
                 for t, v in zip(inca["_times"], values or []):
                     history[(st["id"], t)].append((inca["_fetched"], v))
         kinds = ("nass", "trocken") if param in INCA_PRECIP else ("alle",)
-        stats = {kind: {"hours": 0, "changed": 0, "filled": 0, "deltas": []} for kind in kinds}
+        stats = {kind: {"hours": 0, "changed": 0, "filled": 0, "withdrawn": 0, "deltas": []} for kind in kinds}
         ages[param] = []
         for (_, t), series in history.items():
-            if len(series) < 2:
-                continue
             known = [v for _, v in series if v is not None]
             kind = "alle"
             if param in INCA_PRECIP:
                 kind = "nass" if known and max(known) >= PRECIP_THRESHOLD else "trocken"
             row = stats[kind]
-            row["hours"] += 1
+            row["hours"] += len(known) > 1  # sonst gab es nichts zu vergleichen
             changed = False
             last = series[0][1]  # letzter bekannter Wert; bleibt ueber null hinweg stehen
             for (_, a), (fetched, b) in zip(series, series[1:]):
                 if b is None:
+                    row["withdrawn"] += a is not None
                     continue
                 if a is None:
                     row["filled"] += 1
@@ -645,7 +690,7 @@ def _eval_inca_changes(incas, stations, params):
             print(f"{param:9s} {kind:8s} {row['hours']:12d}  {row['changed']:9d}  {len(d):11d}  "
                   f"{sum(1 for x in d if x > 0):7d}  {sum(1 for x in d if x < 0):7d}  "
                   f"{mean:11.3f}  {max((abs(x) for x in d), default=0.0):10.3f}  {unit:7s}  "
-                  f"{row['filled']:10d}")
+                  f"{row['filled']:10d}  {row['withdrawn']:10d}")
     if any(ages.values()):
         print("Alter des Stundenwerts, als die Aenderung zum ersten Mal sichtbar war (Anzahl):")
         print("Parameter " + " ".join(f"{f'{lo}-{hi} h':>8s}" for lo, hi in INCA_AGE_BUCKETS))
@@ -657,7 +702,8 @@ def _eval_inca_changes(incas, stations, params):
 
 def _eval_inca_daily_total(incas, stations, param, tolerance):
     """Tagessumme seit lokaler Mitternacht, wie sie ein Sensor zeigen wuerde: Sinkt sie von einem
-    Lauf zum naechsten, hat eine Korrektur mehr weggenommen, als die neue Stunde gebracht hat."""
+    Lauf zum naechsten, hat eine Korrektur oder ein zurueckgezogener Wert (Wert->null) mehr
+    weggenommen, als die neue Stunde gebracht hat."""
     pairs = drops = 0
     worst = 0.0
     last: dict = {}  # sid -> (lokaler Tag, Summe)

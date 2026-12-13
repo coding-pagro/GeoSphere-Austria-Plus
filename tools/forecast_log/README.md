@@ -77,7 +77,7 @@ sind. Ausgegeben werden:
   Modelltrend) und Persistenz („bleibt wie jetzt“).
 * **Erster Prognoseschritt als aktueller Wert**, Nowcast, NWP und Ensemble nebeneinander: So zeigt
   die Integration die aktuelle Temperatur, wenn keine Station eingerichtet ist. Eine Prognose gilt
-  60 Minuten, angezeigt wird der erste Schritt, der höchstens 60 Minuten zurückliegt. Der faire
+  60 Minuten, angezeigt wird der erste Schritt, der weniger als 60 Minuten zurückliegt. Der faire
   Vergleich steht im Block „nur gemeinsame Fälle“, weil das Ensemble erst ab Dateiversion 6 dabei ist.
   `n` ist kein Maß für die Sicherheit: Dieselbe Messung zählt für jeden Lauf der letzten 60 Minuten.
 * **Abklingen der Angleichung** (nur NWP): Fehler, wenn der Versatz zwischen Messung und Modell mit
@@ -96,7 +96,7 @@ sind. Ausgegeben werden:
     und der Vergleich der Metadaten mit der Zeitreihe.
   * **Nachträgliche Änderungen**: wie viele Stundenwerte sich nach dem ersten Erscheinen noch geändert
     haben, um wie viel, in welche Richtung und wie alt der Wert dabei war. Unterschiede unter der
-    halben Auflösung des Parameters zählen nicht. Beim Niederschlag getrennt nach nassen und
+    halben Auflösung des Parameters zählen nicht. `Wert->null` zählt zurückgezogene Werte. Beim Niederschlag getrennt nach nassen und
     trockenen Stunden, dazu wie oft die Tagessumme seit lokaler Mitternacht von einem Lauf zum
     nächsten gesunken ist.
 
