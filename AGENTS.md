@@ -67,6 +67,7 @@ Outside the integration, at the repository root:
 - `test_init.py` — entry setup, options data flow, v1 → v2 migration.
 - `test_config_flow.py` — config/options/reconfigure UI, station validation.
 - `test_diagnostics.py`, `test_system_health.py` — diagnostics and system health output.
+- `test_forecast_log.py` — `tools/forecast_log`: file version 6, INCA publication delay and retroactive changes, first-step evaluation (#112).
 - `live_integration_test.py` — against the real API (`.github/workflows/live-api.yml`), not part of the unit run.
 
 ## Critical Invariants & Gotchas

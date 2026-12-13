@@ -1,6 +1,6 @@
 # Forecast-Log: Nowcast vs. NWP vs. Messung
 
-Sammelt über Tage und Wochen Prognosen von GeoSphere (Nowcast, NWP) und die tatsächlichen
+Sammelt über Tage und Wochen Prognosen von GeoSphere (Nowcast, NWP, Ensemble) und die tatsächlichen
 TAWES-Messungen, damit sich später belegen lässt, welches Modell wann näher an der Realität liegt.
 Hintergrund: Die Prognosen sind über die API nicht rückwirkend abrufbar, Vergleiche müssen also
 „vorwärts“ aufgezeichnet werden.
@@ -10,15 +10,17 @@ Nur Python-Standardbibliothek.
 
 ## Was gesammelt wird
 
-Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ca. 5,5 KiB, rund 12 MB pro Monat bei
-Läufen alle 20 Minuten; bis Dateiversion 2 ca. 3 KiB) mit
+Pro Lauf **eine** Datei `data/JJJJ/MM/TT/run_HHMM.json.gz` (ab Dateiversion 6 ca. 29 KiB, rund
+60 MB pro Monat bei Läufen alle 20 Minuten; davor höchstens ca. 9 KiB) mit
 
 | Inhalt | Quelle | Umfang |
 |---|---|---|
 | Nowcast | `nowcast-v1-15min-1km`: `t2m` (Temperatur), `rr` (Niederschlag), `pt` (Niederschlagstyp) | alle Schritte, ca. 3 h voraus |
-| NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol) | aktuelle Stunde + 24 h |
+| NWP | `nwp-v2-1h-1km`: `2t`, `tp`, `sf` (Schneefall), `sy` (Wettersymbol); ab Dateiversion 6 auch `2r`, `10u`, `10v`, `msl`, `ssrd` | aktuelle Stunde + 24 h |
+| Ensemble | `ensemble-v2-1h-1km` (ab Dateiversion 6): Median `2t_p50`, `2r_p50`, `10u_p50`, `10v_p50`, `msl_p50`, `ssrd_p50` | aktuelle Stunde + 24 h |
 | Messungen | `tawes-v1-10min`: `TL`, `RR`, `TP` (Taupunkt), `P` (Luftdruck) | letzte ca. 6 h |
-| INCA-Analyse | `inca-v2-1h-1km`: `tp` (Stundensumme des Niederschlags); Dateiversion 4: `inca-v1-1h-1km`, `RR` | letzte 27 h |
+| INCA-Analyse | `inca-v2-1h-1km`: `2t`, `2r`, `2d`, `10u`, `10v`, `msl`, `ssrd`, `tp`; Dateiversion 5: nur `tp` (Stundensumme des Niederschlags); Dateiversion 4: `inca-v1-1h-1km`, `RR` | letzte 27 h |
+| INCA-Metadaten | `end_time` aus `/metadata` (ab Dateiversion 6) | neueste Stunde des Datensatzes |
 
 `pt`, `sf`, `sy`, `TP` und `P` gibt es ab Dateiversion 2 (`"version": 2`, seit 2026-11-28). Sie
 dienen dem Vergleich der **Niederschlagsart**: Welche Art sagen Nowcast (`pt`) und NWP (`sy`, Anteil
@@ -48,9 +50,19 @@ weil GeoSphere v1 Ende Dezember 2026 einstellt. `tp` hat dieselbe Stempelung und
 (über zehn Tage an vier Stationen verglichen). Die Auswertung behandelt beide Datensätze getrennt,
 damit die Umstellung nicht als nachträgliche Änderung zählt.
 
+Ab Dateiversion 6 (Issue #112) enthält jeder Lauf alle Parameter von INCA v2 und den Eintrag
+`inca_meta` mit `end_time` aus den Metadaten. Damit lässt sich messen, wann eine Stunde erscheint, ob
+alle Parameter gemeinsam kommen und ob die Metadaten der Zeitreihe voraus sind oder hinterherhinken.
+`end_time` ist der Zeitstempel der neuesten Stunde, nicht die Uhrzeit der Veröffentlichung; genauer
+als der Abstand der Läufe wird die Verzögerung also nicht. `inca` und `inca_meta` haben ein eigenes
+`fetched_at`, weil Wiederholungen bei den Abfragen davor den Abruf um Minuten verschieben können.
+Die zusätzlichen NWP-Parameter braucht der Vergleich mit INCA in #111, das Ensemble den Vergleich
+der ersten Prognoseschritte. Achtung bei der Strahlung: NWP-`ssrd` ist das Mittel der Stunde, die am
+Zeitstempel endet, INCA-`ssrd` nach bisheriger Stichprobe der Momentanwert.
+
 für 25 Stationen (`stations.json`): gleichmäßig über die Höhe von 116 m bis 3437 m verteilt, dazu
 die Station des Users (11389, St. Pölten Landhaus). Neue Liste erzeugen:
-`python forecast_log.py init-stations --n 40`. Pro Lauf sind es nur **4 API-Abfragen**.
+`python forecast_log.py init-stations --n 40`. Pro Lauf sind es nur **6 API-Abfragen**.
 
 ## Auswerten
 
@@ -63,17 +75,30 @@ sind. Ausgegeben werden:
 
 * **Temperatur** je Modell, Vorlauf und Höhenklasse: Fehler roh, „angeglichen“ (letzte Messung +
   Modelltrend) und Persistenz („bleibt wie jetzt“).
+* **Erster Prognoseschritt als aktueller Wert**, Nowcast, NWP und Ensemble nebeneinander: So zeigt
+  die Integration die aktuelle Temperatur, wenn keine Station eingerichtet ist. Eine Prognose gilt
+  60 Minuten, angezeigt wird der erste Schritt, der weniger als 60 Minuten zurückliegt. Der faire
+  Vergleich steht im Block „nur gemeinsame Fälle“, weil das Ensemble erst ab Dateiversion 6 dabei ist.
+  `n` ist kein Maß für die Sicherheit: Dieselbe Messung zählt für jeden Lauf der letzten 60 Minuten.
 * **Abklingen der Angleichung** (nur NWP): Fehler, wenn der Versatz zwischen Messung und Modell mit
   `exp(-Vorlauf/tau)` abklingt, für mehrere `tau` von „roh“ bis „konstant“, getrennt nach Tag und
   Nacht (Sonne am Gültigkeitszeitpunkt über oder unter dem Horizont). Vorläufe über 6 h gibt es erst
   mit Daten ab Dateiversion 3.
 * **Niederschlag** als Stundensumme: mittlerer Fehler, Bias sowie Trefferquote (POD),
   Fehlalarmquote (FAR) und CSI für Ereignisse ab 0,1 mm/h.
-* **INCA-Analyse** (ab Dateiversion 4): wie viele Stundenwerte sich nach dem ersten Erscheinen noch
-  geändert haben, um wie viel, in welche Richtung und wie alt der Wert dabei war, getrennt nach
-  nassen und trockenen Stunden. Dazu die Latenz bis zum ersten Erscheinen (Obergrenze, weil nur
-  alle 20 Minuten gesammelt wird) und wie oft die Tagessumme seit lokaler Mitternacht von einem
-  Lauf zum nächsten gesunken ist.
+* **INCA-Analyse** (ab Dateiversion 4, je Parameter):
+  * **Abrufe ohne Ergebnis**: Läufe, in denen die Zeitreihe oder die Metadaten nicht abrufbar waren,
+    mit Zeitraum.
+  * **Verzögerung der Veröffentlichung**: Eine Stunde erschien zwischen dem letzten Lauf ohne und dem
+    ersten Lauf mit Wert, deshalb stehen dort Unter- und Obergrenze. Dazu Stunden, die 60 Minuten
+    nach ihrem Zeitstempel noch fehlten, die Zahl der Stunden, die wegen einer Lücke über 30 Minuten
+    zwischen den Läufen nicht in die Verteilung eingehen, Stunden, deren Parameter nicht gemeinsam erschienen sind,
+    und der Vergleich der Metadaten mit der Zeitreihe.
+  * **Nachträgliche Änderungen**: wie viele Stundenwerte sich nach dem ersten Erscheinen noch geändert
+    haben, um wie viel, in welche Richtung und wie alt der Wert dabei war. Unterschiede unter der
+    halben Auflösung des Parameters zählen nicht. `Wert->null` zählt zurückgezogene Werte. Beim Niederschlag getrennt nach nassen und
+    trockenen Stunden, dazu wie oft die Tagessumme seit lokaler Mitternacht von einem Lauf zum
+    nächsten gesunken ist.
 
 Annahmen: TAWES-Zeitstempel bezeichnen das Ende des 10-Minuten-Intervalls, Prognose-Niederschlag gilt
 für das Intervall, das am Zeitstempel endet. Sollte der Nowcast-Bias beim Niederschlag auffällig
@@ -125,7 +150,8 @@ Läufe.
 Zu beachten:
 
 * **Rate-Limit und Ausfälle:** GeoSphere begrenzt Abfragen, und GitHub-Server teilen sich
-  IP-Adressen mit vielen anderen Nutzern. Das Skript wiederholt vier Mal mit Pausen. Bis 14.11.
+  IP-Adressen mit vielen anderen Nutzern. Das Skript versucht jede Abfrage bis zu
+  vier Mal mit Pausen, Ensemble und INCA-Metadaten nur zwei Mal. Bis 14.11.
   hatten 12 von 175 Läufen einen Teilausfall, alle beim NWP (Zeitüberschreitung oder HTTP 503),
   keiner wegen Rate-Limit. Der Lauf schlägt nur fehl (E-Mail von GitHub), wenn gar nichts
   gesammelt werden konnte.

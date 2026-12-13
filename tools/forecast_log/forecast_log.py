@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
-"""Loggt GeoSphere-Prognosen (Nowcast, NWP) und TAWES-Messungen fuer einen spaeteren Vergleich.
+"""Loggt GeoSphere-Prognosen (Nowcast, NWP, Ensemble) und TAWES-Messungen fuer einen spaeteren Vergleich.
 
 Gedacht fuer einen Lauf alle 20 Minuten (siehe README.md). Jeder Lauf schreibt EINE Datei
 ``<data-dir>/JJJJ/MM/TT/run_HHMM.json.gz`` mit
 
 * der aktuellen Nowcast-Prognose (Temperatur ``t2m``, Niederschlag ``rr``, Niederschlagstyp
   ``pt``) fuer alle Stationen,
-* der aktuellen NWP-Prognose (``2t``, Niederschlag ``tp``, Schneefall ``sf``, Wettersymbol ``sy``)
-  fuer die naechsten 24 Stunden (bis Dateiversion 2: 6 Stunden),
+* der aktuellen NWP-Prognose (``2t``, Niederschlag ``tp``, Schneefall ``sf``, Wettersymbol ``sy``;
+  ab Dateiversion 6 auch Feuchte ``2r``, Wind ``10u``/``10v``, Luftdruck ``msl``, Strahlung
+  ``ssrd``) fuer die naechsten 24 Stunden (bis Dateiversion 2: 6 Stunden),
+* der aktuellen Ensemble-Prognose (Median ``_p50`` derselben Groessen ohne Niederschlag, ab
+  Dateiversion 6) fuer die naechsten 24 Stunden,
 * den TAWES-Messungen (``TL``, ``RR``, Taupunkt ``TP``, Luftdruck ``P``) der letzten ~6 Stunden
   (bis Dateiversion 2: ~2 Stunden),
-* der INCA-Analyse (Stundensumme des Niederschlags; Dateiversion 4: v1 ``RR``, ab Dateiversion 5:
-  v2 ``tp``) der letzten 27 Stunden an den Stationskoordinaten. Jede Stunde wird so ueber viele
-  Laeufe hinweg erneut
-  abgerufen; daraus laesst sich ablesen, ob GeoSphere veroeffentlichte Stundenwerte nachtraeglich
-  aendert (Issue #97).
+* der INCA-Analyse der letzten 27 Stunden an den Stationskoordinaten (Dateiversion 4: v1 ``RR``,
+  Dateiversion 5: v2 ``tp``, ab Dateiversion 6: alle Parameter von v2). Jede Stunde wird so ueber
+  viele Laeufe hinweg erneut abgerufen; daraus laesst sich ablesen, wann GeoSphere eine Stunde
+  veroeffentlicht und ob sich Werte nachtraeglich aendern (Issues #97, #112),
+* der neuesten Stunde laut INCA-Metadaten (``end_time``, ab Dateiversion 6).
 
 ``pt``, ``sf`` und ``sy`` (ab Dateiversion 2) dienen dem spaeteren Vergleich der Niederschlagsart
 der Modelle mit beobachteten SYNOP-Meldungen; ``TP`` und ``P`` erlauben, fuer dieselben Zeitpunkte
@@ -23,7 +26,7 @@ die Feuchttemperatur der Station zu rechnen.
 Ausgewertet wird spaeter mit ``analyze.py``: Prognosen eines Laufs gegen die Messungen,
 die erst NACH dem Lauf entstanden sind (faire Rueckschau, kein Nachrechnen mit bekannten Werten).
 
-Nur Standardbibliothek. Wenige Abfragen pro Lauf (4), weil die GeoSphere-API ein Rate-Limit hat.
+Nur Standardbibliothek. Wenige Abfragen pro Lauf (6), weil die GeoSphere-API ein Rate-Limit hat.
 
   python forecast_log.py init-stations --out stations.json [--n 25]
   python forecast_log.py collect --data-dir data [--stations stations.json]
@@ -49,7 +52,9 @@ HERE = Path(__file__).resolve().parent
 # sf: Schneefall (Wasseraequivalent), sy: GeoSphere-Wettersymbol; beide gelten wie tp fuer die
 # Stunde, die am Zeitstempel endet.
 NOWCAST = ("nowcast-v1-15min-1km", ("t2m", "rr", "pt"))
-NWP = ("nwp-v2-1h-1km", ("2t", "tp", "sf", "sy"))
+# ssrd: Mittel ueber die Stunde, die am Zeitstempel endet (INCA dagegen: Momentanwert, #111).
+NWP = ("nwp-v2-1h-1km", ("2t", "tp", "sf", "sy", "2r", "10u", "10v", "msl", "ssrd"))
+ENSEMBLE = ("ensemble-v2-1h-1km", ("2t_p50", "2r_p50", "10u_p50", "10v_p50", "msl_p50", "ssrd_p50"))
 NWP_STEPS = 25          # aktuelle Stunde + 24 Stunden (fuer das Abklingen der Angleichung, #92)
 OBS_PARAMS = "TL,RR,TP,P"
 # Ueberlappt mit dem Vorlauf, damit verpasste Laeufe keine Luecke hinterlassen. 6 h, weil die
@@ -60,8 +65,11 @@ OBS_WINDOW_MIN = 370
 # RR aus v1, das gegen TAWES geprueft wurde, #97; v1 wird Ende Dezember 2026 eingestellt).
 # 27 h, damit jeder Lauf den ganzen lokalen Tag seit Mitternacht enthaelt: Eine Tagessumme sinkt
 # auch dann, wenn die erste Stunde des Tages erst am spaeten Abend korrigiert wird.
-INCA = ("inca-v2-1h-1km", "tp")
+INCA = ("inca-v2-1h-1km", ("2t", "2r", "2d", "10u", "10v", "msl", "ssrd", "tp"))
 INCA_WINDOW_H = 27
+# Verzichtbare Abfragen nur einmal wiederholen: Haengen NWP und Ensemble gemeinsam, braeche sonst
+# das Zeitlimit des Workflows (15 min) den Lauf ab, bevor die Datei geschrieben ist.
+OPTIONAL_TRIES = 2
 ALWAYS_INCLUDE = "11389"  # ST.POELTEN LANDHAUS, Station des Users
 USER_AGENT = "geosphere-forecast-log/1.0"
 
@@ -86,11 +94,16 @@ def fetch(url: str, tries: int = 4) -> dict:
     raise RuntimeError("unreachable")
 
 
-def fetch_forecast(model: str, params: tuple[str, ...], stations: list[dict], keep: int | None) -> dict:
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def fetch_forecast(model: str, params: tuple[str, ...], stations: list[dict], keep: int | None,
+                   tries: int = 4) -> dict:
     """Mehrpunkt-Abfrage: ein Request fuer alle Stationen. Reihenfolge der Antwort = Reihenfolge der Punkte."""
     query = [("parameters", ",".join(params)), ("output_format", "geojson")]
     query += [("lat_lon", f"{s['lat']},{s['lon']}") for s in stations]
-    data = fetch(f"{BASE}/timeseries/forecast/{model}?{urllib.parse.urlencode(query)}")
+    data = fetch(f"{BASE}/timeseries/forecast/{model}?{urllib.parse.urlencode(query)}", tries)
     features = data["features"]
     if len(features) != len(stations):
         raise ValueError(f"{model}: {len(features)} Features fuer {len(stations)} Stationen")
@@ -121,15 +134,17 @@ def fetch_obs(stations: list[dict], end: datetime) -> dict:
 
 
 def fetch_inca(stations: list[dict], end: datetime) -> dict:
-    """INCA-Analyse (Stundensumme, 1 h) der letzten INCA_WINDOW_H Stunden, alle Stationen in einem Request.
+    """INCA-Analyse (1 h) der letzten INCA_WINDOW_H Stunden, alle Stationen in einem Request.
 
     Die Zeitstempel bleiben wie geliefert: Die Reihe endet an der letzten veroeffentlichten Stunde.
     So bleibt "noch nicht veroeffentlicht" (Stunde fehlt) von "als null veroeffentlicht" getrennt.
+    ``fetched_at`` haelt fest, wann die Antwort da war: Nach Wiederholungen bei den Abfragen davor
+    kann das Minuten nach dem Start des Laufs sein und wuerde die Verzoegerung verfaelschen.
     """
-    model, param = INCA
+    model, params = INCA
     start = end - timedelta(hours=INCA_WINDOW_H)
     query = [
-        ("parameters", param),
+        ("parameters", ",".join(params)),
         ("start", start.strftime("%Y-%m-%dT%H:%M")),
         ("end", end.strftime("%Y-%m-%dT%H:%M")),
         ("output_format", "geojson"),
@@ -140,10 +155,20 @@ def fetch_inca(stations: list[dict], end: datetime) -> dict:
     if len(features) != len(stations):
         raise ValueError(f"{model}: {len(features)} Features fuer {len(stations)} Stationen")
     values = {
-        station["id"]: {param: feature["properties"]["parameters"][param]["data"]}
+        station["id"]: {p: feature["properties"]["parameters"][p]["data"] for p in params
+                        if p in feature["properties"]["parameters"]}
         for station, feature in zip(stations, features)
     }
-    return {"model": model, "times": data["timestamps"], "values": values}
+    return {"model": model, "fetched_at": utc_now(), "times": data["timestamps"], "values": values}
+
+
+def fetch_inca_meta() -> dict:
+    """Neueste Stunde des INCA-Datensatzes laut Metadaten (Zeitstempel der Stunde, keine Uhrzeit)."""
+    model = INCA[0]
+    data = fetch(f"{BASE}/timeseries/historical/{model}/metadata", OPTIONAL_TRIES)
+    if not data.get("end_time"):
+        raise ValueError(f"{model}: Metadaten ohne end_time")
+    return {"model": model, "fetched_at": utc_now(), "end_time": data["end_time"]}
 
 
 def collect(data_dir: Path, stations_file: Path) -> int:
@@ -151,14 +176,18 @@ def collect(data_dir: Path, stations_file: Path) -> int:
     now = datetime.now(timezone.utc)
     run: dict = {
         # 2: pt, sf, sy, TP, P; 3: NWP bis +24 h, Messungen der letzten 6 h; 4: INCA-Analyse RR (v1);
-        # 5: INCA-Analyse tp (v2)
-        "version": 5,
+        # 5: INCA-Analyse tp (v2); 6: alle INCA-Parameter, inca_meta, Ensemble, mehr NWP-Parameter
+        "version": 6,
         "fetched_at": now.isoformat(timespec="seconds"),
-        "nowcast": None, "nwp": None, "obs": None, "inca": None, "errors": [],
+        "nowcast": None, "nwp": None, "ensemble": None, "obs": None, "inca": None, "inca_meta": None,
+        "errors": [],
     }
-    for key, (model, params), keep in (("nowcast", NOWCAST, None), ("nwp", NWP, NWP_STEPS)):
+    for key, (model, params), keep, tries in (
+        ("nowcast", NOWCAST, None, 4), ("nwp", NWP, NWP_STEPS, 4),
+        ("ensemble", ENSEMBLE, NWP_STEPS, OPTIONAL_TRIES),
+    ):
         try:
-            run[key] = fetch_forecast(model, params, stations, keep)
+            run[key] = fetch_forecast(model, params, stations, keep, tries)
         except Exception as err:  # noqa: BLE001 - ein Teilausfall soll den Lauf nicht abbrechen
             run["errors"].append(f"{key}: {err!r}")
             print(f"::warning::{key} fehlgeschlagen: {err!r}")
@@ -175,6 +204,12 @@ def collect(data_dir: Path, stations_file: Path) -> int:
     except Exception as err:  # noqa: BLE001
         run["errors"].append(f"inca: {err!r}")
         print(f"::warning::inca fehlgeschlagen: {err!r}")
+    # Direkt nach der Zeitreihe, damit der Vergleich "Metadaten gegen Daten" denselben Moment trifft
+    try:
+        run["inca_meta"] = fetch_inca_meta()
+    except Exception as err:  # noqa: BLE001
+        run["errors"].append(f"inca_meta: {err!r}")
+        print(f"::warning::inca_meta fehlgeschlagen: {err!r}")
 
     path = data_dir / f"{now:%Y}" / f"{now:%m}" / f"{now:%d}" / f"run_{now:%H%M}.json.gz"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -185,7 +220,7 @@ def collect(data_dir: Path, stations_file: Path) -> int:
     if not copy.exists() or copy.read_text("utf-8") != stations_file.read_text("utf-8"):
         copy.write_text(stations_file.read_text("utf-8"), "utf-8")
 
-    ok = [k for k in ("nowcast", "nwp", "obs", "inca") if run[k]]
+    ok = [k for k in ("nowcast", "nwp", "ensemble", "obs", "inca", "inca_meta") if run[k]]
     print(f"{path}  ok={ok}  fehler={len(run['errors'])}  {path.stat().st_size / 1024:.1f} KiB")
     return 0 if ok else 1
 
