@@ -217,6 +217,31 @@ class TestCoordinatorDaySums:
         assert data["day_sums"] == {MON: 8.4, TUE: None}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "cls",
+        [
+            GeoSpherePrecipitationTodayCoordinator,
+            GeoSpherePrecipitationLocationCoordinator,
+        ],
+    )
+    async def test_request_crossing_midnight_shifts_the_dates(self, cls):
+        """Start um 23:59:59, Antwort um 00:00:02: Die Tagessumme der Antwort
+        gehört jetzt zum Vortag, der neue Tag hat noch keine."""
+        reading = _reading(
+            9.8, _MIDNIGHT - timedelta(minutes=10),
+            4.0, _MIDNIGHT - timedelta(days=1),
+        )
+        coord = _coordinator(cls)
+        coord._api.get_precipitation_today = AsyncMock(return_value=reading)
+        coord._api.get_precipitation_today_location = AsyncMock(return_value=reading)
+        clock = [_MIDNIGHT - timedelta(seconds=1), _MIDNIGHT + timedelta(seconds=2)]
+
+        with patch("homeassistant.util.dt.utcnow", side_effect=clock):
+            data = await coord._async_update_data()
+
+        assert data["day_sums"] == {MON: 9.8, TUE: None}
+
+    @pytest.mark.asyncio
     async def test_source_without_rr(self):
         data = await _fetch(
             _coordinator(), _NOON,
