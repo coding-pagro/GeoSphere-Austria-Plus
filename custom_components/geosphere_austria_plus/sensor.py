@@ -1,6 +1,7 @@
 """GeoSphere Austria Plus – TAWES-Sensoren und Wetterwarnungen."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -23,9 +24,10 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfTime,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
@@ -50,6 +52,7 @@ from .coordinator import (
     PrecipitationTodayData,
     precipitation_day_is_current,
 )
+from .precipitation_total import PrecipitationTotal
 
 def _micrograms_per_cubic_meter() -> str:
     """Einheit µg/m³ passend zur laufenden Home-Assistant-Version liefern.
@@ -68,6 +71,9 @@ def _micrograms_per_cubic_meter() -> str:
 
 
 _MICROGRAMS_PER_CUBIC_METER = _micrograms_per_cubic_meter()
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 # Alle Daten werden zentral pro Coordinator abgerufen — Entities pollen nicht
@@ -281,19 +287,25 @@ async def async_setup_entry(
 
     precip_today_coordinator = coordinators.get(DATA_PRECIPITATION_TODAY)
     if precip_today_coordinator is not None:
-        entities.append(
+        entities += [
             GeoSpherePrecipitationTodaySensor(
                 precip_today_coordinator, entry_id, location_name
-            )
-        )
+            ),
+            GeoSpherePrecipitationTotalSensor(
+                precip_today_coordinator, entry_id, location_name
+            ),
+        ]
 
     precip_location_coordinator = coordinators.get(DATA_PRECIPITATION_LOCATION)
     if precip_location_coordinator is not None:
-        entities.append(
+        entities += [
             GeoSpherePrecipitationLocationSensor(
                 precip_location_coordinator, entry_id, location_name
-            )
-        )
+            ),
+            GeoSpherePrecipitationLocationTotalSensor(
+                precip_location_coordinator, entry_id, location_name
+            ),
+        ]
 
     warnings_coordinator = coordinators.get(DATA_WARNINGS)
     if warnings_coordinator is not None:
@@ -462,6 +474,113 @@ class GeoSpherePrecipitationLocationSensor(GeoSpherePrecipitationTodaySensor):
     ) -> None:
         super().__init__(coordinator, entry_id, location_name)
         self._attr_unique_id = f"geosphere_plus_{entry_id}_precipitation_today_location"
+
+
+class _PrecipitationTotalStoredData(ExtraStoredData):
+    """Zählerstand samt Buchungen, gemeinsam gespeichert."""
+
+    def __init__(self, counter: PrecipitationTotal) -> None:
+        self._counter = counter
+
+    def as_dict(self) -> dict[str, Any]:
+        return self._counter.as_dict()
+
+
+class GeoSpherePrecipitationTotalSensor(
+    CoordinatorEntity[GeoSpherePrecipitationTodayCoordinator],
+    RestoreEntity,
+    SensorEntity,
+):
+    """Fortlaufende Niederschlagssumme der TAWES-Station (#116).
+
+    Zählt ab der Einrichtung und setzt nie zurück. Gebucht wird aus den
+    Tagessummen des Koordinators (`day_sums`), siehe `PrecipitationTotal`.
+
+    Verfügbar erst, wenn nach dem Hinzufügen Summen gebucht sind: HA speichert
+    den Zustand nur alle 15 Minuten, nach einem Absturz wäre der
+    wiederhergestellte Stand zu klein und sähe für die Statistik wie ein
+    Zurücksetzen aus. Danach bleibt der Stand auch bei einem Ausfall stehen.
+    """
+
+    _attr_has_entity_name = True
+    _attr_attribution = ATTRIBUTION
+    _attr_translation_key = "precipitation_total"
+    _attr_device_class = SensorDeviceClass.PRECIPITATION
+    _attr_native_unit_of_measurement = UnitOfLength.MILLIMETERS
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    def __init__(
+        self,
+        coordinator: GeoSpherePrecipitationTodayCoordinator,
+        entry_id: str,
+        location_name: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"geosphere_plus_{entry_id}_precipitation_total"
+        self._attr_device_info = _make_device_info(entry_id, location_name)
+        self._counter = PrecipitationTotal()
+        self._counting = False
+
+    async def async_added_to_hass(self) -> None:
+        """Erst wiederherstellen, dann buchen, dann den Zustand schreiben."""
+        if (stored := await self.async_get_last_extra_data()) is not None:
+            try:
+                self._counter = PrecipitationTotal.from_dict(stored.as_dict())
+            except ValueError as err:
+                _LOGGER.warning(
+                    "%s: Gespeicherter Zählerstand ist nicht lesbar, der Zähler "
+                    "beginnt bei 0: %s",
+                    self.entity_id,
+                    err,
+                )
+        await super().async_added_to_hass()
+        self._book()
+
+    @property
+    def extra_restore_state_data(self) -> ExtraStoredData:
+        return _PrecipitationTotalStoredData(self._counter)
+
+    def _book(self) -> None:
+        """Die Summen des letzten erfolgreichen Abrufs buchen."""
+        data: PrecipitationTodayData | None = getattr(self.coordinator, "data", None)
+        if data is None or not self.coordinator.last_update_success:
+            return
+        if all(value is None for value in data["day_sums"].values()):
+            return
+        # Die Zeitzone legt fest, welche Intervalle zu einem Datum gehören
+        source_key = f"{self.coordinator.source_id}@{self.hass.config.time_zone}"
+        self._counter.update(source_key, data["day_sums"])
+        self._counting = True
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._book()
+        super()._handle_coordinator_update()
+
+    @property
+    def available(self) -> bool:
+        # Bewusst ohne super().available: Der Zähler bleibt bei einem Ausfall
+        data: PrecipitationTodayData | None = getattr(self.coordinator, "data", None)
+        return self._counting and data is not None and data["has_rr"]
+
+    @property
+    def native_value(self) -> float:
+        return self._counter.total
+
+
+class GeoSpherePrecipitationLocationTotalSensor(GeoSpherePrecipitationTotalSensor):
+    """Fortlaufende Niederschlagssumme an den Koordinaten (INCA-Analyse)."""
+
+    _attr_translation_key = "precipitation_total_location"
+
+    def __init__(
+        self,
+        coordinator: GeoSpherePrecipitationTodayCoordinator,
+        entry_id: str,
+        location_name: str,
+    ) -> None:
+        super().__init__(coordinator, entry_id, location_name)
+        self._attr_unique_id = f"geosphere_plus_{entry_id}_precipitation_total_location"
 
 
 class GeoSphereWarningSensor(

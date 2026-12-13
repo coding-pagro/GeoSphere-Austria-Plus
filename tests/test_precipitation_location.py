@@ -39,6 +39,7 @@ from custom_components.geosphere_austria_plus.coordinator import (
 )
 from custom_components.geosphere_austria_plus.sensor import (
     GeoSpherePrecipitationLocationSensor,
+    GeoSpherePrecipitationLocationTotalSensor,
     GeoSpherePrecipitationTodaySensor,
     async_setup_entry,
 )
@@ -51,6 +52,11 @@ DAY_START_UTC = datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)
 DAY_START_LOCAL = datetime(2026, 12, 7, 0, 0, tzinfo=VIENNA)
 PREV_START_LOCAL = datetime(2026, 12, 6, 0, 0, tzinfo=VIENNA)
 PREV_START_UTC = datetime(2026, 12, 5, 23, 0, tzinfo=timezone.utc)
+
+
+def _daily(data):
+    """Teil der Koordinatordaten für den Tagessensor (ohne Felder des Gesamtzählers)."""
+    return {k: v for k, v in data.items() if k not in ("day_sums", "has_rr")}
 
 
 # ---------------------------------------------------------------------------
@@ -376,7 +382,7 @@ class TestPrecipitationLocationCoordinator:
         coord._api.get_precipitation_today_location.assert_awaited_once_with(
             LAT, LON, DAY_START_LOCAL, now_utc, previous_start=PREV_START_LOCAL
         )
-        assert result == {
+        assert _daily(result) == {
             "value": 4.2,
             "day_start": DAY_START_LOCAL,
             "available": True,
@@ -525,7 +531,7 @@ class TestPrecipitationLocationCoordinator:
         ):
             result = await coord._async_update_data()
 
-        assert result == {
+        assert _daily(result) == {
             "value": 9.9, "day_start": PREV_START_LOCAL, "available": True,
             "last_valid_ts": prev_ts,
         }
@@ -624,7 +630,7 @@ class TestPrecipitationLocationCoordinator:
         with patch("homeassistant.util.dt.utcnow", return_value=now_utc):
             result = await coord._async_update_data()
 
-        assert result == {
+        assert _daily(result) == {
             "value": None,
             "day_start": DAY_START_LOCAL,
             "available": False,
@@ -652,7 +658,7 @@ class TestPrecipitationLocationCoordinator:
             return_value=datetime(2026, 12, 7, 0, 30, tzinfo=timezone.utc),
         ):
             fresh = await coord._async_update_data()
-        assert fresh == {
+        assert _daily(fresh) == {
             "value": 0.0,
             "day_start": DAY_START_LOCAL,
             "available": True,
@@ -726,7 +732,7 @@ class TestPrecipitationLocationCoordinator:
 
         assert before_midnight["available"] is False
         assert before_midnight["value"] is None
-        assert after_midnight == {
+        assert _daily(after_midnight) == {
             "value": None,
             "day_start": DAY_START_LOCAL,
             "available": False,
@@ -754,7 +760,7 @@ class TestPrecipitationLocationCoordinator:
         with patch("homeassistant.util.dt.utcnow", side_effect=[before, after]):
             result = await coord._async_update_data()
 
-        assert result == {
+        assert _daily(result) == {
             "value": None,
             "day_start": DAY_START_LOCAL,
             "available": False,
@@ -880,9 +886,13 @@ class TestPrecipitationLocationSensor:
         await async_setup_entry(hass, entry, add_entities)
 
         entities = add_entities.call_args.args[0]
-        assert [type(e) for e in entities] == [GeoSpherePrecipitationLocationSensor]
+        assert [type(e) for e in entities] == [
+            GeoSpherePrecipitationLocationSensor,
+            GeoSpherePrecipitationLocationTotalSensor,
+        ]
         assert coordinators["_active_unique_ids"] == {
-            f"geosphere_plus_{ENTRY_ID}_precipitation_today_location"
+            f"geosphere_plus_{ENTRY_ID}_precipitation_today_location",
+            f"geosphere_plus_{ENTRY_ID}_precipitation_total_location",
         }
 
     async def test_platform_creates_no_sensor_without_coordinator(self):

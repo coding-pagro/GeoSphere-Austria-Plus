@@ -14,7 +14,7 @@ Detailed reference for `coordinator.py`, `__init__.py`, and daily precipitation 
 8. **`GeoSphereAirQualityCoordinator`** (`coordinator.py`) — fetches the chemical-forecast model (`chem-v2-1h-3km`) every **60 minutes** for NO₂, O₃, PM10, PM2.5.
 9. **`GeoSphereOpenMeteoDailyCoordinator`** (`coordinator.py`, client in `open_meteo_api.py`) — fetches the Open-Meteo daily forecast every **60 minutes** to extend the daily forecast beyond the GeoSphere horizon (tail days). Optional; only created when Open-Meteo is enabled (`enable_open_meteo`).
 10. **`GeoSphereWeatherEntity`** (`weather.py`) — derives HA weather conditions from TAWES data (or first forecast point as fallback) and builds hourly/daily forecast objects.
-11. **`TawesSensor`**, **`GeoSpherePrecipitationTodaySensor`**, **`GeoSpherePrecipitationLocationSensor`**, **`AirQualitySensor`**, **`AirQualityIndexSensor`**, **`GeoSphereWarningSensor`** (`sensor.py`) — register one HA sensor entity per relevant data point.
+11. **`TawesSensor`**, **`GeoSpherePrecipitationTodaySensor`**, **`GeoSpherePrecipitationLocationSensor`**, their running totals (see below), **`AirQualitySensor`**, **`AirQualityIndexSensor`**, **`GeoSphereWarningSensor`** (`sensor.py`) — register one HA sensor entity per relevant data point.
 
 ## Delayed Daily Precipitation Reset (`#101`)
 
@@ -35,6 +35,18 @@ A value covers the interval **ending** at its timestamp and is published after i
 - Overrides the hooks `_fetch_reading` / `_log_missing_rr` and the class attributes `_source_label` / `_error_translation_key` / `reset_deadline_minutes` / `_empty_day_total`. Because tests build coordinators without `__init__`, anything the shared update path reads must stay a class attribute or method.
 - An INCA value covers the hour **ending** at its timestamp and usually shows up 28–38 minutes after it (v2, forecast log), so the sensor holds the previous day's total until the hour ending at local midnight is published (delayed reset above, deadline `01:30`).
 - After the switch, before the first hour of the day is published, the total is `0.0`; it turns unavailable when the last published hour is more than 3 h old.
+
+## Running Precipitation Total (`#116`)
+
+`GeoSpherePrecipitationTotalSensor` / `GeoSpherePrecipitationLocationTotalSensor` (`sensor.py`, `TOTAL_INCREASING`) sit on the same coordinator as the daily sensor. The booking logic is `PrecipitationTotal` in `precipitation_total.py` (HA-free).
+
+- The coordinator delivers `day_sums` (`{local ISO date: mm or None}` for the previous and the current day of the request) and `has_rr` in **every** result, independent of the delayed reset: while the daily sensor still shows yesterday, `day_start` points to yesterday, but `day_sums` carries both days.
+- A day sum is `None` without a valid measurement timestamp. This also filters the synthetic `0.0` INCA returns right after midnight.
+- The counter stores the booked amount per date (the two newest) and adds increases only. Downward corrections are ignored, otherwise the statistics could read them as a reset. A date older than the booked ones is ignored; a newer one starts at 0.
+- Baseline (nothing booked yet, or `source_key` = station / coordinates + HA time zone changed): the present sums count as booked, a missing one is stored as `None` (= adopt its first value without counting). The total is kept.
+- State is stored as `ExtraStoredData` (total, booked, source key) and validated on load.
+- `available` deliberately skips `CoordinatorEntity.available`: unavailable until sums have been booked since the entity was added (HA dumps restore states only every 15 min, a stale smaller total after a crash must not be shown), then it keeps its value during outages. `has_rr=False` → unavailable.
+- Cached and repeated results book nothing twice.
 
 ## Resilience Layer (`_RetryMixin`)
 
