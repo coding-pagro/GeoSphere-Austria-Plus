@@ -1,0 +1,218 @@
+"""Tests fuer tools/forecast_log: Dateiversion 6 schreiben und auswerten (#112).
+
+Verspaetete, verteilt veroeffentlichte und korrigierte INCA-Stunden kommen in den gesammelten
+Daten selten oder noch gar nicht vor; hier werden sie nachgestellt.
+"""
+from __future__ import annotations
+
+import gzip
+import importlib.util
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+TOOL_DIR = Path(__file__).resolve().parents[1] / "tools" / "forecast_log"
+T0 = datetime(2026, 12, 14, 6, 0, tzinfo=timezone.utc)
+STATIONS = [
+    {"id": "1", "name": "Tal", "lat": 48.2, "lon": 15.6, "alt": 200},
+    {"id": "2", "name": "Berg", "lat": 47.1, "lon": 12.6, "alt": 2000},
+]
+V2 = "inca-v2-1h-1km"
+
+
+def _load(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"forecast_log_{name}", TOOL_DIR / f"{name}.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+analyze = _load("analyze")
+logger = _load("forecast_log")
+
+
+def _iso(t: datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M+00:00")
+
+
+def _inca(fetched: datetime, hours: list[datetime], values: dict[str, dict[str, list[Any]]]) -> dict[str, Any]:
+    return {"model": V2, "_fetched": fetched, "_times": hours, "values": values}
+
+
+def _h(k: int) -> datetime:
+    return T0 + timedelta(hours=k)
+
+
+def _m(minutes: int) -> datetime:
+    return T0 + timedelta(minutes=minutes)
+
+
+# ---------------------------------------------------------------------------
+# Logger
+# ---------------------------------------------------------------------------
+
+def _fake_fetch(fail: str | None = None) -> Any:
+    urls: list[str] = []
+
+    def fetch(url: str, tries: int = 4) -> dict[str, Any]:
+        urls.append(url)
+        if fail and fail in url:
+            raise TimeoutError("boom")
+        if url.endswith("/metadata"):
+            return {"end_time": _iso(T0)}
+        query = dict(part.split("=", 1) for part in url.split("?", 1)[1].split("&"))
+        params = query["parameters"].split("%2C")
+        props = {"parameters": {p: {"data": [1.0, 2.0]} for p in params}}
+        return {
+            "timestamps": [_iso(T0), _iso(_h(1))], "reference_time": _iso(T0),
+            "features": [{"properties": {**props, "station": s["id"]}} for s in STATIONS],
+        }
+
+    fetch.urls = urls  # type: ignore[attr-defined]
+    return fetch
+
+
+def _collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str | None = None) -> tuple[dict[str, Any], list[str]]:
+    fetch = _fake_fetch(fail)
+    monkeypatch.setattr(logger, "fetch", fetch)
+    monkeypatch.setattr(logger.time, "sleep", lambda _s: None)
+    stations = tmp_path / "in.json"
+    stations.write_text(json.dumps(STATIONS), "utf-8")
+    assert logger.collect(tmp_path / "data", stations) == 0
+    (path,) = (tmp_path / "data").rglob("run_*.json.gz")
+    with gzip.open(path, "rt", encoding="utf-8") as fh:
+        return json.load(fh), fetch.urls
+
+
+def test_collect_writes_version_6(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run, urls = _collect(tmp_path, monkeypatch)
+    assert run["version"] == 6
+    assert run["errors"] == []
+    assert len(urls) == 6
+    assert set(run["inca"]["values"]["1"]) == {"2t", "2r", "2d", "10u", "10v", "msl", "ssrd", "tp"}
+    assert {"2t", "tp", "sf", "sy", "2r", "10u", "10v", "msl", "ssrd"} == set(run["nwp"]["values"]["1"])
+    assert "2t_p50" in run["ensemble"]["values"]["2"]
+    assert run["inca_meta"]["end_time"] == _iso(T0)
+    assert run["inca"]["fetched_at"] and run["inca_meta"]["fetched_at"]
+
+    runs, _ = analyze.load(tmp_path / "data")
+    assert runs[0]["inca_meta"]["_end"] == T0
+
+
+@pytest.mark.parametrize(("fail", "key"), [("/metadata", "inca_meta"), ("ensemble", "ensemble")])
+def test_failed_extra_request_keeps_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str, key: str
+) -> None:
+    run, _ = _collect(tmp_path, monkeypatch, fail)
+    assert run[key] is None
+    assert len(run["errors"]) == 1
+    assert all(run[k] for k in ("nowcast", "nwp", "obs", "inca"))
+
+
+# ---------------------------------------------------------------------------
+# Auswertung
+# ---------------------------------------------------------------------------
+
+def test_load_accepts_version_4_without_inca_fetch_time(tmp_path: Path) -> None:
+    run = {
+        "version": 4, "fetched_at": "2026-12-08T10:13:00+00:00", "nowcast": None, "nwp": None, "obs": None,
+        "inca": {"model": "inca-v1-1h-1km", "times": [_iso(T0)], "values": {"1": {"RR": [0.0]}}},
+    }
+    with gzip.open(tmp_path / "run_1013.json.gz", "wt", encoding="utf-8") as fh:
+        json.dump(run, fh)
+    runs, _ = analyze.load(tmp_path)
+    assert runs[0]["inca"]["_fetched"] == runs[0]["_fetched"]
+
+
+def test_publication_bounds_late_and_missing_hours() -> None:
+    snapshots = [
+        (_m(40), {_h(0)}),
+        (_m(80), {_h(0)}),
+        (_m(100), {_h(0), _h(1)}),             # Stunde 1: 20-40 min
+        (_m(200), {_h(0), _h(1)}),
+        (_m(220), {_h(0), _h(1), _h(3)}),      # Stunde 3: 20-40 min, Stunde 2 fehlt weiter
+    ]
+    appeared, pending = analyze.publication(snapshots)
+    assert appeared == [(_h(1), 20.0, 40.0, 20.0), (_h(3), 20.0, 40.0, 20.0)]
+    assert pending == [(_h(2), 100.0)]
+
+
+def test_publication_lower_bound_is_zero_when_previous_run_was_before_the_hour() -> None:
+    appeared, _ = analyze.publication([(_m(50), {_h(0)}), (_m(90), {_h(0), _h(1)})])
+    assert appeared == [(_h(1), 0.0, 30.0, 40.0)]
+
+
+def test_hours_published_in_parts_are_reported(capsys: pytest.CaptureFixture[str]) -> None:
+    hours = [_h(0), _h(1)]
+    incas = [
+        _inca(_m(95), hours, {"1": {"2t": [1.0, 2.0], "tp": [0.0, None]},
+                              "2": {"2t": [1.0, 2.0], "tp": [None, None]}}),
+        _inca(_m(115), hours, {"1": {"2t": [1.0, 2.0], "tp": [0.0, 0.0]},
+                               "2": {"2t": [1.0, 2.0], "tp": [None, None]}}),
+    ]
+    analyze._eval_inca_together(incas, {"2t": ("Grad C", 0.05), "tp": ("mm", 0.005)})
+    out = capsys.readouterr().out
+    # Station 2 liefert tp nie; nur die Stunde an Station 1 zaehlt.
+    assert "1 von 2 Stunden" in out
+    assert "07:00 UTC: in 1 Laeufen ohne tp (1 Stationen), spaeter vollstaendig" in out
+
+
+def test_changes_per_parameter_survive_null(capsys: pytest.CaptureFixture[str]) -> None:
+    incas = [
+        _inca(_m(40 + 20 * i), [_h(0)], {"1": {"2t": [t], "tp": [p]}})
+        for i, (t, p) in enumerate([(1.0, None), (None, 0.3), (1.5, 0.3), (1.52, 0.2)])
+    ]
+    analyze._eval_inca_changes(incas, STATIONS, {"2t": ("Grad C", 0.05), "tp": ("mm", 0.005)})
+    rows = {tuple(line.split()[:2]): line.split()[2:] for line in capsys.readouterr().out.splitlines()
+            if line.startswith(("2t", "tp"))}
+    # Stundenwerte, geaendert, Aenderungen, erhoeht, gesenkt, mittl. |d|, max. |d|
+    assert rows[("2t", "alle")][:7] == ["1", "1", "1", "1", "0", "0.500", "0.500"]
+    assert rows[("tp", "nass")][:7] == ["1", "1", "1", "0", "1", "0.100", "0.100"]
+    assert rows[("2t", "alle")][-1] == rows[("tp", "nass")][-1] == "1"  # null->Wert
+
+
+def test_metadata_lead_and_lag(capsys: pytest.CaptureFixture[str]) -> None:
+    def run(end: int) -> dict[str, Any]:
+        return {"inca": _inca(_m(95), [_h(0), _h(1)], {"1": {"2t": [1.0, 2.0]}}),
+                "inca_meta": {"model": V2, "_end": _h(end), "_fetched": _m(95)}}
+
+    analyze._eval_inca_metadata([run(1), run(2), run(0)], V2, {"2t": ("Grad C", 0.05)})
+    out = capsys.readouterr().out
+    assert "gleich 1, Metadaten voraus 1 (max. 1 h), Metadaten hinterher 1 (max. 1 h)" in out
+
+
+def test_first_step_uses_the_shown_step_and_pairs_models(capsys: pytest.CaptureFixture[str]) -> None:
+    fetched = _m(13)
+    obs = {"1": {"TL": {_m(10 * k): 0.0 for k in range(1, 9)}}}
+
+    def fc(param: str, first: float, second: float) -> dict[str, Any]:
+        return {"_times": [_h(0), _h(1), _h(2)], "values": {"1": {param: [first, second, 9.0]}}}
+
+    runs = [
+        {"_fetched": fetched, "nowcast": fc("t2m", 1.0, 1.0), "nwp": fc("2t", 2.0, -4.0),
+         "ensemble": fc("2t_p50", 3.0, 3.0)},
+        {"_fetched": fetched, "nowcast": None, "nwp": fc("2t", 2.0, -4.0)},
+    ]
+    analyze.eval_first_step(runs, obs, STATIONS)
+    single, paired = capsys.readouterr().out.split("nur gemeinsame Faelle")
+
+    def row(block: str, model: str) -> list[str]:
+        line = next(x for x in block.splitlines() if x.startswith(model) and "alle" in x)
+        return line.replace("|", " ").split()[2:5]
+
+    # :20 bis :50 zeigt den ersten Schritt, ab 07:00 (Schritt > t - 60 min) den zweiten.
+    assert row(single, "nwp") == ["12", "2.67", "+0.00"]
+    assert row(paired, "nwp") == ["6", "2.67", "+0.00"]
+    assert row(paired, "ensemble") == ["6", "3.00", "+3.00"]
+
+
+def test_precipitation_skips_models_without_parameter(capsys: pytest.CaptureFixture[str]) -> None:
+    runs = [{"_fetched": T0, "ensemble": {"_times": [_h(2)], "values": {"1": {"2t_p50": [1.0]}}}}]
+    obs = {"1": {"RR": {_h(2) - timedelta(minutes=10 * k): 0.1 for k in range(6)}}}
+    analyze.eval_precip(runs, obs, STATIONS)
+    assert "noch keine passenden Daten" in capsys.readouterr().out
