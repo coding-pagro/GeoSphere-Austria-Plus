@@ -12,6 +12,8 @@
       "precipitation":    {"name": "Precipitation"},
       "precipitation_today": {"name": "Precipitation Today"},
       "precipitation_today_location": {"name": "Precipitation Today (Location)"},
+      "precipitation_total": {"name": "Precipitation Total"},
+      "precipitation_total_location": {"name": "Precipitation Total (Location)"},
       "sunshine_duration":{"name": "Sunshine Duration"},
       "snow_height":      {"name": "Snow Height"},
       "global_radiation": {"name": "Global Radiation"},

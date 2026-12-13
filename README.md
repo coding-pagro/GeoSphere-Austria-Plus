@@ -20,6 +20,7 @@ Custom Integration für Home Assistant mit vollständiger **Wetterbedingungen (C
 |---|---|
 | **14 TAWES-Sensoren** (Temperatur, Feuchte, Druck, Wind, Niederschlag heute, Strahlung, Bodentemperatur, …) | ✅ |
 | **Niederschlag heute am Standort** (INCA-Analyse an den Koordinaten, auch ohne TAWES-Station) | ✅ |
+| **Niederschlag gesamt** (fortlaufender Zähler, je Tagessensor einer) | ✅ |
 | **Wetterbedingungen (condition)** inkl. Gewitter-Erkennung über GeoSphere-Symbolcode | ✅ |
 | **Stündliche Vorhersage (hourly forecast, 48 h)** mit Solarstrahlung, Schneefallgrenze, CAPE, Böen | ✅ |
 | **Tägliche Vorhersage** (2–3 Tage GeoSphere, optional 3–14 Tage via Open-Meteo-Verlängerung) | ✅ |
@@ -67,6 +68,22 @@ Der Sensor **Niederschlag heute (Standort)** liefert die Niederschlagssumme seit
 - **Ausfall:** Liegt der letzte veröffentlichte Stundenwert mehr als 3 Stunden zurück, wechselt der Sensor auf *„nicht verfügbar“*. Außerhalb des INCA-Gebiets (Österreich und Grenzraum) bleibt er dauerhaft *„nicht verfügbar“*.
 
 > Die TAWES-Station ist optional. Ohne Station werden Temperatur, Feuchte, Windgeschwindigkeit, Windrichtung, Böen, Luftdruck und Niederschlag aus dem ersten Vorhersagepunkt des gewählten Modells abgeleitet. Der Taupunkt hat kein Modell-Äquivalent und bleibt in diesem Fall leer.
+
+### Niederschlag gesamt (fortlaufender Zähler)
+
+Zu jedem der beiden Tagessensoren gibt es einen Zähler, der nicht zurücksetzt: **Niederschlag gesamt** (TAWES-Station) bzw. **Niederschlag gesamt (Standort)** (INCA-Analyse), mit `state_class: total_increasing`. Er braucht keine zusätzlichen Abrufe.
+
+- **Ab wann er zählt:** ab den ersten Werten nach der Einrichtung, beginnend bei `0,0 mm`. Niederschlag davor zählt nicht. Nach einem Wechsel von Station, Koordinaten oder Zeitzone bleibt der Stand erhalten und läuft ab den ersten Werten der neuen Quelle weiter.
+- **Verspätete Werte:** Er bucht aus den Summen des Vortags und des laufenden Tages. Ein Wert, der erst nach dem Tageswechsel erscheint, wird nachgebucht, auch wenn der Tagessensor schon gewechselt hat.
+- **Nach Neustart oder Neuladen** ist er *„nicht verfügbar“*, bis der erste Abruf Werte liefert. Bei einem späteren Ausfall der Quelle zeigt er weiter den letzten Stand.
+- **Jahres- und Monatswerte:** Helfer *Verbrauchszähler* (`utility_meter`) auf den Gesamtzähler setzen und dabei **„Regelmäßige Rückstellung“ ausschalten**. Sonst gehen nach einem Neustart Mengen verloren.
+
+Grenzen:
+
+- Korrigiert die Quelle einen Wert nach unten, bleibt der Zähler um diesen Betrag zu hoch.
+- Nachgebuchte Mengen erscheinen in der Statistik zum Zeitpunkt der Buchung. Niederschlag kurz vor Jahreswechsel kann so im neuen Jahr landen.
+- War Home Assistant länger aus, fehlt alles, was vor der Mitternacht des Vortags liegt.
+- Wird der Tagessensor samt Zähler abgeschaltet (Station entfernt, Standort-Schalter aus), bewahrt Home Assistant den Stand nur eine Woche auf.
 
 ### Wetterwarnungen
 

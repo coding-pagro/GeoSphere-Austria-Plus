@@ -99,12 +99,40 @@ class PrecipitationTodayData(TypedDict):
 
     `day_start` ist der Tag, zu dem `value` gehört. Kurz nach Mitternacht kann
     das noch der Vortag sein (gehaltene Vortagssumme, #101).
+
+    `day_sums` und `has_rr` speisen den Gesamtzähler (#116): die gemessenen
+    Summen beider Tage des Abrufs je lokalem Datum, unabhängig davon, was
+    `value` gerade zeigt. `has_rr` ist False, wenn die Quelle keinen
+    Niederschlag liefert (im Unterschied zu nur veralteten Werten).
     """
 
     value: float | None
     day_start: datetime
     available: bool
     last_valid_ts: datetime | None
+    day_sums: dict[str, float | None]
+    has_rr: bool
+
+
+def _day_sums(
+    reading: PrecipitationTodayReading,
+    previous_day_start: datetime,
+    day_start: datetime,
+) -> dict[str, float | None]:
+    """Gemessene Summen beider Tage je lokalem Datum (ISO).
+
+    Ohne gültigen Messzeitpunkt None, auch wenn die Summe 0,0 ist: Kurz nach
+    Mitternacht setzt INCA 0,0, ohne dass ein Wert veröffentlicht ist.
+    """
+    previous_ts = reading.get("previous_last_valid_ts")
+    return {
+        previous_day_start.date().isoformat(): (
+            None if previous_ts is None else reading.get("previous_total")
+        ),
+        day_start.date().isoformat(): (
+            None if reading["last_valid_ts"] is None else reading["total"]
+        ),
+    }
 
 
 class _RetryMixin:
@@ -307,6 +335,11 @@ class GeoSpherePrecipitationTodayCoordinator(
         self._cancel_reset_listener: CALLBACK_TYPE | None = None
         self._missing_rr_logged: bool = False
 
+    @property
+    def source_id(self) -> str:
+        """Kennung der Quelle; der Gesamtzähler beginnt bei Wechsel neu."""
+        return f"tawes:{self.station_id}"
+
     def start_reset_listener(self) -> None:
         """Timer für die Rücksetzfrist starten (erst nach erfolgreichem Setup, idempotent).
 
@@ -419,6 +452,7 @@ class GeoSpherePrecipitationTodayCoordinator(
         previous_day_start: datetime,
         day_start: datetime,
         now_utc: datetime,
+        day_sums: dict[str, float | None],
     ) -> PrecipitationTodayData | None:
         """Vortagssumme, solange sie noch gemeldet werden soll, sonst None.
 
@@ -463,6 +497,8 @@ class GeoSpherePrecipitationTodayCoordinator(
             "day_start": previous_day_start,
             "available": True,
             "last_valid_ts": previous_ts,
+            "day_sums": day_sums,
+            "has_rr": True,
         }
 
     async def _async_update_data(self) -> PrecipitationTodayData:
@@ -508,12 +544,17 @@ class GeoSpherePrecipitationTodayCoordinator(
                 "day_start": day_start,
                 "available": False,
                 "last_valid_ts": None,
+                "day_sums": {},
+                "has_rr": False,
             }
             self._retry_on_success(result)
             return result
 
         self._missing_rr_logged = False
-        held = self._held_previous_day(reading, previous_day_start, day_start, now_utc)
+        day_sums = _day_sums(reading, previous_day_start, day_start)
+        held = self._held_previous_day(
+            reading, previous_day_start, day_start, now_utc, day_sums
+        )
         if held is not None:
             self._retry_on_success(held)
             return held
@@ -534,6 +575,8 @@ class GeoSpherePrecipitationTodayCoordinator(
             "day_start": day_start,
             "available": not is_stale,
             "last_valid_ts": last_valid_ts,
+            "day_sums": day_sums,
+            "has_rr": True,
         }
         self._retry_on_success(result)
         return result
@@ -553,6 +596,11 @@ class GeoSpherePrecipitationLocationCoordinator(GeoSpherePrecipitationTodayCoord
     reset_deadline_minutes = INCA_RESET_DEADLINE
     # Vor der ersten veröffentlichten Stunde ist die Tagessumme 0,0
     _empty_day_total = 0.0
+
+    @property
+    def source_id(self) -> str:
+        """Koordinaten wie an die API gesendet."""
+        return f"inca:{self.lat},{self.lon}"
 
     def __init__(self, hass: HomeAssistant, lat: float, lon: float) -> None:
         self.lat = lat

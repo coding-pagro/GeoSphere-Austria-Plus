@@ -42,6 +42,11 @@ from custom_components.geosphere_austria_plus.api import GeoSphereApiError
 # Hilfsfunktion
 # ---------------------------------------------------------------------------
 
+def _daily(data):
+    """Teil der Koordinatordaten für den Tagessensor (ohne Felder des Gesamtzählers)."""
+    return {k: v for k, v in data.items() if k not in ("day_sums", "has_rr")}
+
+
 def _make_coordinator(cls, **kwargs):
     """Erstellt einen Koordinator mit gemocktem hass und API."""
     hass = MagicMock()
@@ -895,7 +900,7 @@ class TestPrecipitationTodayCoordinator:
             now_utc,
             previous_start=datetime(2026, 12, 6, 0, 0, tzinfo=_VIENNA),
         )
-        assert result == {
+        assert _daily(result) == {
             "value": 1.4,
             "day_start": expected_day_start,
             "available": True,
@@ -1027,7 +1032,7 @@ class TestPrecipitationTodayCoordinator:
         with patch("homeassistant.util.dt.utcnow", side_effect=[before, after]):
             result = await coord._async_update_data()
 
-        assert result == {
+        assert _daily(result) == {
             "value": 9.8,
             "day_start": datetime(2026, 12, 6, 0, 0, tzinfo=_VIENNA),
             "available": True,
@@ -1375,7 +1380,7 @@ class TestPrecipitationDelayedReset:
 
         result = await _poll(coord, _at(0, 5), _reading(None, None, 8.4, prev_ts, False))
 
-        assert result == self._yesterday(8.4, prev_ts)
+        assert _daily(result) == self._yesterday(8.4, prev_ts)
         assert coord._last_good_data == result
 
     @pytest.mark.asyncio
@@ -1412,7 +1417,7 @@ class TestPrecipitationDelayedReset:
             coord, _at(0, 13), _reading(0.6, last_ts, 8.4, _MIDNIGHT_UTC, True)
         )
 
-        assert result == {
+        assert _daily(result) == {
             "value": 0.6,
             "day_start": _DAY_START,
             "available": True,
@@ -1430,7 +1435,7 @@ class TestPrecipitationDelayedReset:
         first = await _poll(
             coord, _at(0, 13), _reading(0.6, last_ts, 8.9, _MIDNIGHT_UTC, True)
         )
-        assert first == self._yesterday(8.9, _MIDNIGHT_UTC)
+        assert _daily(first) == self._yesterday(8.9, _MIDNIGHT_UTC)
 
         second = await _poll(
             coord,
@@ -1571,7 +1576,7 @@ class TestPrecipitationDelayedReset:
 
         result = await _poll(coord, _at(0, 10), _reading(None, None, 3.1, prev_ts, False))
 
-        assert result == self._yesterday(3.1, prev_ts)
+        assert _daily(result) == self._yesterday(3.1, prev_ts)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("total", [0.2, None], ids=["with_value", "no_value_yet"])
@@ -1600,13 +1605,13 @@ class TestPrecipitationDelayedReset:
         coord = self._coord(self._yesterday(8.4, prev_ts))
 
         first = await _poll(coord, _at(0, 5), _reading(None, None, 8.4, _MIDNIGHT_UTC, True))
-        assert first == self._yesterday(8.4, _MIDNIGHT_UTC)
+        assert _daily(first) == self._yesterday(8.4, _MIDNIGHT_UTC)
 
         last_ts = _MIDNIGHT_UTC + timedelta(minutes=10)
         second = await _poll(
             coord, _at(0, 15), _reading(0.0, last_ts, 8.4, _MIDNIGHT_UTC, True)
         )
-        assert second == {
+        assert _daily(second) == {
             "value": 0.0,
             "day_start": _DAY_START,
             "available": True,

@@ -181,6 +181,19 @@ _weather_mod.WeatherEntityFeature = _MockWeatherEntityFeature
 _weather_const_mod = MagicMock()
 _weather_const_mod.WeatherEntityFeature = _MockWeatherEntityFeature
 
+class _MockExtraStoredData:
+    """Mirror HA's ExtraStoredData base class."""
+
+
+class _MockRestoreEntity:
+    async def async_get_last_extra_data(self):
+        return None
+
+
+_restore_state_mod = MagicMock()
+_restore_state_mod.ExtraStoredData = _MockExtraStoredData
+_restore_state_mod.RestoreEntity = _MockRestoreEntity
+
 _coordinator_mod = MagicMock()
 _coordinator_mod.DataUpdateCoordinator = _MockDataUpdateCoordinator
 _coordinator_mod.UpdateFailed = _MockUpdateFailed
@@ -356,6 +369,7 @@ sys.modules.update(
         "homeassistant.helpers.device_registry": _device_registry_mod,
         "homeassistant.helpers.entity": _entity_mod,
         "homeassistant.helpers.entity_platform": MagicMock(),
+        "homeassistant.helpers.restore_state": _restore_state_mod,
         "homeassistant.helpers.event": MagicMock(),
         "homeassistant.helpers.update_coordinator": _coordinator_mod,
         "homeassistant.helpers.selector": _selector_mod,
