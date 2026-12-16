@@ -1321,10 +1321,13 @@ class TestErrorText:
         resp = AsyncMock()
         resp.__aenter__ = AsyncMock(side_effect=TimeoutError())
         resp.__aexit__ = AsyncMock(return_value=False)
-        api = GeoSphereApi(MagicMock(get=MagicMock(return_value=resp)))
+        session = MagicMock(get=MagicMock(return_value=resp))
+        api = GeoSphereApi(session)
 
         with pytest.raises(GeoSphereApiError, match=r": Zeitüberschreitung$"):
             await getattr(api, method)(*args)
+        # Der DataHub antwortet zeitweise erst nach gut 30 s (#121).
+        assert session.get.call_args.kwargs["timeout"].total == 60
 
     @pytest.mark.parametrize(
         ("err", "expected"),
