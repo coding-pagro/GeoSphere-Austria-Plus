@@ -27,6 +27,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
+from . import _async_update_listener
 from .api import GeoSphereApi, GeoSphereApiError, GeoSphereOutOfDomainError
 from .const import (
     DOMAIN,
@@ -405,20 +406,20 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # Überall haben Options Vorrang vor Data. Hat der Options-Flow
             # schon Werte gespeichert, müssen sie mitgezogen werden, sonst
             # bliebe die Rekonfiguration wirkungslos.
-            if entry.options:
-                return self.async_update_reload_and_abort(
-                    entry,
-                    unique_id=new_unique,
-                    data=data,
-                    title=data[CONF_NAME],
-                    options={
-                        **entry.options,
-                        **{k: v for k, v in data.items() if k in entry.options},
-                    },
-                )
-            return self.async_update_reload_and_abort(
-                entry, unique_id=new_unique, data=data, title=data[CONF_NAME]
+            changed = self.hass.config_entries.async_update_entry(
+                entry,
+                unique_id=new_unique,
+                data=data,
+                title=data[CONF_NAME],
+                options={
+                    **entry.options,
+                    **{k: v for k, v in data.items() if k in entry.options},
+                },
             )
+            # Bei Änderungen lädt der registrierte Listener den Eintrag bereits neu.
+            if not changed or _async_update_listener not in entry.update_listeners:
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return self.async_abort(reason="reconfigure_successful")
 
         return self.async_show_form(
             step_id="reconfigure",

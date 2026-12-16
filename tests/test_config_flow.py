@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.geosphere_austria_plus import config_flow
+from custom_components.geosphere_austria_plus import _async_update_listener, config_flow
 from custom_components.geosphere_austria_plus.api import GeoSphereApi, GeoSphereApiError
 
 from custom_components.geosphere_austria_plus.config_flow import (
@@ -358,18 +358,16 @@ class _FakeReconfigureFlow(_FakeConfigFlow):
         self._entry.title = "Wien"
         self._entry.data = entry_data or {}
         self._entry.options = entry_options or {}
-        self.async_abort = MagicMock()
-        self._update_args = None
+        self._entry.update_listeners = [_async_update_listener]
+        self.async_abort = MagicMock(return_value={"type": "abort"})
 
     def _get_reconfigure_entry(self):
         return self._entry
 
-    def async_update_reload_and_abort(self, entry, *, unique_id, data, title, options=None):
-        self._update_args = {
-            "unique_id": unique_id,
-            "entry": entry, "data": data, "title": title, "options": options,
-        }
-        return {"type": "abort", "reason": "reconfigure_successful"}
+    @property
+    def _update_args(self):
+        call = self.hass.config_entries.async_update_entry.call_args
+        return call.kwargs if call else None
 
     def _build_schema_with_defaults(self, entry):
         return MagicMock()
@@ -523,8 +521,22 @@ class TestReconfigureFlow:
         assert fake._update_args is not None
         assert fake._update_args["data"][CONF_LATITUDE] == 48.21
         assert fake._update_args["data"][CONF_LONGITUDE] == 16.37
-        # Ohne gespeicherte Options bleiben sie unberührt
-        assert fake._update_args["options"] is None
+        assert fake._update_args["options"] == {}
+        fake.async_abort.assert_called_once_with(reason="reconfigure_successful")
+
+    @pytest.mark.parametrize(("changed", "listening"), [(True, True), (True, False), (False, True)])
+    async def test_only_schedule_reload_when_listener_will_not_run(self, changed, listening):
+        fake = _FakeReconfigureFlow(stations=[])
+        if not listening:
+            fake._entry.update_listeners = [MagicMock()]  # anderer Listener
+        entries = fake.hass.config_entries
+        entries.async_update_entry.return_value = changed
+        await GeoSphereAustriaPlusConfigFlow.async_step_reconfigure(fake, _BASE_USER_INPUT)
+        entries.async_update_entry.assert_called_once()
+        if changed and listening:
+            entries.async_schedule_reload.assert_not_called()
+        else:
+            entries.async_schedule_reload.assert_called_once_with(fake._entry.entry_id)
 
     async def test_submit_overrides_saved_options(self):
         """Options haben Vorrang vor Data: Reconfigure muss sie mitziehen."""
