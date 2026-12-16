@@ -1,6 +1,8 @@
 """Tests für die Tagessumme des Niederschlags an den Koordinaten (INCA-Analyse, #97)."""
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -10,8 +12,10 @@ import pytest
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator as _BaseCoordinator
 from homeassistant.helpers.update_coordinator import UpdateFailed as _UpdateFailed
 
-from custom_components.geosphere_austria_plus import config_flow
-from custom_components.geosphere_austria_plus.api import GeoSphereApi, GeoSphereApiError
+from custom_components.geosphere_austria_plus import _async_refresh_optional, config_flow
+from custom_components.geosphere_austria_plus.api import (
+    GeoSphereApi, GeoSphereApiError, GeoSphereOutOfDomainError,
+)
 from custom_components.geosphere_austria_plus.config_flow import (
     GeoSphereAustriaPlusConfigFlow,
     GeoSphereOptionsFlowHandler,
@@ -295,7 +299,7 @@ class TestGetPrecipitationTodayLocation:
         )
         api = GeoSphereApi(session)
 
-        with pytest.raises(GeoSphereApiError, match="outside of dataset bounds"):
+        with pytest.raises(GeoSphereOutOfDomainError, match="outside of dataset bounds"):
             await api.get_precipitation_today_location(
                 52.5, 13.4, DAY_START_UTC, datetime(2026, 12, 7, 1, 30, tzinfo=timezone.utc)
             )
@@ -350,6 +354,113 @@ def _make_coordinator():
     coord.lat = LAT
     coord.lon = LON
     return coord
+
+
+class TestIncaDomain:
+    @pytest.mark.parametrize("detail", [
+        "Requested point -33.87654, 151 is outside of dataset bounds",
+        "Requested point 51.5,-0.1 is outside of dataset bounds!",
+    ])
+    async def test_spatial_error_independent_of_coordinate_format(self, detail):
+        client = GeoSphereApi(_session_for({"detail": detail}, status=400))
+        with pytest.raises(GeoSphereOutOfDomainError):
+            await client.get_precipitation_today_location(LAT, LON, DAY_START_UTC, DAY_START_UTC)
+
+    @pytest.mark.parametrize("detail", [
+        "Requested time is outside of dataset bounds!",
+        "Invalid parameter", ["outside of dataset bounds"], None, ValueError("not JSON"),
+    ])
+    async def test_ambiguous_400_remains_retryable(self, detail):
+        session = _session_for({"detail": detail}, status=400)
+        if isinstance(detail, ValueError):
+            session.get.return_value.json.side_effect = detail
+        with pytest.raises(GeoSphereApiError) as exc:
+            await GeoSphereApi(session).get_precipitation_today_location(
+                LAT, LON, DAY_START_UTC, DAY_START_UTC
+            )
+        assert type(exc.value) is GeoSphereApiError
+
+    async def test_outside_on_setup_warns_once_and_stops_until_reload(self, caplog):
+        coord = _make_coordinator()  # ohne __init__
+        coord.update_interval = timedelta(minutes=15)
+        session = _session_for(
+            {"detail": "Requested point 52.0,10.0 is outside of dataset bounds!"}, 400
+        )
+        coord._api = GeoSphereApi(session)
+        with caplog.at_level(logging.WARNING):
+            await _async_refresh_optional(coord, "INCA-Tagessumme")
+            assert not coord.last_update_success
+            assert coord.update_interval is None
+            assert coord._out_of_domain is True
+            with pytest.raises(_UpdateFailed):
+                await coord._async_update_data()
+            await coord.async_refresh()
+        assert len(caplog.records) == 1
+        assert caplog.records[0].levelno == logging.WARNING
+        assert "außerhalb" in caplog.text and "INCA" in caplog.text
+        session.get.assert_called_once()
+        coord.hass.async_call_later.assert_not_called()
+        assert _make_coordinator()._out_of_domain is False
+
+    async def test_domain_change_after_outage_notifies_running_total(self):
+        coord = _make_coordinator()
+        coord.last_update_success = False
+        coord._api.get_precipitation_today_location = AsyncMock(
+            side_effect=GeoSphereOutOfDomainError("outside")
+        )
+        listener = MagicMock()
+        coord.async_add_listener(listener)
+        await coord.async_refresh()
+        await coord.async_refresh()
+        listener.assert_called_once_with()
+
+    async def test_pending_retry_and_reset_cannot_fetch_or_serve_old_data(self, caplog):
+        coord = _make_coordinator()
+        coord._cancel_reset_listener = None
+        tasks = []
+
+        def schedule(coro):
+            task = asyncio.create_task(coro)
+            tasks.append(task)
+            return task
+
+        coord.hass.async_create_task.side_effect = schedule
+        coord.data = coord._last_good_data = {
+            "day_start": PREV_START_LOCAL, "day_sums": {"2026-12-06": 2.0},
+            "has_rr": True, "available": True, "value": 2.0, "last_valid_ts": DAY_START_UTC,
+        }
+        sensor = GeoSpherePrecipitationLocationTotalSensor(coord, ENTRY_ID, "Wien")
+        sensor.hass = coord.hass
+        sensor._book()
+        coord.data["day_sums"]["2026-12-06"] = 3.5
+        sensor._book()
+        assert sensor.available and sensor.native_value == 1.5
+        fetch = coord._api.get_precipitation_today_location = AsyncMock(side_effect=[
+            GeoSphereApiError("timeout"), GeoSphereOutOfDomainError("outside"),
+        ])
+        now = DAY_START_UTC + timedelta(minutes=20)
+        with (
+            patch("homeassistant.util.dt.utcnow", return_value=now),
+            patch("custom_components.geosphere_austria_plus.coordinator.async_track_time_change") as track,
+        ):
+            await coord.async_refresh()
+            assert coord.last_update_success
+            retry = coord.hass.async_call_later.call_args.args[1]
+            coord.start_reset_listener()
+            reset = track.call_args.args[1]
+            caplog.clear()
+            await coord.async_refresh()
+            assert not coord.last_update_success
+            assert not coord._serving_cache
+            assert not sensor.available and sensor.native_value == 1.5
+            for trigger in (retry, reset):
+                trigger(now)
+                await tasks[-1]
+            assert coord.hass.async_create_task.call_count == 2
+            assert coord.update_interval is None
+            assert fetch.await_count == 2
+            coord.hass.async_call_later.assert_called_once()
+            assert len(caplog.records) == 1
 
 
 class TestPrecipitationLocationCoordinator:
@@ -963,9 +1074,10 @@ class TestOptionsFlow:
         ],
     )
     async def test_submit_stores_effective_value(self, extra_input, expected):
-        result = await GeoSphereOptionsFlowHandler.async_step_init(
-            _FakeOptionsFlow(), {**_USER_INPUT, **extra_input}
-        )
+        with patch.object(GeoSphereApi, "get_precipitation_today_location"):
+            result = await GeoSphereOptionsFlowHandler.async_step_init(
+                _FakeOptionsFlow(), {**_USER_INPUT, **extra_input}
+            )
         assert result["data"][CONF_ENABLE_PRECIPITATION_LOCATION] is expected
 
     @pytest.mark.parametrize(

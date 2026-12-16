@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from custom_components.geosphere_austria_plus import weather as weather_module
-from custom_components.geosphere_austria_plus.api import GeoSphereApiError
+from custom_components.geosphere_austria_plus.api import GeoSphereApi, GeoSphereApiError
 from custom_components.geosphere_austria_plus.config_flow import (
     GeoSphereOptionsFlowHandler,
     _parse_user_input,
@@ -940,10 +940,11 @@ class TestConfigInput:
         fake._stations = []
         fake.config_entry.title = "Zuhause"
         fake.async_create_entry = lambda title, data: {"type": "create_entry", "data": data}
-        result = await GeoSphereOptionsFlowHandler.async_step_init(
-            fake,
-            {**_BASE_INPUT, CONF_FORECAST_ALIGNMENT: True, CONF_REFERENCE_SENSOR: ""},
-        )
+        with patch.object(GeoSphereApi, "get_precipitation_today_location"):
+            result = await GeoSphereOptionsFlowHandler.async_step_init(
+                fake,
+                {**_BASE_INPUT, CONF_FORECAST_ALIGNMENT: True, CONF_REFERENCE_SENSOR: ""},
+            )
         assert result["data"][CONF_FORECAST_ALIGNMENT] is True
         assert result["data"][CONF_REFERENCE_SENSOR] is None
 

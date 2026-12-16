@@ -41,6 +41,20 @@ class GeoSphereApiError(Exception):
     """Allgemeiner API-Fehler."""
 
 
+class GeoSphereOutOfDomainError(GeoSphereApiError):
+    """Der angefragte Punkt liegt außerhalb des Datensatzes."""
+
+
+def _check_inca_bounds(detail: Any) -> None:
+    """Nur die eindeutige räumliche 400-Meldung beendet das Polling."""
+    number = r"[+-]?\d+(?:\.\d+)?"
+    if isinstance(detail, str) and re.fullmatch(
+        rf"Requested point {number}\s*,\s*{number} is outside of dataset bounds!?",
+        detail.strip(),
+    ):
+        raise GeoSphereOutOfDomainError(detail)
+
+
 class PrecipitationTodayReading(TypedDict):
     """Ergebnis des historischen RR-Abrufs für die Tagessumme.
 
@@ -256,9 +270,9 @@ class GeoSphereApi:
         try:
             async with self._session.get(url, timeout=TIMEOUT) as resp:
                 if resp.status == 400:
-                    # z. B. Punkt außerhalb des INCA-Gebiets
                     body = await resp.json(content_type=None)
                     detail = body.get("detail", "") if isinstance(body, dict) else ""
+                    _check_inca_bounds(detail)
                     raise GeoSphereApiError(
                         f"Fehler beim Abrufen der INCA-Niederschlagssumme: HTTP 400 – {detail}"
                     )

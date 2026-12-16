@@ -36,6 +36,7 @@ from .const import (
     precipitation_location_enabled,
 )
 from .coordinator import (
+    IncaDomainMixin,
     GeoSphereCurrentCoordinator,
     GeoSpherePrecipitationLocationCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
@@ -123,6 +124,8 @@ async def _async_refresh_optional(
     Aufräum-Logik in async_setup_entry entfernte sie bis zum nächsten Neuladen.
     """
     await coordinator.async_refresh()
+    if isinstance(coordinator, IncaDomainMixin) and coordinator.out_of_domain:
+        return  # Die konkrete Ursache wurde bereits protokolliert.
     if not coordinator.last_update_success:
         _LOGGER.warning(
             "%s beim Start nicht erreichbar – die Entitäten bleiben bis zum "

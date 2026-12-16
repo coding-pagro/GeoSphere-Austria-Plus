@@ -4,7 +4,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
@@ -15,7 +16,12 @@ from homeassistant.helpers.event import async_call_later, async_track_time_chang
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import GeoSphereApi, GeoSphereApiError, PrecipitationTodayReading
+from .api import (
+    GeoSphereApi,
+    GeoSphereApiError,
+    GeoSphereOutOfDomainError,
+    PrecipitationTodayReading,
+)
 from .const import (
     DOMAIN,
     INCA_MAX_CACHE_AGE,
@@ -582,7 +588,50 @@ class GeoSpherePrecipitationTodayCoordinator(
         return result
 
 
-class GeoSpherePrecipitationLocationCoordinator(GeoSpherePrecipitationTodayCoordinator):
+class IncaDomainMixin:
+    """Weitere INCA-Abrufe nach einer eindeutigen Gebietsantwort unterbinden."""
+
+    _out_of_domain = False
+
+    if TYPE_CHECKING:
+        update_interval: timedelta | None
+        last_update_success: bool
+        _serving_cache: bool
+
+        def async_update_listeners(self) -> None: ...
+
+    @property
+    def out_of_domain(self) -> bool:
+        return self._out_of_domain
+
+    @contextmanager
+    def _inca_request(self) -> Iterator[None]:
+        """Vor der allgemeinen API-Fehlerbehandlung in UpdateFailed übersetzen."""
+        if self._out_of_domain:
+            raise UpdateFailed("Standort außerhalb des INCA-Gebiets")
+        try:
+            yield
+        except GeoSphereOutOfDomainError as err:
+            self._out_of_domain = True
+            self.update_interval = None
+            self._serving_cache = False
+            if self.last_update_success:
+                # HA protokolliert sonst zusätzlich einen generischen Fehler.
+                self.last_update_success = False
+            else:
+                # Bei zwei Fehlern in Folge informiert HA die Listener nicht.
+                # Der Gesamtzähler war beim vorigen, temporären Ausfall noch verfügbar.
+                self.async_update_listeners()
+            _LOGGER.warning(
+                "Standort außerhalb des INCA-Gebiets, keine weiteren Abrufe "
+                "bis zum Neuladen des Eintrags: %s", err,
+            )
+            raise UpdateFailed(str(err)) from err
+
+
+class GeoSpherePrecipitationLocationCoordinator(
+    IncaDomainMixin, GeoSpherePrecipitationTodayCoordinator
+):
     """Niederschlagssumme seit lokaler Mitternacht an den Koordinaten (INCA-Analyse).
 
     INCA liefert Stundensummen, die erst einige Zeit nach der vollen Stunde
@@ -622,9 +671,10 @@ class GeoSpherePrecipitationLocationCoordinator(GeoSpherePrecipitationTodayCoord
     async def _fetch_reading(
         self, previous_day_start: datetime, day_start: datetime, now_utc: datetime
     ) -> PrecipitationTodayReading:
-        return await self._api.get_precipitation_today_location(
-            self.lat, self.lon, day_start, now_utc, previous_start=previous_day_start
-        )
+        with self._inca_request():
+            return await self._api.get_precipitation_today_location(
+                self.lat, self.lon, day_start, now_utc, previous_start=previous_day_start
+            )
 
     def _log_missing_rr(self) -> None:
         _LOGGER.info(

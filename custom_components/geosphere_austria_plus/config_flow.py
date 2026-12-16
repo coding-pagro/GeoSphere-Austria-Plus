@@ -1,12 +1,15 @@
 """Config Flow für GeoSphere Austria Plus."""
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
@@ -24,7 +27,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .api import GeoSphereApi, GeoSphereApiError
+from .api import GeoSphereApi, GeoSphereApiError, GeoSphereOutOfDomainError
 from .const import (
     DOMAIN,
     CONF_NAME,
@@ -51,6 +54,7 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 _NO_STATION = ""
+_INCA_PROBE_TIMEOUT = 5
 
 
 def _station_options(stations: list[dict[str, Any]]) -> list[SelectOptionDict]:
@@ -88,9 +92,7 @@ def _parse_alignment_input(user_input: dict[str, Any]) -> dict[str, Any]:
 def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str, Any]:
     """User-Input in das gespeicherte entry.data-Format normalisieren.
 
-    Modulweite Funktion (kein static method auf der Class), damit sowohl
-    Config- als auch Reconfigure-Flow drauf zugreifen können — und damit
-    Tests mit Class-Doubles arbeiten können, die nicht von ConfigFlow erben.
+    Wird für Ersteinrichtung, Optionen und Rekonfiguration verwendet.
     """
     name = (user_input.get(CONF_NAME) or "").strip() or default_name
     lat = float(user_input[CONF_LATITUDE])
@@ -122,6 +124,48 @@ def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str
     return data
 
 
+async def _outside_inca_domain(hass: HomeAssistant, data: dict[str, Any]) -> bool:
+    """Nur eine eindeutige Gebietsantwort darf die Auswahl ändern."""
+    if not precipitation_location_enabled(
+        data.get(CONF_ENABLE_PRECIPITATION_LOCATION), data[CONF_STATION_ID]
+    ):
+        return False
+
+    api = GeoSphereApi(async_get_clientsession(hass))
+    now = datetime.now(timezone.utc)
+    try:
+        # Der API-Client ergänzt den INCA-Vorlauf auch bei start == end.
+        async with asyncio.timeout(_INCA_PROBE_TIMEOUT):
+            await api.get_precipitation_today_location(
+                data[CONF_LATITUDE], data[CONF_LONGITUDE], now, now
+            )
+    except GeoSphereOutOfDomainError:
+        return True
+    except Exception as err:
+        # Auch unerwartete Antwortfehler dürfen das Speichern nicht verhindern.
+        # Ein externer Abbruch (CancelledError) wird weiterhin propagiert.
+        _LOGGER.debug("INCA-Gebietsprüfung fehlgeschlagen: %s", err)
+    return False
+
+
+def _defaults_without_inca(data: dict[str, Any]) -> dict[str, Any]:
+    """Die übrigen Eingaben für die Bestätigung in beiden Formularen erhalten."""
+    return {
+        "name": data[CONF_NAME],
+        "lat": data[CONF_LATITUDE],
+        "lon": data[CONF_LONGITUDE],
+        "station": data[CONF_STATION_ID] or _NO_STATION,
+        "models": data[CONF_FORECAST_MODELS],
+        "enable_warnings": data[CONF_ENABLE_WARNINGS],
+        "enable_air_quality": data[CONF_ENABLE_AIR_QUALITY],
+        "enable_open_meteo": data[CONF_ENABLE_OPEN_METEO],
+        "open_meteo_forecast_days": data[CONF_OPEN_METEO_FORECAST_DAYS],
+        "enable_alignment": data[CONF_FORECAST_ALIGNMENT],
+        "reference_sensor": data[CONF_REFERENCE_SENSOR],
+        "enable_precipitation_location": False,
+    }
+
+
 class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
     """Einstellungen nach der Ersteinrichtung ändern."""
 
@@ -136,39 +180,20 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
                 self._stations = []
 
         if user_input is not None:
-            raw = user_input.get(CONF_FORECAST_MODELS) or []
-            models = [m for m in raw if m in FORECAST_MODELS]
-
-            name = (user_input.get(CONF_NAME) or "").strip() or self.config_entry.title
-            lat = float(user_input[CONF_LATITUDE])
-            lon = float(user_input[CONF_LONGITUDE])
-            station_raw = user_input.get(CONF_STATION_ID) or _NO_STATION
-            station_id: str | None = station_raw.strip() or None
-            enable_warnings: bool = bool(user_input.get(CONF_ENABLE_WARNINGS, True))
-            enable_air_quality: bool = bool(user_input.get(CONF_ENABLE_AIR_QUALITY, True))
-            enable_open_meteo: bool = bool(user_input.get(CONF_ENABLE_OPEN_METEO, False))
-            open_meteo_forecast_days: int = int(
-                user_input.get(CONF_OPEN_METEO_FORECAST_DAYS, OPEN_METEO_FORECAST_DAYS_DEFAULT)
+            data = _parse_user_input(user_input, self.config_entry.title)
+            data[CONF_ENABLE_PRECIPITATION_LOCATION] = precipitation_location_enabled(
+                data.get(CONF_ENABLE_PRECIPITATION_LOCATION), data[CONF_STATION_ID]
             )
+            if await _outside_inca_domain(self.hass, data):
+                return self.async_show_form(
+                    step_id="init",
+                    data_schema=self._build_schema(**_defaults_without_inca(data)),
+                    errors={"base": "inca_out_of_domain"},
+                )
+            if data[CONF_NAME] != self.config_entry.title:
+                self.hass.config_entries.async_update_entry(self.config_entry, title=data[CONF_NAME])
 
-            if name != self.config_entry.title:
-                self.hass.config_entries.async_update_entry(self.config_entry, title=name)
-
-            return self.async_create_entry(title="", data={
-                CONF_NAME: name,
-                CONF_LATITUDE: lat,
-                CONF_LONGITUDE: lon,
-                CONF_STATION_ID: station_id,
-                CONF_FORECAST_MODELS: models,
-                CONF_ENABLE_WARNINGS: enable_warnings,
-                CONF_ENABLE_AIR_QUALITY: enable_air_quality,
-                CONF_ENABLE_PRECIPITATION_LOCATION: precipitation_location_enabled(
-                    user_input.get(CONF_ENABLE_PRECIPITATION_LOCATION), station_id
-                ),
-                CONF_ENABLE_OPEN_METEO: enable_open_meteo,
-                CONF_OPEN_METEO_FORECAST_DAYS: open_meteo_forecast_days,
-                **_parse_alignment_input(user_input),
-            })
+            return self.async_create_entry(title="", data=data)
 
         # Aktuelle Werte — Options haben Vorrang vor Data
         current_name = (
@@ -337,6 +362,8 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 f"{round(data[CONF_LATITUDE], 5)}_{round(data[CONF_LONGITUDE], 5)}"
             )
             self._abort_if_unique_id_configured()
+            if await _outside_inca_domain(self.hass, data):
+                data[CONF_ENABLE_PRECIPITATION_LOCATION] = False
             return self.async_create_entry(title=data[CONF_NAME], data=data)
 
         return self.async_show_form(
@@ -366,14 +393,22 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # unique_id auf neuen Koordinaten setzen; Kollision mit *anderen*
             # Einträgen verhindern (gleicher Eintrag ist erlaubt).
             new_unique = f"{round(data[CONF_LATITUDE], 5)}_{round(data[CONF_LONGITUDE], 5)}"
-            await self.async_set_unique_id(new_unique)
-            self._abort_if_unique_id_mismatch(reason="reconfigure_unique_id_mismatch")
+            existing = await self.async_set_unique_id(new_unique)
+            if existing is not None and existing.entry_id != entry.entry_id:
+                return self.async_abort(reason="reconfigure_unique_id_mismatch")
+            if await _outside_inca_domain(self.hass, data):
+                return self.async_show_form(
+                    step_id="reconfigure",
+                    data_schema=self._schema_from_defaults(**_defaults_without_inca(data)),
+                    errors={"base": "inca_out_of_domain"},
+                )
             # Überall haben Options Vorrang vor Data. Hat der Options-Flow
             # schon Werte gespeichert, müssen sie mitgezogen werden, sonst
             # bliebe die Rekonfiguration wirkungslos.
             if entry.options:
                 return self.async_update_reload_and_abort(
                     entry,
+                    unique_id=new_unique,
                     data=data,
                     title=data[CONF_NAME],
                     options={
@@ -382,7 +417,7 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     },
                 )
             return self.async_update_reload_and_abort(
-                entry, data=data, title=data[CONF_NAME]
+                entry, unique_id=new_unique, data=data, title=data[CONF_NAME]
             )
 
         return self.async_show_form(
