@@ -28,7 +28,12 @@ from homeassistant.helpers.selector import (
 )
 
 from . import _async_update_listener
-from .api import GeoSphereApi, GeoSphereApiError, GeoSphereOutOfDomainError
+from .api import (
+    GeoSphereApi,
+    GeoSphereApiError,
+    GeoSphereOutOfDomainError,
+    describe_error,
+)
 from .const import (
     DOMAIN,
     CONF_NAME,
@@ -145,7 +150,7 @@ async def _outside_inca_domain(hass: HomeAssistant, data: dict[str, Any]) -> boo
     except Exception as err:
         # Auch unerwartete Antwortfehler dürfen das Speichern nicht verhindern.
         # Ein externer Abbruch (CancelledError) wird weiterhin propagiert.
-        _LOGGER.debug("INCA-Gebietsprüfung fehlgeschlagen: %s", err)
+        _LOGGER.debug("INCA-Gebietsprüfung fehlgeschlagen: %s", describe_error(err))
     return False
 
 

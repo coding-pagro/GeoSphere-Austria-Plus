@@ -467,6 +467,38 @@ class TestOpenMeteoCoordinatorErrorPaths:
         coord.hass.async_call_later.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_timeout_is_named_in_the_retry_warning(self, caplog):
+        coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
+        coord._session = MagicMock()
+        coord._last_good_data = [{"datetime": "2026-11-28"}]
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily",
+            side_effect=TimeoutError(),
+        ):
+            await coord._async_update_data()
+
+        assert (
+            "Open-Meteo nicht erreichbar, verwende letzte bekannte Daten "
+            "(Retry in 1 min): Zeitüberschreitung"
+        ) in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_timeout_is_named_when_the_cache_expired(self, caplog):
+        coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
+        coord._session = MagicMock()
+        coord._last_good_data = [{"datetime": "2026-11-28"}]
+        _age_cache(coord, OPEN_METEO_MAX_CACHE_AGE + 1)
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily",
+            side_effect=TimeoutError(),
+        ):
+            with pytest.raises(_UpdateFailed) as exc_info:
+                await coord._async_update_data()
+
+        assert "Cache abgelaufen (Retry in 1 min): Zeitüberschreitung" in caplog.text
+        assert exc_info.value.translation_placeholders == {"error": "Zeitüberschreitung"}
+
+    @pytest.mark.asyncio
     async def test_timeout_without_cache_raises_update_failed(self):
         coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
         coord._session = MagicMock()
@@ -474,8 +506,9 @@ class TestOpenMeteoCoordinatorErrorPaths:
             "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily",
             side_effect=TimeoutError(),
         ):
-            with pytest.raises(_UpdateFailed):
+            with pytest.raises(_UpdateFailed) as exc_info:
                 await coord._async_update_data()
+        assert exc_info.value.translation_placeholders == {"error": "Zeitüberschreitung"}
 
     @pytest.mark.asyncio
     async def test_key_error_without_cache_raises_update_failed(self):

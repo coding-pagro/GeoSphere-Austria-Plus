@@ -1,5 +1,6 @@
 """Tests für GeoSphereOptionsFlowHandler und GeoSphereAustriaPlusConfigFlow."""
 import asyncio
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -415,6 +416,19 @@ class TestIncaProbe:
         lat, lon, start, end = inca.await_args.args
         assert (lat, lon) == (_DEFAULT_LAT, _DEFAULT_LON)
         assert start == end
+
+    async def test_probe_timeout_is_named_in_the_log(self, inca, monkeypatch, caplog):
+        """Der eigene 5-s-Abbruch wirft einen TimeoutError ohne Text."""
+        monkeypatch.setattr(config_flow, "_INCA_PROBE_TIMEOUT", 0.01)
+
+        async def stall(*args):
+            await asyncio.Event().wait()
+
+        inca.side_effect = stall
+        caplog.set_level(logging.DEBUG, logger=config_flow.__name__)
+        await _submit("user", _FakeReconfigureFlow(stations=[]), dict(_BASE_USER_INPUT))
+
+        assert "INCA-Gebietsprüfung fehlgeschlagen: Zeitüberschreitung" in caplog.text
 
     async def test_external_cancellation_propagates(self, inca):
         inca.side_effect = asyncio.CancelledError

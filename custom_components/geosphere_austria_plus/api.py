@@ -34,7 +34,8 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-TIMEOUT = aiohttp.ClientTimeout(total=30)
+# Der DataHub antwortet zeitweise erst nach gut 30 s (gemessen: 31 s).
+TIMEOUT = aiohttp.ClientTimeout(total=60)
 
 
 class GeoSphereApiError(Exception):
@@ -53,6 +54,15 @@ def _check_inca_bounds(detail: Any) -> None:
         detail.strip(),
     ):
         raise GeoSphereOutOfDomainError(detail)
+
+
+def describe_error(err: BaseException) -> str:
+    """Fehlertext für Meldungen; ein TimeoutError bringt selbst keinen mit."""
+    if text := str(err):
+        return text
+    if isinstance(err, TimeoutError):
+        return "Zeitüberschreitung"
+    return type(err).__name__
 
 
 class PrecipitationTodayReading(TypedDict):
@@ -90,7 +100,9 @@ class GeoSphereApi:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
-            raise GeoSphereApiError(f"Fehler beim Abrufen der Stationsliste: {err}") from err
+            raise GeoSphereApiError(
+                f"Fehler beim Abrufen der Stationsliste: {describe_error(err)}"
+            ) from err
 
         stations = []
         for station in data.get("stations", []):
@@ -142,7 +154,9 @@ class GeoSphereApi:
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
-                raise GeoSphereApiError(f"Fehler beim Abrufen aktueller Daten: {err}") from err
+                raise GeoSphereApiError(
+                    f"Fehler beim Abrufen aktueller Daten: {describe_error(err)}"
+                ) from err
             return self._parse_station_geojson(data, station_id)
 
         raise GeoSphereApiError(f"Fehler beim Abrufen aktueller Daten für Station {station_id}")
@@ -223,7 +237,7 @@ class GeoSphereApi:
             KeyError,
         ) as err:
             raise GeoSphereApiError(
-                f"Fehler beim Abrufen der Niederschlagssumme: {err}"
+                f"Fehler beim Abrufen der Niederschlagssumme: {describe_error(err)}"
             ) from err
 
     async def get_precipitation_today_location(
@@ -302,7 +316,7 @@ class GeoSphereApi:
             KeyError,
         ) as err:
             raise GeoSphereApiError(
-                f"Fehler beim Abrufen der INCA-Niederschlagssumme: {err}"
+                f"Fehler beim Abrufen der INCA-Niederschlagssumme: {describe_error(err)}"
             ) from err
 
     @staticmethod
@@ -624,7 +638,9 @@ class GeoSphereApi:
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
-                raise GeoSphereApiError(f"Fehler beim Abrufen der Vorhersage: {err}") from err
+                raise GeoSphereApiError(
+                    f"Fehler beim Abrufen der Vorhersage: {describe_error(err)}"
+                ) from err
             result = self._parse_forecast_geojson(data)
             if "ensemble" in model:
                 return self._normalize_v2_params(result, ENSEMBLE_PARAM_MAP)
@@ -699,7 +715,9 @@ class GeoSphereApi:
                 # content_type=None: API liefert teils abweichende MIME-Types
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
-            raise GeoSphereApiError(f"Fehler beim Abrufen der Warnungen: {err}") from err
+            raise GeoSphereApiError(
+                f"Fehler beim Abrufen der Warnungen: {describe_error(err)}"
+            ) from err
 
         raw_warnings = data.get("properties", {}).get("warnings", [])
         result: list[dict[str, Any]] = []
@@ -742,7 +760,7 @@ class GeoSphereApi:
                 data = await resp.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
             raise GeoSphereApiError(
-                f"Fehler beim Abrufen der Schadstoffvorhersage: {err}"
+                f"Fehler beim Abrufen der Schadstoffvorhersage: {describe_error(err)}"
             ) from err
 
         timestamps: list[str] = data.get("timestamps", [])

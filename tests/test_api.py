@@ -6,7 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 
-from custom_components.geosphere_austria_plus.api import GeoSphereApi, GeoSphereApiError
+from custom_components.geosphere_austria_plus.api import (
+    GeoSphereApi,
+    GeoSphereApiError,
+    describe_error,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -1289,3 +1293,49 @@ class TestGetPrecipitationToday:
                 datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc),
                 datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc),
             )
+
+
+# ---------------------------------------------------------------------------
+# Fehlertexte
+# ---------------------------------------------------------------------------
+
+_DAY = datetime(2026, 12, 10, 23, tzinfo=timezone.utc)
+_NOW = _DAY + timedelta(hours=8)
+
+
+class TestErrorText:
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            ("get_stations", ()),
+            ("get_current", ("11035",)),
+            ("get_precipitation_today", ("11035", _DAY, _NOW)),
+            ("get_precipitation_today_location", (48.2, 16.37, _DAY, _NOW)),
+            ("get_forecast", (48.2, 16.37, "nwp-v2-1h-1km")),
+            ("get_warnings", (48.2, 16.37)),
+            ("get_air_quality", (48.2, 16.37)),
+        ],
+    )
+    async def test_timeout_is_named_in_the_message(self, method, args):
+        """Ein TimeoutError hat keinen Text; die Meldung endete mit „: “."""
+        resp = AsyncMock()
+        resp.__aenter__ = AsyncMock(side_effect=TimeoutError())
+        resp.__aexit__ = AsyncMock(return_value=False)
+        session = MagicMock(get=MagicMock(return_value=resp))
+        api = GeoSphereApi(session)
+
+        with pytest.raises(GeoSphereApiError, match=r": Zeitüberschreitung$"):
+            await getattr(api, method)(*args)
+        # Der DataHub antwortet zeitweise erst nach gut 30 s (#121).
+        assert session.get.call_args.kwargs["timeout"].total == 60
+
+    @pytest.mark.parametrize(
+        ("err", "expected"),
+        [
+            (aiohttp.ClientError("network failure"), "network failure"),
+            (TimeoutError(), "Zeitüberschreitung"),
+            (aiohttp.ClientError(), "ClientError"),
+        ],
+    )
+    def test_describe_error(self, err, expected):
+        assert describe_error(err) == expected
