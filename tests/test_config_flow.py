@@ -1,6 +1,11 @@
 """Tests für GeoSphereOptionsFlowHandler und GeoSphereAustriaPlusConfigFlow."""
-import pytest
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from custom_components.geosphere_austria_plus import _async_update_listener, config_flow
+from custom_components.geosphere_austria_plus.api import GeoSphereApi, GeoSphereApiError
 
 from custom_components.geosphere_austria_plus.config_flow import (
     GeoSphereOptionsFlowHandler,
@@ -15,6 +20,7 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_ENABLE_WARNINGS,
     CONF_ENABLE_AIR_QUALITY,
     CONF_ENABLE_OPEN_METEO,
+    CONF_ENABLE_PRECIPITATION_LOCATION,
 )
 
 _DEFAULT_LAT = 48.21
@@ -58,6 +64,13 @@ class _FakeOptionsFlow:
 async def _call(fake, user_input):
     """Ruft async_step_init als ungebundene Methode mit fake als self auf."""
     return await GeoSphereOptionsFlowHandler.async_step_init(fake, user_input)
+
+
+@pytest.fixture(autouse=True)
+def inca(monkeypatch):
+    fetch = AsyncMock(return_value={"has_rr": False})
+    monkeypatch.setattr(GeoSphereApi, "get_precipitation_today_location", fetch)
+    return fetch
 
 
 class TestOptionsFlowInit:
@@ -345,23 +358,137 @@ class _FakeReconfigureFlow(_FakeConfigFlow):
         self._entry.title = "Wien"
         self._entry.data = entry_data or {}
         self._entry.options = entry_options or {}
-        self._mismatch_called = False
-        self._update_args = None
+        self._entry.update_listeners = [_async_update_listener]
+        self.async_abort = MagicMock(return_value={"type": "abort"})
 
     def _get_reconfigure_entry(self):
         return self._entry
 
-    def _abort_if_unique_id_mismatch(self, reason="reconfigure_unique_id_mismatch"):
-        self._mismatch_called = True
-
-    def async_update_reload_and_abort(self, entry, data=None, title=None, options=None):
-        self._update_args = {
-            "entry": entry, "data": data, "title": title, "options": options,
-        }
-        return {"type": "abort", "reason": "reconfigure_successful"}
+    @property
+    def _update_args(self):
+        call = self.hass.config_entries.async_update_entry.call_args
+        return call.kwargs if call else None
 
     def _build_schema_with_defaults(self, entry):
         return MagicMock()
+
+
+def _submit(step, fake, data):
+    if step == "options":
+        return _call(fake, data)
+    if step == "user":
+        return _call_user(fake, data)
+    return GeoSphereAustriaPlusConfigFlow.async_step_reconfigure(fake, data)
+
+
+class TestIncaProbe:
+    @pytest.mark.parametrize("step", ["user", "options", "reconfigure"])
+    @pytest.mark.parametrize("outcome", ["inside", "empty", "error", "timeout", "unexpected"])
+    async def test_probe_keeps_choice(self, step, outcome, inca, monkeypatch):
+        if outcome == "timeout":
+            monkeypatch.setattr(config_flow, "_INCA_PROBE_TIMEOUT", 0.01)
+
+            async def stall(*args):
+                await asyncio.Event().wait()
+
+            inca.side_effect = stall
+        elif outcome == "error":
+            inca.side_effect = GeoSphereApiError("HTTP 400")
+        elif outcome == "unexpected":
+            inca.side_effect = OverflowError("invalid timestamp")
+        elif outcome == "inside":
+            inca.return_value = {"has_rr": True, "total": 1.0}
+
+        fake = _FakeOptionsFlow() if step == "options" else _FakeReconfigureFlow(stations=[])
+        data = dict(_BASE_USER_INPUT)
+        if step != "user":
+            data[CONF_ENABLE_PRECIPITATION_LOCATION] = True
+        result = await _submit(step, fake, data)
+        saved = fake._update_args if step == "reconfigure" else result
+        if step == "user":
+            assert CONF_ENABLE_PRECIPITATION_LOCATION not in saved["data"]
+        else:
+            assert saved["data"][CONF_ENABLE_PRECIPITATION_LOCATION] is True
+        if step == "reconfigure":
+            assert saved["unique_id"] == "48.21_16.37"
+        inca.assert_awaited_once()
+        lat, lon, start, end = inca.await_args.args
+        assert (lat, lon) == (_DEFAULT_LAT, _DEFAULT_LON)
+        assert start == end
+
+    async def test_external_cancellation_propagates(self, inca):
+        inca.side_effect = asyncio.CancelledError
+        with pytest.raises(asyncio.CancelledError):
+            await _call_user(_FakeConfigFlow(stations=[]), _BASE_USER_INPUT)
+
+    async def test_initial_outside_stores_false_without_station(self, inca):
+        inca.side_effect = config_flow.GeoSphereOutOfDomainError("outside")
+        fake = _FakeConfigFlow(stations=[])
+        result = await _call_user(fake, {**_BASE_USER_INPUT, CONF_STATION_ID: "11035"})
+        assert CONF_ENABLE_PRECIPITATION_LOCATION not in result["data"]
+        inca.assert_not_awaited()
+        result = await _call_user(fake, _BASE_USER_INPUT)
+        assert result["data"][CONF_ENABLE_PRECIPITATION_LOCATION] is False
+        inca.assert_awaited_once()
+
+    @pytest.mark.parametrize("step", ["options", "reconfigure"])
+    @pytest.mark.parametrize("station", ["", "11035"])
+    async def test_outside_preserves_edits_until_confirmation(self, step, station, inca, monkeypatch):
+        old = {CONF_ENABLE_PRECIPITATION_LOCATION: True, CONF_LATITUDE: 48.21, "extra": 7}
+        edits = {
+            **_BASE_USER_INPUT, CONF_NAME: "Neu", CONF_LATITUDE: 52.0, CONF_LONGITUDE: 10.0,
+            CONF_STATION_ID: station, CONF_FORECAST_MODELS: [],
+            CONF_ENABLE_PRECIPITATION_LOCATION: True,
+            CONF_ENABLE_WARNINGS: False, CONF_ENABLE_AIR_QUALITY: False,
+            CONF_ENABLE_OPEN_METEO: True, "open_meteo_forecast_days": 9,
+            "forecast_alignment": True, "reference_sensor": "sensor.outside",
+        }
+        inca.side_effect = config_flow.GeoSphereOutOfDomainError("outside")
+        if step == "options":
+            fake = _FakeOptionsFlow(options=old)
+            fake._build_schema = GeoSphereOptionsFlowHandler._build_schema.__get__(fake)
+        else:
+            fake = _FakeReconfigureFlow(entry_options=old, stations=[])
+            fake._schema_from_defaults = GeoSphereAustriaPlusConfigFlow._schema_from_defaults.__get__(fake)
+        defaults = {}
+
+        def capture(key, **kwargs):
+            defaults[key] = kwargs.get("default", kwargs.get("description", {}).get("suggested_value"))
+            return key
+
+        vol = MagicMock()
+        vol.Optional.side_effect = vol.Required.side_effect = capture
+        monkeypatch.setattr(config_flow, "vol", vol)
+        result = await _submit(step, fake, edits)
+        assert result["type"] == "form" and result["errors"] == {"base": "inca_out_of_domain"}
+        assert defaults == {**edits, CONF_ENABLE_PRECIPITATION_LOCATION: False}
+        assert inca.await_args.args[:2] == (52.0, 10.0)
+        fake.hass.config_entries.async_update_entry.assert_not_called()
+        if step == "reconfigure":
+            assert fake._update_args is None
+        result = await _submit(step, fake, defaults)
+        inca.assert_awaited_once()
+        if step == "reconfigure":
+            assert fake._update_args["options"] == {
+                **old, CONF_ENABLE_PRECIPITATION_LOCATION: False, CONF_LATITUDE: 52.0,
+            }
+            assert fake._update_args["unique_id"] == "52.0_10.0"
+            result = fake._update_args
+        assert result["data"] == {**defaults, CONF_STATION_ID: station or None}
+
+    async def test_recheck_collision_on_confirmation_without_probe(self, inca):
+        fake = _FakeReconfigureFlow(stations=[])
+        fake._schema_from_defaults = MagicMock()
+        inca.side_effect = config_flow.GeoSphereOutOfDomainError("outside")
+        step = GeoSphereAustriaPlusConfigFlow.async_step_reconfigure
+        assert (await step(fake, _BASE_USER_INPUT))["type"] == "form"
+        fake.async_set_unique_id = AsyncMock(return_value=MagicMock(entry_id="other"))
+        await step(fake, {
+            **_BASE_USER_INPUT, CONF_LATITUDE: 49, CONF_ENABLE_PRECIPITATION_LOCATION: False,
+        })
+        fake.async_abort.assert_called_once_with(reason="reconfigure_unique_id_mismatch")
+        assert fake._update_args is None
+        inca.assert_awaited_once()
 
 
 class TestReconfigureFlow:
@@ -394,8 +521,22 @@ class TestReconfigureFlow:
         assert fake._update_args is not None
         assert fake._update_args["data"][CONF_LATITUDE] == 48.21
         assert fake._update_args["data"][CONF_LONGITUDE] == 16.37
-        # Ohne gespeicherte Options bleiben sie unberührt
-        assert fake._update_args["options"] is None
+        assert fake._update_args["options"] == {}
+        fake.async_abort.assert_called_once_with(reason="reconfigure_successful")
+
+    @pytest.mark.parametrize(("changed", "listening"), [(True, True), (True, False), (False, True)])
+    async def test_only_schedule_reload_when_listener_will_not_run(self, changed, listening):
+        fake = _FakeReconfigureFlow(stations=[])
+        if not listening:
+            fake._entry.update_listeners = [MagicMock()]  # anderer Listener
+        entries = fake.hass.config_entries
+        entries.async_update_entry.return_value = changed
+        await GeoSphereAustriaPlusConfigFlow.async_step_reconfigure(fake, _BASE_USER_INPUT)
+        entries.async_update_entry.assert_called_once()
+        if changed and listening:
+            entries.async_schedule_reload.assert_not_called()
+        else:
+            entries.async_schedule_reload.assert_called_once_with(fake._entry.entry_id)
 
     async def test_submit_overrides_saved_options(self):
         """Options haben Vorrang vor Data: Reconfigure muss sie mitziehen."""
@@ -417,18 +558,18 @@ class TestReconfigureFlow:
             CONF_LATITUDE: 48.21, "enable_warnings": False, "fremd": 1,
         }
 
-    async def test_unique_id_mismatch_check_called_on_submit(self):
-        """Bei Reconfigure muss die unique_id-Kollision mit ANDEREN Einträgen
-        geprüft werden (nicht abort_if_unique_id_configured wie bei user-step)."""
-        from custom_components.geosphere_austria_plus.config_flow import (
-            GeoSphereAustriaPlusConfigFlow,
-        )
-        fake = _FakeReconfigureFlow(
-            entry_data=_BASE_USER_INPUT,
-            stations=[_VALID_STATION],
-        )
+    @pytest.mark.parametrize("other", [True, False])
+    async def test_reconfigure_only_aborts_for_another_entry(self, other, inca):
+        fake = _FakeReconfigureFlow(stations=[])
+        match = MagicMock(entry_id="other") if other else fake._entry
+        fake.async_set_unique_id = AsyncMock(return_value=match)
         await GeoSphereAustriaPlusConfigFlow.async_step_reconfigure(fake, _BASE_USER_INPUT)
-        assert fake._mismatch_called is True
+        if other:
+            fake.async_abort.assert_called_once_with(reason="reconfigure_unique_id_mismatch")
+            assert fake._update_args is None
+            inca.assert_not_awaited()
+        else:
+            assert fake._update_args["unique_id"] == "48.21_16.37"
 
     async def test_invalid_models_are_filtered_out(self):
         fake = _FakeConfigFlow(stations=[_VALID_STATION])

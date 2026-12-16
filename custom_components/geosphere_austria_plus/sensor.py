@@ -45,6 +45,7 @@ from .const import (
     AQI_BREAKPOINTS,
 )
 from .coordinator import (
+    IncaDomainMixin,
     GeoSphereCurrentCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
     GeoSphereWarningsCoordinator,
@@ -572,6 +573,12 @@ class GeoSpherePrecipitationLocationTotalSensor(GeoSpherePrecipitationTotalSenso
     """Fortlaufende Niederschlagssumme an den Koordinaten (INCA-Analyse)."""
 
     _attr_translation_key = "precipitation_total_location"
+
+    @property
+    def available(self) -> bool:
+        if isinstance(self.coordinator, IncaDomainMixin) and self.coordinator.out_of_domain:
+            return False
+        return super().available
 
     def __init__(
         self,

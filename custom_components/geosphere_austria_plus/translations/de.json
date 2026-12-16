@@ -27,6 +27,9 @@
     }
   },
   "options": {
+    "error": {
+      "inca_out_of_domain": "Der Standort liegt außerhalb des INCA-Gebiets. Der Niederschlag am Standort wurde deaktiviert. Bitte bestätige die Änderungen."
+    },
     "step": {
       "init": {
         "title": "GeoSphere Austria Plus anpassen",
@@ -55,6 +58,9 @@
     }
   },
   "config": {
+    "error": {
+      "inca_out_of_domain": "Der Standort liegt außerhalb des INCA-Gebiets. Der Niederschlag am Standort wurde deaktiviert. Bitte bestätige die Änderungen."
+    },
     "step": {
       "user": {
         "title": "GeoSphere Austria Plus einrichten",
