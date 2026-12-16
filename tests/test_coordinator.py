@@ -467,6 +467,19 @@ class TestOpenMeteoCoordinatorErrorPaths:
         coord.hass.async_call_later.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_timeout_is_named_in_the_retry_warning(self, caplog):
+        coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
+        coord._session = MagicMock()
+        coord._last_good_data = [{"datetime": "2026-11-28"}]
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily",
+            side_effect=TimeoutError(),
+        ):
+            await coord._async_update_data()
+
+        assert "Zeitüberschreitung" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_timeout_without_cache_raises_update_failed(self):
         coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
         coord._session = MagicMock()

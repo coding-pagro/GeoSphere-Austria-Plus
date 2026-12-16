@@ -21,6 +21,7 @@ from .api import (
     GeoSphereApiError,
     GeoSphereOutOfDomainError,
     PrecipitationTodayReading,
+    describe_error,
 )
 from .const import (
     DOMAIN,
@@ -246,12 +247,13 @@ class _RetryMixin:
             log(
                 "%s nicht erreichbar, letzte Daten älter als %d min, Cache "
                 "abgelaufen (Retry in %d min): %s",
-                label, int(self._max_cache_age.total_seconds() // 60), delay, err,
+                label, int(self._max_cache_age.total_seconds() // 60), delay,
+                describe_error(err),
             )
         else:
             _LOGGER.warning(
                 "%s nicht erreichbar, verwende letzte bekannte Daten (Retry in %d min): %s",
-                label, delay, err,
+                label, delay, describe_error(err),
             )
 
         # @callback ist Pflicht: ohne Markierung führt HA den Timer-Callback im
@@ -977,5 +979,5 @@ class GeoSphereOpenMeteoDailyCoordinator(_RetryMixin, DataUpdateCoordinator[list
             raise UpdateFailed(
                 translation_domain=DOMAIN,
                 translation_key="open_meteo_api_error",
-                translation_placeholders={"error": str(err)},
+                translation_placeholders={"error": describe_error(err)},
             ) from err
