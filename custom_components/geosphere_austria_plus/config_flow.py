@@ -130,7 +130,7 @@ def _format_altitude(altitude: float, ref_elevation: float | None) -> str:
     alt_rounded = round(altitude)
     if ref_elevation is None:
         return f"{alt_rounded} m"
-    diff = round(altitude - ref_elevation)
+    diff = alt_rounded - round(ref_elevation)
     if diff > 0:
         return f"{alt_rounded} m (+{diff} m)"
     if diff < 0:

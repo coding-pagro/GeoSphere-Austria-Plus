@@ -1025,6 +1025,13 @@ class TestStationOptionsDistanceAndAltitude:
         same = _station_options(stations, ref_lat=ref_lat, ref_lon=ref_lon, ref_elevation=270)
         assert same[1]["label"] == "St. Pölten Landhaus (11389) \u2013 8 km, 270 m (\u00b10 m)"
 
+        # Nachkommawerte: Differenz konsistent aus gerundeten Höhen (270 − 151 = +119)
+        frac_stations = [{**stations[0], "altitude": 270.4}]
+        frac = _station_options(
+            frac_stations, ref_lat=ref_lat, ref_lon=ref_lon, ref_elevation=150.6
+        )
+        assert frac[1]["label"] == "St. Pölten Landhaus (11389) \u2013 8 km, 270 m (+119 m)"
+
     def test_distance_below_one_km_shows_less_than_1_km(self):
         from custom_components.geosphere_austria_plus.config_flow import _station_options
 
@@ -1032,6 +1039,8 @@ class TestStationOptionsDistanceAndAltitude:
         stations = [
             {"id": "11035", "name": "Wien Hohe Warte", "lat": 48.21, "lon": 16.37, "altitude": 198},
             {"id": "11036", "name": "Wien Nah", "lat": 48.2145, "lon": 16.37, "altitude": 200},
+            # 0.0085° ≈ 0.945 km: knapp unter 1 km (muss "< 1 km" bleiben, nicht auf "1 km" runden)
+            {"id": "11038", "name": "Wien 950m", "lat": 48.2185, "lon": 16.37, "altitude": 202},
             {"id": "11037", "name": "Wien 1km", "lat": 48.219, "lon": 16.37, "altitude": 205},
         ]
         result = _station_options(stations, ref_lat=ref_lat, ref_lon=ref_lon)
@@ -1039,6 +1048,7 @@ class TestStationOptionsDistanceAndAltitude:
         assert labels == [
             "Wien Hohe Warte (11035) \u2013 < 1 km, 198 m",
             "Wien Nah (11036) \u2013 < 1 km, 200 m",
+            "Wien 950m (11038) \u2013 < 1 km, 202 m",
             "Wien 1km (11037) \u2013 1 km, 205 m",
         ]
 
@@ -1193,6 +1203,60 @@ class TestStationPickerAllFlows:
         options_home = _capture_station_options(lambda: flow._build_schema_with_defaults(entry))
         assert [o["value"] for o in options_home] == ["", "11035", "11101"]
         assert options_home[1]["label"] == "Wien (11035) \u2013 < 1 km, 200 m (+50 m)"
+
+    async def test_async_steps_wire_station_options_in_all_three_flows(self):
+        """Echte Step-Methoden (user, init, reconfigure) liefern sortierte Dropdown-Optionen."""
+        from unittest.mock import patch
+
+        async def _capture_async(coro):
+            captured: list[list[dict]] = []
+
+            def _capture_config(**kwargs):
+                if kwargs.get("mode") == config_flow.SelectSelectorMode.DROPDOWN:
+                    captured.append(kwargs["options"])
+                return MagicMock()
+
+            with patch.object(config_flow, "SelectSelectorConfig", side_effect=_capture_config):
+                result = await coro
+            assert result["type"] == "form"
+            assert len(captured) == 1
+            return captured[0]
+
+        # 1. Ersteinrichtung (async_step_user)
+        user_flow = _make_real_flow(stations=list(self._STATIONS))
+        user_flow.hass.config.latitude = 48.21
+        user_flow.hass.config.longitude = 16.37
+        user_flow.hass.config.elevation = 150
+        user_opts = await _capture_async(user_flow.async_step_user(None))
+        assert [o["value"] for o in user_opts] == ["", "11035", "11101"]
+        assert user_opts[1]["label"] == "Wien (11035) \u2013 < 1 km, 200 m (+50 m)"
+
+        # 2. Optionen (async_step_init)
+        opt_handler = GeoSphereOptionsFlowHandler()
+        opt_handler._stations = list(self._STATIONS)
+        opt_handler.hass.config.latitude = 48.21
+        opt_handler.hass.config.longitude = 16.37
+        opt_handler.hass.config.elevation = 150
+        opt_handler.config_entry.title = "Innsbruck"
+        opt_handler.config_entry.data = {CONF_LATITUDE: 47.26, CONF_LONGITUDE: 11.35}
+        opt_handler.config_entry.options = {}
+        opt_opts = await _capture_async(opt_handler.async_step_init(None))
+        assert [o["value"] for o in opt_opts] == ["", "11101", "11035"]
+        assert opt_opts[1]["label"] == "Innsbruck (11101) \u2013 < 1 km, 578 m"
+
+        # 3. Rekonfiguration (async_step_reconfigure)
+        reconf_flow = _make_real_flow(stations=list(self._STATIONS))
+        reconf_flow.hass.config.latitude = 48.21
+        reconf_flow.hass.config.longitude = 16.37
+        reconf_flow.hass.config.elevation = 150
+        entry = MagicMock()
+        entry.title = "Innsbruck"
+        entry.data = {CONF_LATITUDE: 47.26, CONF_LONGITUDE: 11.35}
+        entry.options = {}
+        reconf_flow._get_reconfigure_entry = MagicMock(return_value=entry)  # type: ignore[method-assign]
+        reconf_opts = await _capture_async(reconf_flow.async_step_reconfigure(None))
+        assert [o["value"] for o in reconf_opts] == ["", "11101", "11035"]
+        assert reconf_opts[1]["label"] == "Innsbruck (11101) \u2013 < 1 km, 578 m"
 
 
 class TestStationDescriptionTranslations:
