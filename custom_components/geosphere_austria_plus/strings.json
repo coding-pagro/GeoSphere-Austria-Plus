@@ -49,6 +49,7 @@
           "reference_sensor": "Own outdoor temperature sensor (optional)"
         },
         "data_description": {
+          "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Sorted by distance to the configured coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions.",
           "enable_precipitation_location": "Adds a sensor with the precipitation total since local midnight at the configured coordinates. Source is the GeoSphere INCA analysis (1 km grid from stations, radar and terrain), updated hourly. It is an analysis, not a measurement, and can differ from the TAWES station sensor.",
           "open_meteo_forecast_days": "Number of days (3–14) filled by Open-Meteo when the toggle above is on.",
           "forecast_alignment": "Shifts the hourly temperature forecast by the difference between the latest measurement and the model. The shift fades with lead time (about 12 h time constant). Reference: your own sensor if set and valid, otherwise the TAWES station.",
@@ -80,6 +81,7 @@
           "reference_sensor": "Own outdoor temperature sensor (optional)"
         },
         "data_description": {
+          "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Distances and altitude differences refer to Home Assistant's default home location until you save custom coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions.",
           "enable_precipitation_location": "Adds a sensor with the precipitation total since local midnight at the configured coordinates. Source is the GeoSphere INCA analysis (1 km grid from stations, radar and terrain), updated hourly. It is an analysis, not a measurement, and can differ from the TAWES station sensor.",
           "open_meteo_forecast_days": "Number of days (3–14) filled by Open-Meteo when the toggle above is on.",
           "forecast_alignment": "Shifts the hourly temperature forecast by the difference between the latest measurement and the model. The shift fades with lead time (about 12 h time constant). Reference: your own sensor if set and valid, otherwise the TAWES station.",
@@ -104,6 +106,7 @@
           "reference_sensor": "Own outdoor temperature sensor (optional)"
         },
         "data_description": {
+          "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Sorted by distance to the configured coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions.",
           "enable_precipitation_location": "Adds a sensor with the precipitation total since local midnight at the configured coordinates. Source is the GeoSphere INCA analysis (1 km grid from stations, radar and terrain), updated hourly. It is an analysis, not a measurement, and can differ from the TAWES station sensor.",
           "open_meteo_forecast_days": "Number of days (3–14) filled by Open-Meteo when the toggle above is on.",
           "forecast_alignment": "Shifts the hourly temperature forecast by the difference between the latest measurement and the model. The shift fades with lead time (about 12 h time constant). Reference: your own sensor if set and valid, otherwise the TAWES station.",

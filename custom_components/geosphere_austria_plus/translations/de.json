@@ -49,6 +49,7 @@
           "reference_sensor": "Eigener Außentemperatursensor (optional)"
         },
         "data_description": {
+          "station_id": "Optionale TAWES-Messstation für Live-Messwerte und die aktuellen Werte der Wetter-Entitäten. Sortiert nach Entfernung zu den konfigurierten Koordinaten. Eine entfernte oder auf anderer Höhe liegende Station beschreibt einen anderen Ort und kann deutlich von den Bedingungen vor Ort abweichen.",
           "enable_precipitation_location": "Legt einen Sensor mit der Niederschlagssumme seit lokaler Mitternacht an den konfigurierten Koordinaten an. Quelle ist die INCA-Analyse von GeoSphere (1-km-Raster aus Stationen, Radar und Gelände), stündlich aktualisiert. Sie ist eine Analyse, keine Messung, und kann vom Sensor der TAWES-Station abweichen.",
           "open_meteo_forecast_days": "Anzahl der Tage (3–14), auf die Open-Meteo ergänzt, wenn der Schalter oben aktiv ist.",
           "forecast_alignment": "Verschiebt die stündliche Temperaturvorhersage um den Unterschied zwischen letzter Messung und Modell. Die Verschiebung klingt mit dem Vorlauf ab (Zeitkonstante etwa 12 h). Referenz: eigener Sensor, falls gesetzt und gültig, sonst die TAWES-Station.",
@@ -80,6 +81,7 @@
           "reference_sensor": "Eigener Außentemperatursensor (optional)"
         },
         "data_description": {
+          "station_id": "Optionale TAWES-Messstation für Live-Messwerte und die aktuellen Werte der Wetter-Entitäten. Entfernungen und Höhenunterschiede beziehen sich bei der Ersteinrichtung auf den voreingestellten Home-Assistant-Heimstandort. Eine entfernte oder auf anderer Höhe liegende Station beschreibt einen anderen Ort und kann deutlich von den Bedingungen vor Ort abweichen.",
           "enable_precipitation_location": "Legt einen Sensor mit der Niederschlagssumme seit lokaler Mitternacht an den konfigurierten Koordinaten an. Quelle ist die INCA-Analyse von GeoSphere (1-km-Raster aus Stationen, Radar und Gelände), stündlich aktualisiert. Sie ist eine Analyse, keine Messung, und kann vom Sensor der TAWES-Station abweichen.",
           "open_meteo_forecast_days": "Anzahl der Tage (3–14), auf die Open-Meteo ergänzt, wenn der Schalter oben aktiv ist.",
           "forecast_alignment": "Verschiebt die stündliche Temperaturvorhersage um den Unterschied zwischen letzter Messung und Modell. Die Verschiebung klingt mit dem Vorlauf ab (Zeitkonstante etwa 12 h). Referenz: eigener Sensor, falls gesetzt und gültig, sonst die TAWES-Station.",
@@ -104,6 +106,7 @@
           "reference_sensor": "Eigener Außentemperatursensor (optional)"
         },
         "data_description": {
+          "station_id": "Optionale TAWES-Messstation für Live-Messwerte und die aktuellen Werte der Wetter-Entitäten. Sortiert nach Entfernung zu den konfigurierten Koordinaten. Eine entfernte oder auf anderer Höhe liegende Station beschreibt einen anderen Ort und kann deutlich von den Bedingungen vor Ort abweichen.",
           "enable_precipitation_location": "Legt einen Sensor mit der Niederschlagssumme seit lokaler Mitternacht an den konfigurierten Koordinaten an. Quelle ist die INCA-Analyse von GeoSphere (1-km-Raster aus Stationen, Radar und Gelände), stündlich aktualisiert. Sie ist eine Analyse, keine Messung, und kann vom Sensor der TAWES-Station abweichen.",
           "open_meteo_forecast_days": "Anzahl der Tage (3–14), auf die Open-Meteo ergänzt, wenn der Schalter oben aktiv ist.",
           "forecast_alignment": "Verschiebt die stündliche Temperaturvorhersage um den Unterschied zwischen letzter Messung und Modell. Die Verschiebung klingt mit dem Vorlauf ab (Zeitkonstante etwa 12 h). Referenz: eigener Sensor, falls gesetzt und gültig, sonst die TAWES-Station.",
