@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -61,13 +62,134 @@ _LOGGER = logging.getLogger(__name__)
 
 _NO_STATION = ""
 _INCA_PROBE_TIMEOUT = 5
+_EARTH_RADIUS_KM = 6371.0
+_HOME_MATCH_RADIUS_KM = 1.0
 
 
-def _station_options(stations: list[dict[str, Any]]) -> list[SelectOptionDict]:
-    """Stations-Dropdown-Optionen inkl. Leer-Eintrag aufbauen."""
+def _to_float(value: Any) -> float | None:
+    """Wert in endlichen float umwandeln (schließt bool, None, NaN und Inf aus)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        result = float(value)
+        return result if math.isfinite(result) else None
+    if isinstance(value, str):
+        try:
+            result = float(value)
+        except ValueError:
+            return None
+        return result if math.isfinite(result) else None
+    return None
+
+
+def _valid_coords(lat: Any, lon: Any) -> tuple[float, float] | None:
+    """Koordinatenpaar prüfen und als `(lat, lon)` liefern, sonst `None`."""
+    lat_f = _to_float(lat)
+    lon_f = _to_float(lon)
+    if lat_f is None or lon_f is None:
+        return None
+    if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+        return None
+    return (lat_f, lon_f)
+
+
+def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Großkreisentfernung zwischen zwei Koordinaten in Kilometern (Haversine)."""
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(d_phi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2) ** 2
+    )
+    return 2.0 * _EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _reference_elevation(
+    hass: HomeAssistant, ref_lat: float, ref_lon: float
+) -> float | None:
+    """HA-Heimhöhe liefern, wenn Koordinaten am Heimstandort liegen und elevation > 0."""
+    elevation = _to_float(getattr(hass.config, "elevation", None))
+    if elevation is None or elevation <= 0:
+        return None
+    ref_coords = _valid_coords(ref_lat, ref_lon)
+    home_coords = _valid_coords(
+        getattr(hass.config, "latitude", None),
+        getattr(hass.config, "longitude", None),
+    )
+    if ref_coords is None or home_coords is None:
+        return None
+    if _distance_km(ref_coords[0], ref_coords[1], home_coords[0], home_coords[1]) > _HOME_MATCH_RADIUS_KM:
+        return None
+    return elevation
+
+
+def _format_altitude(altitude: float, ref_elevation: float | None) -> str:
+    """Stationshöhe und optionale Differenz zur Referenzhöhe formatieren."""
+    alt_rounded = round(altitude)
+    if ref_elevation is None:
+        return f"{alt_rounded} m"
+    diff = round(altitude - ref_elevation)
+    if diff > 0:
+        return f"{alt_rounded} m (+{diff} m)"
+    if diff < 0:
+        return f"{alt_rounded} m (\u2212{abs(diff)} m)"
+    return f"{alt_rounded} m (\u00b10 m)"
+
+
+def _format_station_label(
+    station: dict[str, Any],
+    dist_km: float | None,
+    ref_elevation: float | None,
+) -> str:
+    """Dropdown-Label einer Station inkl. Entfernung und Höhe erzeugen."""
+    base = f"{station['name']} ({station['id']})"
+    details: list[str] = []
+    if dist_km is not None:
+        details.append("< 1 km" if dist_km < 1.0 else f"{round(dist_km)} km")
+    altitude = _to_float(station.get("altitude"))
+    if altitude is not None:
+        details.append(_format_altitude(altitude, ref_elevation))
+    if details:
+        return f"{base} \u2013 {', '.join(details)}"
+    return base
+
+
+def _station_options(
+    stations: list[dict[str, Any]],
+    ref_lat: float | None = None,
+    ref_lon: float | None = None,
+    ref_elevation: float | None = None,
+) -> list[SelectOptionDict]:
+    """Stations-Dropdown-Optionen nach Entfernung sortiert inkl. Leer-Eintrag aufbauen."""
+    ref_coords = _valid_coords(ref_lat, ref_lon)
+    elev = _to_float(ref_elevation)
+    entries: list[tuple[float | None, dict[str, Any]]] = []
+    for station in stations:
+        dist_km: float | None = None
+        if ref_coords is not None:
+            station_coords = _valid_coords(station.get("lat"), station.get("lon"))
+            if station_coords is not None:
+                dist_km = _distance_km(
+                    ref_coords[0], ref_coords[1], station_coords[0], station_coords[1]
+                )
+        entries.append((dist_km, station))
+
+    entries.sort(
+        key=lambda item: (
+            item[0] is None,
+            item[0] if item[0] is not None else 0.0,
+            item[1]["name"],
+            item[1]["id"],
+        )
+    )
     return [SelectOptionDict(value=_NO_STATION, label="— keine Station —")] + [
-        SelectOptionDict(value=s["id"], label=f"{s['name']} ({s['id']})")
-        for s in sorted(stations, key=lambda x: x["name"])
+        SelectOptionDict(
+            value=s["id"],
+            label=_format_station_label(s, dist_km, elev),
+        )
+        for dist_km, s in entries
     ]
 
 
@@ -291,7 +413,12 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
         if self._stations:
             station_field = SelectSelector(
                 SelectSelectorConfig(
-                    options=_station_options(self._stations),
+                    options=_station_options(
+                        self._stations,
+                        lat,
+                        lon,
+                        _reference_elevation(self.hass, lat, lon),
+                    ),
                     mode=SelectSelectorMode.DROPDOWN,
                 )
             )
@@ -506,7 +633,12 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._stations:
             station_field = SelectSelector(
                 SelectSelectorConfig(
-                    options=_station_options(self._stations),
+                    options=_station_options(
+                        self._stations,
+                        lat,
+                        lon,
+                        _reference_elevation(self.hass, lat, lon),
+                    ),
                     mode=SelectSelectorMode.DROPDOWN,
                 )
             )
