@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator as _B
 
 from custom_components.geosphere_austria_plus.coordinator import (
     GeoSphereCurrentCoordinator,
+    GeoSphereLocationCurrentCoordinator,
     GeoSpherePrecipitationLocationCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
     GeoSphereForecastCoordinator,
@@ -594,6 +595,7 @@ class TestCoordinatorConstructors:
 
 _ALL_COORDINATORS = (
     GeoSphereCurrentCoordinator,
+    GeoSphereLocationCurrentCoordinator,
     GeoSphereForecastCoordinator,
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
@@ -839,6 +841,7 @@ class TestCacheMaxAgePerSource:
             (lambda h: GeoSphereCurrentCoordinator(h, "11035"), CURRENT_MAX_CACHE_AGE),
             (lambda h: GeoSpherePrecipitationTodayCoordinator(h, "11035"), CURRENT_MAX_CACHE_AGE),
             (lambda h: GeoSpherePrecipitationLocationCoordinator(h, 48.2, 16.37), INCA_MAX_CACHE_AGE),
+            (lambda h: GeoSphereLocationCurrentCoordinator(h, 48.2, 16.37), INCA_MAX_CACHE_AGE),
             (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37), FORECAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37, "nowcast-v1-15min-1km"), NOWCAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereWarningsCoordinator(h, 48.2, 16.37), WARNINGS_MAX_CACHE_AGE),

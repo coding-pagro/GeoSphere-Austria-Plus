@@ -601,6 +601,7 @@ class IncaDomainMixin:
         _serving_cache: bool
 
         def async_update_listeners(self) -> None: ...
+        def _cancel_pending_retry(self) -> None: ...
 
     @property
     def out_of_domain(self) -> bool:
@@ -613,10 +614,15 @@ class IncaDomainMixin:
             raise UpdateFailed("Standort außerhalb des INCA-Gebiets")
         try:
             yield
-        except GeoSphereOutOfDomainError as err:
+        except GeoSphereApiError as err:
+            if self._out_of_domain:
+                raise UpdateFailed("Standort außerhalb des INCA-Gebiets") from err
+            if not isinstance(err, GeoSphereOutOfDomainError):
+                raise
             self._out_of_domain = True
             self.update_interval = None
             self._serving_cache = False
+            self._cancel_pending_retry()
             if self.last_update_success:
                 # HA protokolliert sonst zusätzlich einen generischen Fehler.
                 self.last_update_success = False
@@ -629,6 +635,10 @@ class IncaDomainMixin:
                 "bis zum Neuladen des Eintrags: %s", err,
             )
             raise UpdateFailed(str(err)) from err
+        # Ältere HA-Versionen (2024.11) sperren parallele Abrufe nicht: Das
+        # Ergebnis eines noch laufenden Abrufs gilt nach dem Ausschluss nicht mehr.
+        if self._out_of_domain:
+            raise UpdateFailed("Standort außerhalb des INCA-Gebiets")
 
 
 class GeoSpherePrecipitationLocationCoordinator(
@@ -684,6 +694,91 @@ class GeoSpherePrecipitationLocationCoordinator(
             "Sensor 'Niederschlag heute (Standort)' bleibt nicht verfügbar",
             self.lat, self.lon, INCA_PRECIPITATION_PARAM,
         )
+
+
+class GeoSphereLocationCurrentCoordinator(
+    IncaDomainMixin, _RetryMixin, DataUpdateCoordinator[dict[str, Any]]
+):
+    """Istwerte an den Koordinaten aus der INCA-Analyse (#113).
+
+    Liefert denselben Datensatz wie GeoSphereCurrentCoordinator (TAWES-Namen
+    und -Einheiten). Die Altersgrenze zählt ab dem Zeitstempel der Analyse,
+    nicht ab dem Abruf. Jeder Lauf endet in einem von drei Zuständen:
+
+    - frisch: Datensatz liefern und cachen
+    - veraltet: Die API hat geantwortet, aber die Analyse ist zu alt oder das
+      Zeitfenster leer. Leerer Datensatz, keine beschleunigten Retries.
+    - fehlgeschlagen: Cache bis zur Altersgrenze, danach UpdateFailed.
+    """
+
+    # Klassenattribute, weil Tests Koordinatoren ohne __init__ bauen.
+    # Zeitstempel der zuletzt empfangenen Analyse; übersteht leere und
+    # fehlgeschlagene Läufe.
+    analysis_time: datetime | None = None
+    # Warnung für die laufende Phase ohne frische Analyse schon geschrieben
+    _stale_logged: bool = False
+
+    def __init__(self, hass: HomeAssistant, lat: float, lon: float) -> None:
+        self.lat = lat
+        self.lon = lon
+        self._api = GeoSphereApi(async_get_clientsession(hass))
+        self._last_good_data: dict[str, Any] | None = None
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_location_current_{lat}_{lon}",
+            update_interval=timedelta(minutes=INCA_UPDATE_INTERVAL),
+        )
+        self._retry_init(INCA_MAX_CACHE_AGE)
+
+    def _cache_expired(self) -> bool:
+        """Alter der Analyse prüfen, nicht das des Abrufs."""
+        return (
+            self.analysis_time is None
+            or dt_util.utcnow() - self.analysis_time > self._max_cache_age
+        )
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        try:
+            with self._inca_request():
+                reading = await self._api.get_current_location(
+                    self.lat, self.lon, dt_util.utcnow()
+                )
+        except GeoSphereApiError as err:
+            cached = self._retry_on_failure("GeoSphere INCA-Analyse", err)
+            if cached is not None:
+                return cast("dict[str, Any]", cached)
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="location_current_api_error",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+        stale_reason: str | None = None
+        if reading["analysis_time"] is None:
+            stale_reason = "Antwort ohne Analyse"
+        else:
+            self.analysis_time = reading["analysis_time"]
+            if self._cache_expired():
+                stale_reason = (
+                    f"Analyse von {self.analysis_time} ist älter als "
+                    f"{int(self._max_cache_age.total_seconds() // 60)} min"
+                )
+        if stale_reason is not None:
+            if not self._stale_logged:
+                self._stale_logged = True
+                _LOGGER.warning(
+                    "INCA-Istwerte für %s, %s nicht verfügbar: %s",
+                    self.lat, self.lon, stale_reason,
+                )
+            # None statt des leeren Datensatzes: _retry_on_failure hielte ihn
+            # sonst für gute Daten und plante beschleunigte Retries.
+            self._retry_on_success(None)
+            return {}
+
+        self._stale_logged = False
+        self._retry_on_success(reading["record"])
+        return reading["record"]
 
 
 # Marker: Stationsreihe wurde in diesem Lauf noch nicht abgerufen

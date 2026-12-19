@@ -13,7 +13,11 @@ import aiohttp
 
 from .const import (
     API_BASE,
+    INCA_CURRENT_PARAMS,
+    INCA_CURRENT_WINDOW_HOURS,
+    INCA_HUMIDITY_MAX,
     INCA_QUERY_LEAD_HOURS,
+    INCA_RADIATION_MIN,
     INCA_PRECIPITATION_PARAM,
     INCA_RESOURCE,
     TAWES_RESOURCE,
@@ -31,6 +35,7 @@ from .const import (
     CHEM_RESOURCE,
     CHEM_PARAMS,
 )
+from .wind import wind_direction_from_uv, wind_speed_from_uv
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,6 +85,66 @@ class PrecipitationTodayReading(TypedDict):
     previous_total: NotRequired[float | None]
     previous_last_valid_ts: NotRequired[datetime | None]
     previous_complete: NotRequired[bool]
+
+
+class LocationCurrentReading(TypedDict):
+    """Istwerte an einem Punkt aus der INCA-Analyse (#113).
+
+    `record` verwendet die TAWES-Namen und -Einheiten (TL, RF, TP, FF, DD, PRED,
+    GLOW), damit dieselben Sensoren ihn lesen können. Alle Werte stammen aus der
+    Stunde `analysis_time`. Ohne Daten ist `record` leer und `analysis_time` None.
+    """
+
+    analysis_time: datetime | None
+    record: dict[str, Any]
+
+
+def _finite_at(series: Any, index: int) -> float | None:
+    """Wert einer INCA-Parameterreihe, None wenn er fehlt oder keine endliche Zahl ist."""
+    values = series.get("data") if isinstance(series, dict) else None
+    if not isinstance(values, list) or index >= len(values):
+        return None
+    value = values[index]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _round1(value: float | None) -> float | None:
+    # + 0.0 macht aus -0.0 eine 0.0
+    return None if value is None else round(value, 1) + 0.0
+
+
+def _inca_current_record(parameters: dict[str, Any], index: int) -> dict[str, Any]:
+    """INCA-Werte einer Stunde in Namen und Einheiten der TAWES-Istwerte umrechnen."""
+    humidity = _finite_at(parameters.get("2r"), index)
+    if humidity is not None and not 0 <= humidity <= INCA_HUMIDITY_MAX:
+        humidity = None
+    radiation = _finite_at(parameters.get("ssrd"), index)
+    if radiation is not None and radiation < INCA_RADIATION_MIN:
+        radiation = None
+    pressure = _finite_at(parameters.get("msl"), index)
+
+    speed: float | None = None
+    direction: int | None = None
+    u = _finite_at(parameters.get("10u"), index)
+    v = _finite_at(parameters.get("10v"), index)
+    if u is not None and v is not None:
+        speed = wind_speed_from_uv(u, v)
+        if not math.isfinite(speed):
+            speed = None
+        if u or v:
+            direction = round(wind_direction_from_uv(u, v)) % 360
+
+    return {
+        "TL": _round1(_finite_at(parameters.get("2t"), index)),
+        "RF": None if humidity is None else min(round(humidity), 100),
+        "TP": _round1(_finite_at(parameters.get("2d"), index)),
+        "FF": _round1(speed),
+        "DD": direction,
+        "PRED": _round1(None if pressure is None else pressure / 100.0),
+        "GLOW": None if radiation is None else max(round(radiation), 0),
+    }
 
 
 class GeoSphereApi:
@@ -318,6 +383,93 @@ class GeoSphereApi:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der INCA-Niederschlagssumme: {describe_error(err)}"
             ) from err
+
+    async def get_current_location(
+        self, lat: float, lon: float, now: datetime
+    ) -> LocationCurrentReading:
+        """Neueste INCA-Analyse an einem Punkt als Istwert-Datensatz (#113).
+
+        Ein leeres Zeitfenster ist kein Fehler, sondern ein leerer Datensatz.
+        Ob die Analyse zu alt ist, entscheidet der Koordinator.
+        """
+        end_utc = now.astimezone(timezone.utc)
+        start_utc = end_utc - timedelta(hours=INCA_CURRENT_WINDOW_HOURS)
+        url = (
+            f"{API_BASE}/timeseries/historical/{INCA_RESOURCE}"
+            f"?parameters={INCA_CURRENT_PARAMS}"
+            f"&lat_lon={lat},{lon}"
+            f"&start={start_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            f"&end={end_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+            f"&output_format=geojson"
+        )
+        try:
+            async with self._session.get(url, timeout=TIMEOUT) as resp:
+                if resp.status == 400:
+                    body = await resp.json(content_type=None)
+                    detail = body.get("detail", "") if isinstance(body, dict) else ""
+                    _check_inca_bounds(detail)
+                    raise GeoSphereApiError(
+                        f"Fehler beim Abrufen der INCA-Istwerte: HTTP 400 – {detail}"
+                    )
+                resp.raise_for_status()
+                data = await resp.json(content_type=None)
+            return self._parse_current_location(data, start_utc, end_utc)
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            LookupError,
+            OverflowError,
+        ) as err:
+            raise GeoSphereApiError(
+                f"Fehler beim Abrufen der INCA-Istwerte: {describe_error(err)}"
+            ) from err
+
+    @staticmethod
+    def _parse_current_location(
+        data: Any, start_utc: datetime, end_utc: datetime
+    ) -> LocationCurrentReading:
+        """Neueste Stunde mit gültiger Temperatur wählen und umrechnen.
+
+        Alle Werte stammen aus dieser einen Stunde. Eine Antwort ohne die
+        erwartete Struktur wirft, damit sie nicht als leeres Fenster gilt.
+        """
+        timestamps, features = data["timestamps"], data["features"]
+        if not isinstance(timestamps, list) or not isinstance(features, list):
+            raise TypeError("unerwartetes Antwortformat")
+        empty: LocationCurrentReading = {"analysis_time": None, "record": {}}
+        if not timestamps:
+            return empty
+        parameters = features[0]["properties"]["parameters"]
+        temperature = parameters["2t"]
+        if not isinstance(temperature["data"], list):
+            raise TypeError("unerwartetes Antwortformat")
+
+        readable = False
+        newest: tuple[datetime, int] | None = None
+        for index, ts_str in enumerate(timestamps):
+            try:
+                ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                ts = ts.astimezone(timezone.utc)
+            except (ValueError, TypeError, AttributeError, OverflowError):
+                continue
+            readable = True
+            if not start_utc <= ts <= end_utc or _finite_at(temperature, index) is None:
+                continue
+            if newest is None or ts > newest[0]:
+                newest = (ts, index)
+        if not readable:
+            raise ValueError("keine lesbaren Zeitstempel")
+        if newest is None:
+            return empty
+        return {
+            "analysis_time": newest[0],
+            "record": _inca_current_record(parameters, newest[1]),
+        }
 
     @staticmethod
     def _previous_start_utc(
