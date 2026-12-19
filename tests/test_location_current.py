@@ -447,6 +447,39 @@ class TestCoordinator:
             await _run(coord, _reading(H11))
         coord._api.get_current_location.assert_not_awaited()
 
+    @pytest.mark.parametrize("late", [
+        _reading(H11), DOWN, GeoSphereOutOfDomainError("outside"),
+    ])
+    async def test_late_parallel_result_is_dropped_after_out_of_domain(self, caplog, late):
+        """Ältere HA-Versionen (2024.11) sperren parallele Abrufe nicht."""
+        coord = _make_coordinator()
+        await _run(coord, _reading(H11))
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(*_args):
+            started.set()
+            await release.wait()
+            if isinstance(late, Exception):
+                raise late
+            return late
+
+        with patch("homeassistant.util.dt.utcnow", return_value=NOW):
+            coord._api.get_current_location = slow
+            running = asyncio.create_task(coord._async_update_data())
+            await started.wait()
+            coord._api.get_current_location = AsyncMock(
+                side_effect=GeoSphereOutOfDomainError("outside")
+            )
+            with caplog.at_level(logging.WARNING):
+                with pytest.raises(_UpdateFailed):
+                    await coord._async_update_data()
+                release.set()
+                with pytest.raises(_UpdateFailed):
+                    await running
+        coord.hass.async_call_later.assert_not_called()
+        assert coord._serving_cache is False
+        assert len(_warnings(caplog)) == 1
+
 
 # ---------------------------------------------------------------------------
 # Sensorklasse mit dem INCA-Koordinator

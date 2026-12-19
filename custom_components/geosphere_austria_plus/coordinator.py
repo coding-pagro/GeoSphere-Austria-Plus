@@ -614,7 +614,11 @@ class IncaDomainMixin:
             raise UpdateFailed("Standort außerhalb des INCA-Gebiets")
         try:
             yield
-        except GeoSphereOutOfDomainError as err:
+        except GeoSphereApiError as err:
+            if self._out_of_domain:
+                raise UpdateFailed("Standort außerhalb des INCA-Gebiets") from err
+            if not isinstance(err, GeoSphereOutOfDomainError):
+                raise
             self._out_of_domain = True
             self.update_interval = None
             self._serving_cache = False
@@ -631,6 +635,10 @@ class IncaDomainMixin:
                 "bis zum Neuladen des Eintrags: %s", err,
             )
             raise UpdateFailed(str(err)) from err
+        # Ältere HA-Versionen (2024.11) sperren parallele Abrufe nicht: Das
+        # Ergebnis eines noch laufenden Abrufs gilt nach dem Ausschluss nicht mehr.
+        if self._out_of_domain:
+            raise UpdateFailed("Standort außerhalb des INCA-Gebiets")
 
 
 class GeoSpherePrecipitationLocationCoordinator(
