@@ -30,7 +30,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 | `__init__.py` | Sets up up to 7 coordinator kinds, registers weather/sensor entities, handles v1 → v2 config migration, reset/alignment listeners. |
 | `api.py` | Async aiohttp client for GeoSphere DataHub + warnings; NWP/Ensemble/Nowcast parameter normalisation and 400-error parameter fallback. |
 | `open_meteo_api.py` | Optional Open-Meteo fallback/tail forecast client. |
-| `coordinator.py` | Seven `DataUpdateCoordinator` subclasses + `_RetryMixin` (cache, max cache age, Fibonacci backoff). |
+| `coordinator.py` | Eight `DataUpdateCoordinator` subclasses + `_RetryMixin` (cache, max cache age, Fibonacci backoff). |
 | `weather.py` | `GeoSphereWeatherEntity`: current condition logic, hourly/daily forecasts, typed forecast extras (`solar_irradiance`, `snow_altitude`, `cape`). |
 | `sensor.py` | 13 TAWES sensors (gust = `FFX`, snow depth = `SCHNEE` — `FX`/`SH` do not exist), daily precipitation (TAWES & INCA), air quality + AQI, warnings. |
 | `config_flow.py` | Config, options, and reconfigure UI flows; station validation. |
@@ -38,6 +38,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 | `precipitation_phase.py` | Pure (HA-free) wet-bulb temperature and snow/sleet/rain thresholds. |
 | `precipitation_total.py` | Pure (HA-free) booking logic of the running precipitation total (`#116`). |
 | `daily_window.py` | Pure 6–21 h local-solar window helper shared by GeoSphere and Open-Meteo daily aggregation. |
+| `wind.py` | Pure (HA-free) wind speed and direction from u/v components. |
 | `forecast_alignment.py` | Pure (HA-free) experimental temperature alignment helpers (`#92`). |
 | `diagnostics.py`, `system_health.py` | HA diagnostics (incl. `alignment_diagnostics()`) and system health reporting. |
 
@@ -58,6 +59,8 @@ Outside the integration, at the repository root:
 - `test_precipitation_phase.py` — wet-bulb temperature and phase thresholds.
 - `test_precipitation_total.py` — running total: booking, baseline, stored state, `day_sums`, total sensors.
 - `test_precipitation_location.py` — INCA daily total at the coordinates: request/summing, freshness, sensor, switch default, config/options schemas.
+- `test_location_current.py` — INCA current values at the coordinates (#113): request/conversion, coordinator states, shared sensor class.
+- `test_wind.py` — wind speed and direction from u/v.
 - `test_forecast_alignment.py` — alignment helpers, reference selection, decay, throttled push, station-point forecast, options, diagnostics.
 - `test_daily_window.py` — 6–21 h local-solar window.
 - `test_open_meteo_api.py` — Open-Meteo daily client (`fetch_open_meteo_daily`).

@@ -1,4 +1,6 @@
 """Tests for GeoSphereWeatherEntity – condition derivation and forecast building."""
+import math
+
 import pytest
 from datetime import date, datetime, timezone, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1556,6 +1558,64 @@ class TestDailyForecastWindGust:
 
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].native_wind_speed is None
+
+
+class TestWindFromVector:
+    """Alle Stellen, die Wind aus u10m/v10m ableiten, samt ihrer eigenen Regel
+    für Windstille und fehlende Komponenten (Umstellung auf wind.py, #113)."""
+
+    SPEED = math.sqrt(0.23**2 + 2.64**2)
+    BEARING = (math.degrees(math.atan2(0.23, 2.64)) + 180) % 360
+
+    def test_current_values(self, entity, forecast_coord):
+        forecast_coord.data = [_future_entry(u10m=0.23, v10m=2.64)]
+        assert entity.native_wind_speed == self.SPEED
+        assert entity.wind_bearing == self.BEARING
+
+    @pytest.mark.parametrize("calm", [0.0, None])
+    def test_current_values_are_none_at_calm(self, entity, forecast_coord, calm):
+        forecast_coord.data = [_future_entry(u10m=calm, v10m=calm)]
+        assert entity.native_wind_speed is None
+        assert entity.wind_bearing is None
+
+    def test_current_values_with_one_component(self, entity, forecast_coord):
+        forecast_coord.data = [_future_entry(u10m=None, v10m=-3.0)]
+        assert entity.native_wind_speed == 3.0
+        assert entity.wind_bearing == 0.0
+
+    @pytest.mark.parametrize(("v10m", "condition"), [(9.9, "sunny"), (-10.1, "windy")])
+    def test_condition(self, entity, forecast_coord, sun_high, v10m, condition):
+        forecast_coord.data = [_future_entry(u10m=0.0, v10m=v10m)]
+        with patch.object(entity, "_is_daytime", return_value=True):
+            assert entity.condition == condition
+
+    def test_hourly_row(self, entity, forecast_coord):
+        forecast_coord.data = [_future_entry(u10m=0.23, v10m=2.64)]
+        row = entity._build_hourly_forecasts()[0]
+        assert row.native_wind_speed == self.SPEED
+        assert row.wind_bearing == self.BEARING
+
+    @pytest.mark.parametrize("calm", [0.0, None])
+    def test_hourly_row_at_calm(self, entity, forecast_coord, calm):
+        forecast_coord.data = [_future_entry(u10m=calm, v10m=calm)]
+        row = entity._build_hourly_forecasts()[0]
+        assert (row.native_wind_speed, row.wind_bearing) == (0.0, 180.0)
+
+    @pytest.mark.parametrize(("vectors", "expected"), [
+        ([(0.23, 2.64), (1.0, 1.0)], SPEED),       # Tagesmaximum
+        ([(None, -3.0), (None, None)], 3.0),       # einseitig bzw. ganz fehlend
+        ([(0.0, 0.0), (None, None)], 0.0),         # Windstille ist ein Wert
+        ([(None, None), (None, None)], None),
+    ])
+    def test_daily_row(self, entity, forecast_coord, vectors, expected):
+        noon = datetime.now(timezone.utc).replace(
+            hour=11, minute=0, second=0, microsecond=0
+        ) + timedelta(days=1)
+        forecast_coord.data = [
+            _future_entry(datetime=(noon + timedelta(hours=i)).isoformat(), u10m=u, v10m=v)
+            for i, (u, v) in enumerate(vectors)
+        ]
+        assert entity._build_daily_forecasts()[0].native_wind_speed == expected
 
 
 # ---------------------------------------------------------------------------

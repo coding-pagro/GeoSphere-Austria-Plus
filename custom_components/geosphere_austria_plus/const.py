@@ -128,6 +128,16 @@ INCA_PRECIPITATION_PARAM = "tp"
 # Daten soll keine Fehlerantwort auslösen. Gezählt wird erst ab Mitternacht.
 INCA_QUERY_LEAD_HOURS = 3
 
+# Istwerte an den Koordinaten aus der INCA-Analyse (#113). Das Abfragefenster
+# reicht über INCA_MAX_CACHE_AGE hinaus.
+INCA_CURRENT_PARAMS = "2t,2r,2d,10u,10v,msl,ssrd"
+INCA_CURRENT_WINDOW_HOURS = 4
+# 2r kommt in Prozent, obwohl /metadata die Einheit 1 nennt. Leicht über 100
+# (Nebel) gilt als 100, darüber als ungültig.
+INCA_HUMIDITY_MAX = 105.0
+# Leicht negative Globalstrahlung gilt als 0, darunter als ungültig (vorläufig, #111).
+INCA_RADIATION_MIN = -5.0
+
 
 def precipitation_location_enabled(configured: bool | None, station_id: str | None) -> bool:
     """Wirksamer Wert des Schalters „Niederschlag heute (Standort)“.

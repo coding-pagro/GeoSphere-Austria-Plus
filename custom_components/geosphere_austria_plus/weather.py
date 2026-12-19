@@ -64,6 +64,7 @@ from .forecast_alignment import (
     temperature_series,
 )
 from .precipitation_phase import phase_from_wet_bulb, wet_bulb_temperature
+from .wind import wind_direction_from_uv, wind_speed_from_uv
 from .coordinator import (
     GeoSphereCurrentCoordinator,
     GeoSphereForecastCoordinator,
@@ -486,7 +487,7 @@ class GeoSphereWeatherEntity(
         u10 = entry.get("u10m") or 0.0
         v10 = entry.get("v10m") or 0.0
         if u10 or v10:
-            return (math.degrees(math.atan2(u10, v10)) + 180) % 360
+            return wind_direction_from_uv(u10, v10)
         return None
 
     @property
@@ -503,7 +504,7 @@ class GeoSphereWeatherEntity(
         u10 = entry.get("u10m") or 0.0
         v10 = entry.get("v10m") or 0.0
         if u10 or v10:
-            return math.sqrt(u10**2 + v10**2)
+            return wind_speed_from_uv(u10, v10)
         return None
 
     @property
@@ -664,7 +665,7 @@ class GeoSphereWeatherEntity(
             tcc = entry.get("tcc")
             u10 = entry.get("u10m") or 0.0
             v10 = entry.get("v10m") or 0.0
-            wind_speed = math.sqrt(u10**2 + v10**2)
+            wind_speed = wind_speed_from_uv(u10, v10)
             is_day = self._is_daytime()
             sy = entry.get("sy") if is_nwp else None
             return _with_freezing_rain(
@@ -923,8 +924,8 @@ class GeoSphereWeatherEntity(
             # Nowcast never provides tcc; resolve from NWP/TAWES blend when available.
             if tcc is None and nowcast_tcc_ctx is not None:
                 tcc = self._resolve_tcc_with_context(dt, nowcast_tcc_ctx, now)
-            wind_speed = math.sqrt(u10**2 + v10**2)
-            wind_bearing = (math.degrees(math.atan2(u10, v10)) + 180) % 360
+            wind_speed = wind_speed_from_uv(u10, v10)
+            wind_bearing = wind_direction_from_uv(u10, v10)
 
             is_day = self._is_dt_daytime(dt + self._row_midpoint)
             # sy (symbol code) is only present in NWP model output.
@@ -1028,7 +1029,7 @@ class GeoSphereWeatherEntity(
             snow_total = sum(max(0.0, s) for s in snow_list)
             tcc_avg = sum(tcc_list) / len(tcc_list) if tcc_list else None
             wind_speeds = [
-                math.sqrt((e.get("u10m") or 0.0)**2 + (e.get("v10m") or 0.0)**2)
+                wind_speed_from_uv(e.get("u10m") or 0.0, e.get("v10m") or 0.0)
                 for e in entries
                 if e.get("u10m") is not None or e.get("v10m") is not None
             ]

@@ -143,6 +143,9 @@
     "precipitation_location_api_error": {
       "message": "GeoSphere INCA daily precipitation API error: {error}"
     },
+    "location_current_api_error": {
+      "message": "GeoSphere INCA current values API error: {error}"
+    },
     "forecast_api_error": {
       "message": "GeoSphere forecast API error for model {model}: {error}"
     },

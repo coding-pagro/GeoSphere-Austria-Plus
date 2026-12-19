@@ -28,7 +28,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -46,7 +46,6 @@ from .const import (
 )
 from .coordinator import (
     IncaDomainMixin,
-    GeoSphereCurrentCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
@@ -332,8 +331,12 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class TawesSensor(CoordinatorEntity[GeoSphereCurrentCoordinator], SensorEntity):
-    """Einzelner TAWES-Messwert als HA-Sensor."""
+class TawesSensor(CoordinatorEntity[DataUpdateCoordinator[dict[str, Any]]], SensorEntity):
+    """Einzelner Istwert als HA-Sensor.
+
+    Der Koordinator liefert ein flaches Dict mit TAWES-Parameternamen: die
+    Messwerte der Station oder die INCA-Analyse an den Koordinaten (#113).
+    """
 
     _attr_has_entity_name = True
     _attr_attribution = ATTRIBUTION
@@ -342,7 +345,7 @@ class TawesSensor(CoordinatorEntity[GeoSphereCurrentCoordinator], SensorEntity):
 
     def __init__(
         self,
-        coordinator: GeoSphereCurrentCoordinator,
+        coordinator: DataUpdateCoordinator[dict[str, Any]],
         description: TawesSensorDescription,
         entry_id: str,
         location_name: str,
@@ -354,10 +357,11 @@ class TawesSensor(CoordinatorEntity[GeoSphereCurrentCoordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Return False when the station does not provide this parameter at all.
+        """Return False when the source does not provide this parameter at all.
 
         Distinguishes two cases:
-        - param key absent from coordinator.data → station has no sensor for it →
+        - param key absent from coordinator.data → station has no sensor for it,
+          or the INCA record is empty because the analysis is too old →
           entity shows as 'unavailable' (Nicht verfügbar)
         - param key present but value is None → sensor exists but had a null reading →
           entity shows as 'unknown' (Unbekannt)
