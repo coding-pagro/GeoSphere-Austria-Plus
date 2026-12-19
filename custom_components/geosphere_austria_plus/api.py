@@ -436,17 +436,18 @@ class GeoSphereApi:
         Alle Werte stammen aus dieser einen Stunde. Eine Antwort ohne die
         erwartete Struktur wirft, damit sie nicht als leeres Fenster gilt.
         """
-        timestamps = data["timestamps"]
-        if not isinstance(timestamps, list):
+        timestamps, features = data["timestamps"], data["features"]
+        if not isinstance(timestamps, list) or not isinstance(features, list):
             raise TypeError("unerwartetes Antwortformat")
         empty: LocationCurrentReading = {"analysis_time": None, "record": {}}
         if not timestamps:
             return empty
-        parameters = data["features"][0]["properties"]["parameters"]
+        parameters = features[0]["properties"]["parameters"]
         temperature = parameters["2t"]
         if not isinstance(temperature["data"], list):
             raise TypeError("unerwartetes Antwortformat")
 
+        readable = False
         newest: tuple[datetime, int] | None = None
         for index, ts_str in enumerate(timestamps):
             try:
@@ -456,10 +457,13 @@ class GeoSphereApi:
                 ts = ts.astimezone(timezone.utc)
             except (ValueError, TypeError, AttributeError, OverflowError):
                 continue
+            readable = True
             if not start_utc <= ts <= end_utc or _finite_at(temperature, index) is None:
                 continue
             if newest is None or ts > newest[0]:
                 newest = (ts, index)
+        if not readable:
+            raise ValueError("keine lesbaren Zeitstempel")
         if newest is None:
             return empty
         return {

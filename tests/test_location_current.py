@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -122,6 +123,8 @@ class TestRequest:
     @pytest.mark.parametrize("payload", [
         [],
         {},
+        {"timestamps": []},
+        {"timestamps": [], "features": None},
         {"timestamps": None, "features": []},
         {"timestamps": "2026-12-19T11:00+00:00", "features": []},
         {"timestamps": ["2026-12-19T11:00+00:00"]},
@@ -187,6 +190,11 @@ class TestHourSelection:
         ))
         assert result["analysis_time"] == H10
 
+    async def test_only_unreadable_timestamps_are_an_error(self):
+        """Ein geändertes Zeitformat ist kein leeres Fenster."""
+        with pytest.raises(GeoSphereApiError):
+            await _fetch(_payload(["kaputt", None, 5]))
+
     @pytest.mark.parametrize("stamp", [
         "2026-12-19T11:00", "2026-12-19T11:00:00Z", "2026-12-19T12:00+01:00",
     ])
@@ -215,6 +223,7 @@ class TestConversion:
     async def test_pressure_and_temperatures(self):
         record = await _record(**{"2t": -0.04, "2d": -3.26, "msl": 101325.0})
         assert (record["TL"], record["TP"], record["PRED"]) == (0.0, -3.3, 1013.2)
+        assert math.copysign(1.0, record["TL"]) == 1.0  # 0.0, nicht -0.0
 
     @pytest.mark.parametrize(("u", "v", "speed", "direction"), [
         (0.0, 0.0, 0.0, None),            # Windstille
@@ -338,6 +347,17 @@ class TestCoordinator:
         await _run(coord, _reading(H11))
         assert await _run(coord, EMPTY) == {}
         assert coord.analysis_time == H11
+
+    @pytest.mark.parametrize(("reading", "reason"), [
+        (EMPTY, "Antwort ohne Analyse"),
+        (_reading(H9), "Analyse von 2026-12-19 09:00:00+00:00 ist älter als 180 min"),
+    ])
+    async def test_warning_names_the_reason(self, caplog, reading, reason):
+        coord = _make_coordinator()
+        await _run(coord, _reading(H11))
+        with caplog.at_level(logging.WARNING):
+            await _run(coord, reading, H9 + LIMIT + timedelta(minutes=1))
+        assert [reason in r.getMessage() for r in _warnings(caplog)] == [True]
 
     async def test_one_warning_per_stale_period(self, caplog):
         coord = _make_coordinator()

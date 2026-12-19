@@ -746,17 +746,22 @@ class GeoSphereLocationCurrentCoordinator(
                 translation_placeholders={"error": str(err)},
             ) from err
 
-        if reading["analysis_time"] is not None:
+        stale_reason: str | None = None
+        if reading["analysis_time"] is None:
+            stale_reason = "Antwort ohne Analyse"
+        else:
             self.analysis_time = reading["analysis_time"]
-        if reading["analysis_time"] is None or self._cache_expired():
+            if self._cache_expired():
+                stale_reason = (
+                    f"Analyse von {self.analysis_time} ist älter als "
+                    f"{int(self._max_cache_age.total_seconds() // 60)} min"
+                )
+        if stale_reason is not None:
             if not self._stale_logged:
                 self._stale_logged = True
                 _LOGGER.warning(
-                    "INCA-Analyse für %s, %s: keine Stunde innerhalb der letzten "
-                    "%d min (letzte Analyse: %s), Istwerte am Standort nicht verfügbar",
-                    self.lat, self.lon,
-                    int(self._max_cache_age.total_seconds() // 60),
-                    self.analysis_time,
+                    "INCA-Istwerte für %s, %s nicht verfügbar: %s",
+                    self.lat, self.lon, stale_reason,
                 )
             # None statt des leeren Datensatzes: _retry_on_failure hielte ihn
             # sonst für gute Daten und plante beschleunigte Retries.
