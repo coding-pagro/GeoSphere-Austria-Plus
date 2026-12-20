@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gzip
 import importlib.util
+import io
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -59,7 +60,7 @@ def _m(minutes: int) -> datetime:
 def _fake_fetch(fail: str | None = None) -> Any:
     urls: list[str] = []
 
-    def fetch(url: str, tries: int = 4) -> dict[str, Any]:
+    def fetch(url: str, tries: int = 4, deadline: float = 0.0) -> dict[str, Any]:
         urls.append(url)
         if fail and fail in url:
             raise TimeoutError("boom")
@@ -105,7 +106,7 @@ def test_collect_writes_version_6(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 
 def test_metadata_without_end_time_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(logger, "fetch", lambda _url, _tries=4: {"end_time": None})
+    monkeypatch.setattr(logger, "fetch", lambda _url, _tries=4, _deadline=0.0: {"end_time": None})
     with pytest.raises(ValueError, match="end_time"):
         logger.fetch_inca_meta()
 
@@ -118,6 +119,81 @@ def test_failed_extra_request_keeps_the_rest(
     assert run[key] is None
     assert len(run["errors"]) == 1
     assert all(run[k] for k in ("nowcast", "nwp", "obs", "inca"))
+
+
+class _Clock:
+    """Ersetzt ``time`` im Logger: Schlafen und haengende Abfragen stellen nur die Uhr vor."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _hang(monkeypatch: pytest.MonkeyPatch, hangs: Any) -> tuple[_Clock, list[tuple[str, float]]]:
+    clock, calls = _Clock(), []
+    answer = _fake_fetch()
+
+    def urlopen(req: Any, timeout: float) -> Any:
+        calls.append((req.full_url, timeout))
+        if hangs(req.full_url):
+            clock.now += timeout
+            raise TimeoutError("The read operation timed out")
+        return io.BytesIO(json.dumps(answer(req.full_url)).encode())
+
+    monkeypatch.setattr(logger, "time", clock)
+    monkeypatch.setattr(logger.urllib.request, "urlopen", urlopen)
+    return clock, calls
+
+
+def _collect_with_clock(tmp_path: Path) -> tuple[int, list[Path]]:
+    stations = tmp_path / "in.json"
+    stations.write_text(json.dumps(STATIONS), "utf-8")
+    code = logger.collect(tmp_path / "data", stations)
+    return code, list((tmp_path / "data").rglob("run_*.json.gz"))
+
+
+def test_hanging_api_stays_within_the_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, calls = _hang(monkeypatch, lambda _url: True)
+    code, files = _collect_with_clock(tmp_path)
+    assert code == 1 and len(files) == 1
+    assert clock.now - 1000 <= logger.BUDGET_S
+    # Jede der 6 Abfragen bekommt mindestens einen Versuch mit vollem Zeitlimit.
+    assert len({url for url, timeout in calls if timeout == logger.TIMEOUT_S}) == 6
+
+
+def test_three_hanging_requests_keep_the_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # So gingen am 14., 16. und 20.12.2026 ganze Laeufe am Zeitlimit des Workflows verloren.
+    clock, _ = _hang(monkeypatch, lambda url: any(x in url for x in ("nowcast", "nwp", "tawes")))
+    code, (path,) = _collect_with_clock(tmp_path)
+    run = json.loads(gzip.decompress(path.read_bytes()))
+    assert code == 0 and len(run["errors"]) == 3
+    assert run["ensemble"] and run["inca"] and run["inca_meta"]
+    assert clock.now - 1000 <= logger.BUDGET_S
+
+
+def test_single_hanging_request_keeps_all_tries(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, calls = _hang(monkeypatch, lambda _url: True)
+    with pytest.raises(TimeoutError):
+        logger.fetch("https://example.test/x?parameters=a", deadline=clock.now + 535)
+    assert len(calls) == 4
+
+
+def test_client_error_is_not_repeated(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def urlopen(req: Any, timeout: float) -> Any:
+        calls.append(timeout)
+        raise logger.urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, None)
+
+    monkeypatch.setattr(logger.urllib.request, "urlopen", urlopen)
+    with pytest.raises(logger.urllib.error.HTTPError):
+        logger.fetch("https://example.test/x")
+    assert len(calls) == 1
 
 
 # ---------------------------------------------------------------------------

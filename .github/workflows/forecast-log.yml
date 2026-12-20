@@ -24,7 +24,8 @@ jobs:
   collect:
     name: Prognosen und Messungen sichern
     runs-on: ubuntu-latest
-    # Haengen mehrere Abfragen gleichzeitig, brauchen die Wiederholungen ueber 10 Minuten.
+    # Das Sammeln begrenzt sich selbst auf etwa 10 Minuten (BUDGET_S in forecast_log.py), der Rest
+    # ist Reserve fuer git. Kuerzer wuerde ein langsamer Lauf ohne Datei abgebrochen.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -37,9 +38,23 @@ jobs:
         run: |
           git config user.name "forecast-log[bot]"
           git config user.email "forecast-log@users.noreply.github.com"
-          if git ls-remote --exit-code --heads origin forecast-data >/dev/null 2>&1; then
-            git fetch --depth=1 origin forecast-data
+          # Nur Code 2 heisst "Branch fehlt". Jeder andere Fehler (z. B. Netzwerk) darf ihn nicht neu
+          # anlegen: Der Lauf vom 18.12.2026, 21:13 UTC ging so verloren.
+          code=0
+          for wait in 5 15 0; do
+            code=0
+            timeout 45 git ls-remote --exit-code --heads origin forecast-data >/dev/null || code=$?
+            if [ "$code" -eq 0 ] || [ "$code" -eq 2 ]; then break; fi
+            echo "::warning::git ls-remote fehlgeschlagen (Code $code)"
+            sleep "$wait"
+          done
+          if [ "$code" -eq 0 ]; then
+            timeout 45 git fetch --depth=1 origin forecast-data \
+              || { sleep 5; timeout 45 git fetch --depth=1 origin forecast-data; }
             git worktree add -B forecast-data data FETCH_HEAD
+          elif [ "$code" -ne 2 ]; then
+            echo "::error::Branch forecast-data nicht erreichbar"
+            exit 1
           else
             git worktree add --detach data
             git -C data checkout --orphan forecast-data
@@ -49,7 +64,7 @@ jobs:
       - name: Sammeln
         # Beendet sich nur dann mit Fehler, wenn gar nichts gesammelt werden konnte
         # (z. B. dauerhaftes Rate-Limit). Teilausfaelle erscheinen als Warnung.
-        run: python tools/forecast_log/forecast_log.py collect --data-dir data
+        run: python -u tools/forecast_log/forecast_log.py collect --data-dir data
 
       - name: Speichern
         run: |
@@ -59,5 +74,6 @@ jobs:
             echo "Nichts zu speichern."
           else
             git commit -m "Lauf $(date -u +%Y-%m-%dT%H:%MZ)"
-            git push origin forecast-data
+            timeout 45 git push origin forecast-data \
+              || { sleep 10; timeout 45 git push origin forecast-data; }
           fi

@@ -151,7 +151,8 @@ Zu beachten:
 
 * **Rate-Limit und Ausfälle:** GeoSphere begrenzt Abfragen, und GitHub-Server teilen sich
   IP-Adressen mit vielen anderen Nutzern. Das Skript versucht jede Abfrage bis zu
-  vier Mal mit Pausen, Ensemble und INCA-Metadaten nur zwei Mal. Bis 14.11.
+  vier Mal mit Pausen, Ensemble und INCA-Metadaten nur zwei Mal. Alle Abfragen zusammen haben
+  höchstens 10 Minuten. Hängt GeoSphere, gibt das Skript früher auf und speichert, was da ist. Bis 14.11.
   hatten 12 von 175 Läufen einen Teilausfall, alle beim NWP (Zeitüberschreitung oder HTTP 503),
   keiner wegen Rate-Limit. Der Lauf schlägt nur fehl (E-Mail von GitHub), wenn gar nichts
   gesammelt werden konnte.

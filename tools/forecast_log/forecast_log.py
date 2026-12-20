@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import math
 import sys
 import time
 import urllib.error
@@ -67,27 +68,32 @@ OBS_WINDOW_MIN = 370
 # auch dann, wenn die erste Stunde des Tages erst am spaeten Abend korrigiert wird.
 INCA = ("inca-v2-1h-1km", ("2t", "2r", "2d", "10u", "10v", "msl", "ssrd", "tp"))
 INCA_WINDOW_H = 27
-# Verzichtbare Abfragen nur einmal wiederholen: Haengen NWP und Ensemble gemeinsam, braeche sonst
-# das Zeitlimit des Workflows (15 min) den Lauf ab, bevor die Datei geschrieben ist.
-OPTIONAL_TRIES = 2
+OPTIONAL_TRIES = 2  # verzichtbare Abfragen nur einmal wiederholen
+TIMEOUT_S = 60
+MIN_TIMEOUT_S = 10
+# Zeitbudget fuer alle Abfragen zusammen. Haengt GeoSphere, braeche sonst das Zeitlimit des Workflows
+# (15 min) den Lauf ab, bevor die Datei geschrieben ist. Jede Abfrage laesst den folgenden je
+# RESERVE_S uebrig, damit auch die letzte noch einen vollen Versuch bekommt.
+BUDGET_S = 600
+RESERVE_S = TIMEOUT_S + 5
 ALWAYS_INCLUDE = "11389"  # ST.POELTEN LANDHAUS, Station des Users
 USER_AGENT = "geosphere-forecast-log/1.0"
 
 
-def fetch(url: str, tries: int = 4) -> dict:
-    """GET mit Wiederholung bei Rate-Limit (429) und Serverfehlern."""
+def fetch(url: str, tries: int = 4, deadline: float = math.inf) -> dict:
+    """GET mit Wiederholung bei Rate-Limit (429) und Serverfehlern, hoechstens bis ``deadline``
+    (``time.monotonic()``). Einen Versuch gibt es immer."""
     delay = 15
     for attempt in range(tries):
-        last = attempt == tries - 1
+        timeout = max(MIN_TIMEOUT_S, min(TIMEOUT_S, deadline - time.monotonic()))
         try:
             req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.load(resp)
-        except urllib.error.HTTPError as err:
-            if err.code not in (429, 500, 502, 503, 504) or last:
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as err:
+            if isinstance(err, urllib.error.HTTPError) and err.code not in (429, 500, 502, 503, 504):
                 raise
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if last:
+            if attempt == tries - 1 or time.monotonic() + delay + MIN_TIMEOUT_S > deadline:
                 raise
         time.sleep(delay)
         delay *= 2
@@ -99,11 +105,11 @@ def utc_now() -> str:
 
 
 def fetch_forecast(model: str, params: tuple[str, ...], stations: list[dict], keep: int | None,
-                   tries: int = 4) -> dict:
+                   tries: int = 4, deadline: float = math.inf) -> dict:
     """Mehrpunkt-Abfrage: ein Request fuer alle Stationen. Reihenfolge der Antwort = Reihenfolge der Punkte."""
     query = [("parameters", ",".join(params)), ("output_format", "geojson")]
     query += [("lat_lon", f"{s['lat']},{s['lon']}") for s in stations]
-    data = fetch(f"{BASE}/timeseries/forecast/{model}?{urllib.parse.urlencode(query)}", tries)
+    data = fetch(f"{BASE}/timeseries/forecast/{model}?{urllib.parse.urlencode(query)}", tries, deadline)
     features = data["features"]
     if len(features) != len(stations):
         raise ValueError(f"{model}: {len(features)} Features fuer {len(stations)} Stationen")
@@ -115,7 +121,7 @@ def fetch_forecast(model: str, params: tuple[str, ...], stations: list[dict], ke
     return {"model": model, "ref": data.get("reference_time"), "times": times, "values": values}
 
 
-def fetch_obs(stations: list[dict], end: datetime) -> dict:
+def fetch_obs(stations: list[dict], end: datetime, deadline: float = math.inf) -> dict:
     """TAWES-Messungen (10 min) der letzten OBS_WINDOW_MIN Minuten, alle Stationen in einem Request."""
     start = end - timedelta(minutes=OBS_WINDOW_MIN)
     query = urllib.parse.urlencode({
@@ -125,7 +131,7 @@ def fetch_obs(stations: list[dict], end: datetime) -> dict:
         "end": end.strftime("%Y-%m-%dT%H:%M"),
         "output_format": "geojson",
     })
-    data = fetch(f"{BASE}/station/historical/tawes-v1-10min?{query}")
+    data = fetch(f"{BASE}/station/historical/tawes-v1-10min?{query}", deadline=deadline)
     values = {}
     for feature in data["features"]:
         sid = str(feature["properties"]["station"])
@@ -133,7 +139,7 @@ def fetch_obs(stations: list[dict], end: datetime) -> dict:
     return {"times": data["timestamps"], "values": values}
 
 
-def fetch_inca(stations: list[dict], end: datetime) -> dict:
+def fetch_inca(stations: list[dict], end: datetime, deadline: float = math.inf) -> dict:
     """INCA-Analyse (1 h) der letzten INCA_WINDOW_H Stunden, alle Stationen in einem Request.
 
     Die Zeitstempel bleiben wie geliefert: Die Reihe endet an der letzten veroeffentlichten Stunde.
@@ -150,7 +156,7 @@ def fetch_inca(stations: list[dict], end: datetime) -> dict:
         ("output_format", "geojson"),
     ]
     query += [("lat_lon", f"{s['lat']},{s['lon']}") for s in stations]
-    data = fetch(f"{BASE}/timeseries/historical/{model}?{urllib.parse.urlencode(query)}")
+    data = fetch(f"{BASE}/timeseries/historical/{model}?{urllib.parse.urlencode(query)}", deadline=deadline)
     features = data["features"]
     if len(features) != len(stations):
         raise ValueError(f"{model}: {len(features)} Features fuer {len(stations)} Stationen")
@@ -162,10 +168,10 @@ def fetch_inca(stations: list[dict], end: datetime) -> dict:
     return {"model": model, "fetched_at": utc_now(), "times": data["timestamps"], "values": values}
 
 
-def fetch_inca_meta() -> dict:
+def fetch_inca_meta(deadline: float = math.inf) -> dict:
     """Neueste Stunde des INCA-Datensatzes laut Metadaten (Zeitstempel der Stunde, keine Uhrzeit)."""
     model = INCA[0]
-    data = fetch(f"{BASE}/timeseries/historical/{model}/metadata", OPTIONAL_TRIES)
+    data = fetch(f"{BASE}/timeseries/historical/{model}/metadata", OPTIONAL_TRIES, deadline)
     if not data.get("end_time"):
         raise ValueError(f"{model}: Metadaten ohne end_time")
     return {"model": model, "fetched_at": utc_now(), "end_time": data["end_time"]}
@@ -174,6 +180,12 @@ def fetch_inca_meta() -> dict:
 def collect(data_dir: Path, stations_file: Path) -> int:
     stations = json.loads(stations_file.read_text("utf-8"))
     now = datetime.now(timezone.utc)
+    started = time.monotonic()
+
+    def deadline(following: int) -> float:
+        """Ende der Zeit fuer eine Abfrage, nach der noch ``following`` weitere kommen."""
+        return started + BUDGET_S - following * RESERVE_S
+
     run: dict = {
         # 2: pt, sf, sy, TP, P; 3: NWP bis +24 h, Messungen der letzten 6 h; 4: INCA-Analyse RR (v1);
         # 5: INCA-Analyse tp (v2); 6: alle INCA-Parameter, inca_meta, Ensemble, mehr NWP-Parameter
@@ -182,31 +194,31 @@ def collect(data_dir: Path, stations_file: Path) -> int:
         "nowcast": None, "nwp": None, "ensemble": None, "obs": None, "inca": None, "inca_meta": None,
         "errors": [],
     }
-    for key, (model, params), keep, tries in (
-        ("nowcast", NOWCAST, None, 4), ("nwp", NWP, NWP_STEPS, 4),
-        ("ensemble", ENSEMBLE, NWP_STEPS, OPTIONAL_TRIES),
+    for key, (model, params), keep, tries, following in (
+        ("nowcast", NOWCAST, None, 4, 5), ("nwp", NWP, NWP_STEPS, 4, 4),
+        ("ensemble", ENSEMBLE, NWP_STEPS, OPTIONAL_TRIES, 3),
     ):
         try:
-            run[key] = fetch_forecast(model, params, stations, keep, tries)
+            run[key] = fetch_forecast(model, params, stations, keep, tries, deadline(following))
         except Exception as err:  # noqa: BLE001 - ein Teilausfall soll den Lauf nicht abbrechen
             run["errors"].append(f"{key}: {err!r}")
             print(f"::warning::{key} fehlgeschlagen: {err!r}")
         time.sleep(1)
     end = now.replace(minute=now.minute - now.minute % 10, second=0, microsecond=0)
     try:
-        run["obs"] = fetch_obs(stations, end)
+        run["obs"] = fetch_obs(stations, end, deadline(2))
     except Exception as err:  # noqa: BLE001
         run["errors"].append(f"obs: {err!r}")
         print(f"::warning::obs fehlgeschlagen: {err!r}")
     time.sleep(1)
     try:
-        run["inca"] = fetch_inca(stations, now.replace(minute=0, second=0, microsecond=0))
+        run["inca"] = fetch_inca(stations, now.replace(minute=0, second=0, microsecond=0), deadline(1))
     except Exception as err:  # noqa: BLE001
         run["errors"].append(f"inca: {err!r}")
         print(f"::warning::inca fehlgeschlagen: {err!r}")
     # Direkt nach der Zeitreihe, damit der Vergleich "Metadaten gegen Daten" denselben Moment trifft
     try:
-        run["inca_meta"] = fetch_inca_meta()
+        run["inca_meta"] = fetch_inca_meta(deadline(0))
     except Exception as err:  # noqa: BLE001
         run["errors"].append(f"inca_meta: {err!r}")
         print(f"::warning::inca_meta fehlgeschlagen: {err!r}")
