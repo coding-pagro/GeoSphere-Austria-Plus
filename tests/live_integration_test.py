@@ -89,6 +89,73 @@ def fail(msg):
     print(f"  {RED}FAIL{RESET} {msg}")
 
 
+async def check_inca_current(session, api, lat, lon):
+    """Parameters, raw humidity unit and the converted record of the INCA analysis."""
+    from datetime import datetime, timedelta, timezone
+
+    from custom_components.geosphere_austria_plus.const import (
+        API_BASE,
+        INCA_CURRENT_PARAMS,
+        INCA_CURRENT_WINDOW_HOURS,
+        INCA_HUMIDITY_MAX,
+        INCA_RESOURCE,
+    )
+
+    url = f"{API_BASE}/timeseries/historical/{INCA_RESOURCE}"
+    now = datetime.now(timezone.utc)
+    try:
+        async with session.get(f"{url}/metadata") as resp:
+            resp.raise_for_status()
+            offered = {p["name"] for p in (await resp.json(content_type=None))["parameters"]}
+        missing = sorted(set(INCA_CURRENT_PARAMS.split(",")) - offered)
+        if missing:
+            fail(f"parameters missing in the metadata: {missing}")
+        else:
+            ok("all requested parameters are in the metadata")
+    except Exception as e:
+        fail(f"INCA metadata: {e}")
+
+    # The metadata give the unit of 2r as "1", but the API delivers percent. A value of
+    # at most 1 would mean that GeoSphere switched to fractions.
+    try:
+        params = {
+            "parameters": "2t,2r",
+            "lat_lon": f"{lat},{lon}",
+            "start": f"{now - timedelta(hours=INCA_CURRENT_WINDOW_HOURS):%Y-%m-%dT%H:%M:%SZ}",
+            "end": f"{now:%Y-%m-%dT%H:%M:%SZ}",
+            "output_format": "geojson",
+        }
+        async with session.get(url, params=params) as resp:
+            resp.raise_for_status()
+            data = await resp.json(content_type=None)
+        raw = data["features"][0]["properties"]["parameters"]
+        hours = [
+            (stamp, humidity)
+            for stamp, temperature, humidity in zip(
+                data["timestamps"], raw["2t"]["data"], raw["2r"]["data"]
+            )
+            if temperature is not None and humidity is not None
+        ]
+        if not hours:
+            fail("raw 2r: no hour with temperature and humidity")
+        else:
+            stamp, humidity = max(hours)
+            check = ok if 1 < humidity <= INCA_HUMIDITY_MAX else fail
+            check(f"raw 2r={humidity} at {stamp} (expected percent)")
+    except Exception as e:
+        fail(f"raw 2r: {e}")
+
+    try:
+        reading = await api.get_current_location(lat, lon, now)
+        if reading["analysis_time"] is None:
+            fail(f"no analysis in the last {INCA_CURRENT_WINDOW_HOURS} h")
+        else:
+            age_min = (now - reading["analysis_time"]).total_seconds() / 60
+            ok(f"{reading['record']}  analysis {reading['analysis_time']:%H:%M} UTC ({age_min:.0f} min ago)")
+    except Exception as e:
+        fail(f"get_current_location: {e}")
+
+
 async def run_tests():
     from custom_components.geosphere_austria_plus.api import GeoSphereApi
 
@@ -144,6 +211,10 @@ async def run_tests():
                 ok(f"total={reading['total']} mm  last hour ends {reading['last_valid_ts']:%H:%M} UTC ({age_min:.0f} min ago)")
         except Exception as e:
             fail(f"get_precipitation_today_location: {e}")
+
+        # --- INCA analysis: current values at the coordinates (#113) ---
+        print(f"\nINCA current values (lat={lat:.3f}, lon={lon:.3f}):")
+        await check_inca_current(session, api, lat, lon)
 
         # --- Open-Meteo daily extension ---
         print(f"\nOpen-Meteo daily (lat={lat:.3f}, lon={lon:.3f}):")

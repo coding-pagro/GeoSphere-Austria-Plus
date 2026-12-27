@@ -1,8 +1,8 @@
-"""GeoSphere Austria Plus – TAWES-Sensoren und Wetterwarnungen."""
+"""GeoSphere Austria Plus – Istwerte, Niederschlag, Luftqualität und Wetterwarnungen."""
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -36,6 +36,7 @@ from .const import (
     DOMAIN,
     CONF_NAME,
     DATA_CURRENT,
+    DATA_LOCATION_CURRENT,
     DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
     DATA_WARNINGS,
@@ -46,6 +47,7 @@ from .const import (
 )
 from .coordinator import (
     IncaDomainMixin,
+    GeoSphereLocationCurrentCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
@@ -94,62 +96,62 @@ def _make_device_info(entry_id: str, location_name: str) -> DeviceInfo:
 
 
 @dataclass(frozen=True)
-class TawesSensorDescription(SensorEntityDescription):
-    """SensorEntityDescription mit TAWES-Parameternamen."""
+class CurrentValueSensorDescription(SensorEntityDescription):
+    """Istwert mit TAWES-Parameternamen; Quelle ist die Station oder INCA."""
     param: str = ""
 
 
-SENSORS: tuple[TawesSensorDescription, ...] = (
-    TawesSensorDescription(
+SENSORS: tuple[CurrentValueSensorDescription, ...] = (
+    CurrentValueSensorDescription(
         key="temperature",        translation_key="temperature",
         param="TL",
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="dew_point",          translation_key="dew_point",
         param="TP",
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="humidity",           translation_key="humidity",
         param="RF",
         native_unit_of_measurement=PERCENTAGE,
         device_class=SensorDeviceClass.HUMIDITY,
         state_class=SensorStateClass.MEASUREMENT,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="wind_direction",     translation_key="wind_direction",
         param="DD",
         native_unit_of_measurement=DEGREE,
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:compass-rose",
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="wind_speed",         translation_key="wind_speed",
         param="FF",
         native_unit_of_measurement=UnitOfSpeed.METERS_PER_SECOND,
         device_class=SensorDeviceClass.WIND_SPEED,
         state_class=SensorStateClass.MEASUREMENT,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="wind_gust",          translation_key="wind_gust",
         param="FFX",
         native_unit_of_measurement=UnitOfSpeed.METERS_PER_SECOND,
         device_class=SensorDeviceClass.WIND_SPEED,
         state_class=SensorStateClass.MEASUREMENT,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="pressure",           translation_key="pressure",
         param="P",
         native_unit_of_measurement=UnitOfPressure.HPA,
         device_class=SensorDeviceClass.PRESSURE,
         state_class=SensorStateClass.MEASUREMENT,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="pressure_reduced",   translation_key="pressure_reduced",
         param="PRED",
         native_unit_of_measurement=UnitOfPressure.HPA,
@@ -159,14 +161,14 @@ SENSORS: tuple[TawesSensorDescription, ...] = (
         # aktivieren ihn explizit. Vermeidet Doppelt-Pressure-Sensoren.
         entity_registry_enabled_default=False,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="precipitation",      translation_key="precipitation",
         param="RR",
         native_unit_of_measurement=UnitOfLength.MILLIMETERS,
         device_class=SensorDeviceClass.PRECIPITATION,
         state_class=SensorStateClass.MEASUREMENT,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="sunshine_duration",  translation_key="sunshine_duration",
         param="SO",
         native_unit_of_measurement=UnitOfTime.SECONDS,
@@ -175,7 +177,7 @@ SENSORS: tuple[TawesSensorDescription, ...] = (
         # Niche-Einheit (s/10min) — selten in Dashboards genutzt.
         entity_registry_enabled_default=False,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="snow_height",        translation_key="snow_height",
         param="SCHNEE",
         native_unit_of_measurement=UnitOfLength.CENTIMETERS,
@@ -184,7 +186,7 @@ SENSORS: tuple[TawesSensorDescription, ...] = (
         # Saisonaler Sensor — User in Bergregionen aktivieren ihn manuell.
         entity_registry_enabled_default=False,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="global_radiation",   translation_key="global_radiation",
         param="GLOW",
         native_unit_of_measurement=UnitOfIrradiance.WATTS_PER_SQUARE_METER,
@@ -193,7 +195,7 @@ SENSORS: tuple[TawesSensorDescription, ...] = (
         # Spezialsensor (PV/Solar-Use-Case) — opt-in.
         entity_registry_enabled_default=False,
     ),
-    TawesSensorDescription(
+    CurrentValueSensorDescription(
         key="soil_temperature_10cm", translation_key="soil_temperature_10cm",
         param="TB1",
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
@@ -202,6 +204,35 @@ SENSORS: tuple[TawesSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )
+
+
+def _location_sensors(
+    enabled_by_key: dict[str, bool],
+) -> tuple[CurrentValueSensorDescription, ...]:
+    """Beschreibungen der Stationssensoren für die Istwerte am Standort ableiten."""
+    source = {description.key: description for description in SENSORS}
+    return tuple(
+        replace(
+            source[key],
+            key=f"{key}_location",
+            translation_key=f"{key}_location",
+            entity_registry_enabled_default=enabled,
+        )
+        for key, enabled in enabled_by_key.items()
+    )
+
+
+# Istwerte an den Koordinaten aus der INCA-Analyse (#113). Der Druck auf
+# Meereshöhe ist hier an: INCA liefert keinen Stationsdruck.
+LOCATION_SENSORS = _location_sensors({
+    "temperature": True,
+    "humidity": True,
+    "dew_point": True,
+    "wind_speed": True,
+    "wind_direction": True,
+    "pressure_reduced": True,
+    "global_radiation": False,
+})
 
 
 @dataclass(frozen=True)
@@ -266,7 +297,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """TAWES-Sensoren, Warnungs-Sensor und Luftqualitäts-Sensoren registrieren."""
+    """Sensoren aller eingerichteten Quellen registrieren."""
     coordinators = hass.data[DOMAIN][entry.entry_id]
     entry_id = entry.entry_id
     location_name = (
@@ -281,9 +312,19 @@ async def async_setup_entry(
     current_coordinator = coordinators.get(DATA_CURRENT)
     if current_coordinator is not None:
         entities += [
-            TawesSensor(current_coordinator, description, entry_id, location_name)
+            CurrentValueSensor(current_coordinator, description, entry_id, location_name)
             for description in SENSORS
         ]
+
+    location_coordinator = coordinators.get(DATA_LOCATION_CURRENT)
+    if location_coordinator is not None:
+        entities += [
+            CurrentValueSensor(location_coordinator, description, entry_id, location_name)
+            for description in LOCATION_SENSORS
+        ]
+        entities.append(
+            LocationAnalysisTimeSensor(location_coordinator, entry_id, location_name)
+        )
 
     precip_today_coordinator = coordinators.get(DATA_PRECIPITATION_TODAY)
     if precip_today_coordinator is not None:
@@ -331,7 +372,7 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class TawesSensor(CoordinatorEntity[DataUpdateCoordinator[dict[str, Any]]], SensorEntity):
+class CurrentValueSensor(CoordinatorEntity[DataUpdateCoordinator[dict[str, Any]]], SensorEntity):
     """Einzelner Istwert als HA-Sensor.
 
     Der Koordinator liefert ein flaches Dict mit TAWES-Parameternamen: die
@@ -341,12 +382,12 @@ class TawesSensor(CoordinatorEntity[DataUpdateCoordinator[dict[str, Any]]], Sens
     _attr_has_entity_name = True
     _attr_attribution = ATTRIBUTION
     # Narrow the inherited attribute type so mypy sees the custom .param field.
-    entity_description: TawesSensorDescription
+    entity_description: CurrentValueSensorDescription
 
     def __init__(
         self,
         coordinator: DataUpdateCoordinator[dict[str, Any]],
-        description: TawesSensorDescription,
+        description: CurrentValueSensorDescription,
         entry_id: str,
         location_name: str,
     ) -> None:
@@ -384,6 +425,41 @@ class TawesSensor(CoordinatorEntity[DataUpdateCoordinator[dict[str, Any]]], Sens
             return None
         v: float | None = data.get(self.entity_description.param)
         return v
+
+
+class LocationAnalysisTimeSensor(
+    CoordinatorEntity[GeoSphereLocationCurrentCoordinator], SensorEntity
+):
+    """Zeitstempel der INCA-Analyse, aus der die Istwerte am Standort stammen (#113)."""
+
+    _attr_has_entity_name = True
+    _attr_attribution = ATTRIBUTION
+    _attr_translation_key = "analysis_time_location"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self,
+        coordinator: GeoSphereLocationCurrentCoordinator,
+        entry_id: str,
+        location_name: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"geosphere_plus_{entry_id}_analysis_time_location"
+        self._attr_device_info = _make_device_info(entry_id, location_name)
+
+    @property
+    def available(self) -> bool:
+        """Auch bei veralteter Analyse oder API-Fehler verfügbar.
+
+        Der Zeitstempel erklärt dann, warum die Messwerte fehlen. Der Zustand
+        des letzten Abrufs zählt deshalb bewusst nicht.
+        """
+        return self.coordinator.analysis_time is not None
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self.coordinator.analysis_time
 
 
 class GeoSpherePrecipitationTodaySensor(

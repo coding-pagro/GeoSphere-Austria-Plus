@@ -1,4 +1,4 @@
-"""Tests for TawesSensor and GeoSpherePrecipitationTodaySensor."""
+"""Tests for CurrentValueSensor and GeoSpherePrecipitationTodaySensor."""
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -14,7 +14,7 @@ from custom_components.geosphere_austria_plus.const import (
 from custom_components.geosphere_austria_plus.sensor import (
     GeoSpherePrecipitationTodaySensor,
     SENSORS,
-    TawesSensor,
+    CurrentValueSensor,
     async_setup_entry,
 )
 
@@ -45,7 +45,7 @@ def coordinator():
 
 
 def _make_sensor(coordinator, description):
-    return TawesSensor(coordinator, description, ENTRY_ID, LOCATION_NAME)
+    return CurrentValueSensor(coordinator, description, ENTRY_ID, LOCATION_NAME)
 
 
 # ---------------------------------------------------------------------------

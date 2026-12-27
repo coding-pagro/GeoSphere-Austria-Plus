@@ -5,7 +5,7 @@ Detailed reference for `coordinator.py`, `__init__.py`, and daily precipitation 
 ## Data Flow
 
 1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings, air quality and the Open-Meteo tail in `config_flow.py`.
-2. `__init__.py` creates up to seven coordinator kinds (`current`, `precipitation_today`, `precipitation_today_location`, `forecast×N`, `warnings`, `air_quality`, `open_meteo`) and registers the weather entity plus sensors.
+2. `__init__.py` creates up to eight coordinator kinds (`current`, `precipitation_today`, `precipitation_today_location`, `location_current`, `forecast×N`, `warnings`, `air_quality`, `open_meteo`) and registers the weather entity plus sensors.
 3. **`GeoSphereCurrentCoordinator`** (`coordinator.py`) — fetches real-time TAWES station data every **10 minutes**. Optional; only created if a station is configured.
 4. **`GeoSpherePrecipitationTodayCoordinator`** (`coordinator.py`) — fetches historical 10-minute TAWES `RR` readings since the **previous** local midnight every **10 minutes** (see delayed reset below) to compute daily precipitation totals (`state_class=TOTAL` + `last_reset`). Optional; only created if a station is configured. Marks stale readings (> 60 min) as unavailable.
 5. **`GeoSpherePrecipitationLocationCoordinator`** (`coordinator.py`, subclass of `GeoSpherePrecipitationTodayCoordinator`) — daily precipitation total at the configured coordinates from the INCA analysis (`inca-v2-1h-1km`, hourly `tp` = `INCA_PRECIPITATION_PARAM`; `inca-v1-1h-1km` with `RR` until GeoSphere shuts it down at the end of December 2026), polled every **15 minutes**.
@@ -13,8 +13,9 @@ Detailed reference for `coordinator.py`, `__init__.py`, and daily precipitation 
 7. **`GeoSphereWarningsCoordinator`** (`coordinator.py`) — fetches active weather warnings every **15 minutes** from `warnungen.zamg.at`.
 8. **`GeoSphereAirQualityCoordinator`** (`coordinator.py`) — fetches the chemical-forecast model (`chem-v2-1h-3km`) every **60 minutes** for NO₂, O₃, PM10, PM2.5.
 9. **`GeoSphereOpenMeteoDailyCoordinator`** (`coordinator.py`, client in `open_meteo_api.py`) — fetches the Open-Meteo daily forecast every **60 minutes** to extend the daily forecast beyond the GeoSphere horizon (tail days). Optional; only created when Open-Meteo is enabled (`enable_open_meteo`).
-10. **`GeoSphereWeatherEntity`** (`weather.py`) — derives HA weather conditions from TAWES data (or first forecast point as fallback) and builds hourly/daily forecast objects.
-11. **`TawesSensor`**, **`GeoSpherePrecipitationTodaySensor`**, **`GeoSpherePrecipitationLocationSensor`**, their running totals (see below), **`AirQualitySensor`**, **`AirQualityIndexSensor`**, **`GeoSphereWarningSensor`** (`sensor.py`) — register one HA sensor entity per relevant data point.
+10. **`GeoSphereLocationCurrentCoordinator`** (`coordinator.py`) — current values at the configured coordinates from the INCA analysis, polled every **15 minutes** (`#113`, see below).
+11. **`GeoSphereWeatherEntity`** (`weather.py`) — derives HA weather conditions from TAWES data (or first forecast point as fallback) and builds hourly/daily forecast objects.
+12. **`CurrentValueSensor`** (TAWES station and INCA location values), **`LocationAnalysisTimeSensor`**, **`GeoSpherePrecipitationTodaySensor`**, **`GeoSpherePrecipitationLocationSensor`**, their running totals (see below), **`AirQualitySensor`**, **`AirQualityIndexSensor`**, **`GeoSphereWarningSensor`** (`sensor.py`) — register one HA sensor entity per relevant data point.
 
 ## Delayed Daily Precipitation Reset (`#101`)
 
@@ -31,12 +32,30 @@ A value covers the interval **ending** at its timestamp and is published after i
 
 ### INCA Location Precipitation (`GeoSpherePrecipitationLocationCoordinator`)
 
-- Independent of the TAWES station: without a stored choice (`enable_precipitation_location`), it is on when no station is configured and off otherwise (`precipitation_location_enabled` in `const.py`). The switch exists in the options and reconfigure steps only.
-- When INCA would be active, submitting the location triggers one short probe (5 s timeout). Only an HTTP 400 explicitly identifying a point outside the dataset disables INCA. Initial setup stores the switch as off. Options and reconfiguration show the submitted values with the switch off for confirmation. Empty results and transient errors preserve the selection.
+- Independent of the TAWES station: without a stored choice (`enable_precipitation_location`), it is on when no station is configured and off otherwise (`inca_location_enabled` in `const.py`, shared with `enable_location_current`). The switch exists in the options and reconfigure steps only.
+- When at least one of the two INCA switches would be active, submitting the location triggers one short probe (5 s timeout). Only an HTTP 400 explicitly identifying a point outside the dataset disables INCA. Initial setup stores both switches as off. Options and reconfiguration show the submitted values with both switches off for confirmation. Empty results and transient errors preserve the selection.
 - For existing entries, the first confirmed bounds error logs one warning and stops polling until reload. The INCA guard also blocks manual, retry and reset requests. Both location sensors become unavailable, retaining the running counter. Other API failures still use the normal retry policy.
 - Overrides the hooks `_fetch_reading` / `_log_missing_rr` and the class attributes `_source_label` / `_error_translation_key` / `reset_deadline_minutes` / `_empty_day_total`. Because tests build coordinators without `__init__`, anything the shared update path reads must stay a class attribute or method.
 - An INCA value covers the hour **ending** at its timestamp and usually shows up 28–38 minutes after it (v2, forecast log), so the sensor holds the previous day's total until the hour ending at local midnight is published (delayed reset above, deadline `01:30`).
 - After the switch, before the first hour of the day is published, the total is `0.0`; it turns unavailable when the last published hour is more than 3 h old.
+
+## INCA Current Values at the Location (`#113`)
+
+`GeoSphereLocationCurrentCoordinator` returns the same flat record as the TAWES coordinator (TAWES parameter names and units, conversion in `api_and_models.md`). `LOCATION_SENSORS` derives its descriptions from `SENSORS`, and both groups use `CurrentValueSensor`.
+
+- Switch `enable_location_current`: same rule, steps and domain probe as the daily total above. The domain guard works per coordinator, so an existing entry outside the domain logs one warning per active INCA coordinator on each load.
+- The age limit (`INCA_MAX_CACHE_AGE`) counts from the analysis timestamp, not from the fetch. Every run ends in one of three states:
+
+| State | Trigger | Result |
+|-------|---------|--------|
+| fresh | analysis within the limit | record is returned and cached |
+| stale | API answered, but the window is empty or the analysis is too old | empty record, all value sensors unavailable together; no accelerated retries; one warning per phase |
+| failed | API error | cached record until the limit, then `UpdateFailed`; Fibonacci retries while a cache exists |
+
+- A stale run calls `_reset_retry_state` instead of `_retry_on_success`: it ends the error phase and drops the cache but leaves `_last_good_time` alone, so diagnostics report neither cached data nor a fresh fetch.
+- A `null` parameter stays in the record as `None` (`unknown`); an empty record means `unavailable`.
+- `LocationAnalysisTimeSensor.available` deliberately skips `CoordinatorEntity.available`: the timestamp explains missing values, so it stays available during stale and failed runs once any analysis has arrived.
+- The weather entity and the forecast alignment do not read this record.
 
 ## Running Precipitation Total (`#116`)
 
@@ -52,14 +71,14 @@ A value covers the interval **ending** at its timestamp and is published after i
 
 ## Resilience Layer (`_RetryMixin`)
 
-All seven coordinator classes inherit `_RetryMixin`:
+All eight coordinator classes inherit `_RetryMixin`:
 
 - Caches the last-known-good response (`_last_good_data`) so sensors stay at their previous values instead of going `unavailable` on transient API errors.
 - Serves that cache only up to a per-source maximum age (`*_MAX_CACHE_AGE` in `const.py`, counted from `_last_good_time`):
   - TAWES: **60 min**
   - Warnings: **2 h**
   - Nowcast: **2 h**
-  - INCA: **3 h**
+  - INCA: **3 h** (current values: from the analysis timestamp)
   - Air quality: **6 h**
   - NWP / Ensemble: **6 h**
   - Open-Meteo: **24 h**

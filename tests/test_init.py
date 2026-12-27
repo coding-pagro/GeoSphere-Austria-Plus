@@ -11,6 +11,7 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_ENABLE_WARNINGS,
     CONF_ENABLE_AIR_QUALITY,
     CONF_ENABLE_OPEN_METEO,
+    CONF_ENABLE_LOCATION_CURRENT,
     CONF_ENABLE_PRECIPITATION_LOCATION,
     CONF_LATITUDE,
     CONF_LONGITUDE,
@@ -19,6 +20,7 @@ from custom_components.geosphere_austria_plus.const import (
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
     DATA_CURRENT,
+    DATA_LOCATION_CURRENT,
     DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
     DATA_OPEN_METEO_DAILY,
@@ -78,15 +80,21 @@ _BASE_DATA = {
 
 
 @pytest.fixture(autouse=True)
-def _mock_precipitation_location_coordinator():
-    """INCA-Koordinator standardmäßig mocken.
+def _mock_inca_coordinators():
+    """INCA-Koordinatoren standardmäßig mocken.
 
-    Ohne Station ist er per Default aktiv; ungemockt würde jeder Setup-Test
-    einen echten Koordinator anlegen. Tests, die ihn prüfen, patchen ihn selbst.
+    Ohne Station sind sie per Default aktiv; ungemockt würde jeder Setup-Test
+    echte Koordinatoren anlegen. Tests, die sie prüfen, patchen sie selbst.
     """
-    with patch(
-        f"{_PATCH_BASE}.GeoSpherePrecipitationLocationCoordinator",
-        side_effect=lambda *_args, **_kwargs: _make_coordinator_mock(),
+    with (
+        patch(
+            f"{_PATCH_BASE}.GeoSpherePrecipitationLocationCoordinator",
+            side_effect=lambda *_args, **_kwargs: _make_coordinator_mock(),
+        ),
+        patch(
+            f"{_PATCH_BASE}.GeoSphereLocationCurrentCoordinator",
+            side_effect=lambda *_args, **_kwargs: _make_coordinator_mock(),
+        ),
     ):
         yield
 
@@ -444,6 +452,11 @@ _OPTIONAL_SOURCES = [
         DATA_PRECIPITATION_LOCATION,
         {CONF_ENABLE_PRECIPITATION_LOCATION: True},
     ),
+    (
+        "GeoSphereLocationCurrentCoordinator",
+        DATA_LOCATION_CURRENT,
+        {CONF_ENABLE_LOCATION_CURRENT: True},
+    ),
 ]
 
 
@@ -521,6 +534,138 @@ class TestPrecipitationLocationConditional:
         station = hass.data[DOMAIN][entry.entry_id][DATA_PRECIPITATION_TODAY]
         station.start_reset_listener.assert_called_once()
         instance.start_reset_listener.assert_called_once()
+
+
+class TestLocationCurrentConditional:
+    """INCA-Istwerte am Standort (#113): Regel, Gebietsausschluss, Entitäten."""
+
+    _QUIET = {CONF_ENABLE_WARNINGS: False, CONF_ENABLE_AIR_QUALITY: False}
+
+    @staticmethod
+    async def _setup(entry, hass=None, **patches):
+        hass = hass or _make_hass()
+        mocks = {}
+        names = (
+            "GeoSphereCurrentCoordinator", "GeoSpherePrecipitationTodayCoordinator",
+            "GeoSphereForecastCoordinator", "GeoSphereLocationCurrentCoordinator",
+        )
+        with ExitStack() as stack:
+            for name in names:
+                mocks[name] = stack.enter_context(patch(
+                    f"{_PATCH_BASE}.{name}",
+                    **patches.get(name, {"return_value": _make_coordinator_mock()}),
+                ))
+            mock_er = stack.enter_context(patch(f"{_PATCH_BASE}.er"))
+            mock_er.async_entries_for_config_entry.return_value = patches.get("registered", [])
+            from custom_components.geosphere_austria_plus import async_setup_entry
+            await async_setup_entry(hass, entry)
+        return hass.data[DOMAIN][entry.entry_id], mocks, mock_er.async_get.return_value
+
+    @pytest.mark.parametrize(
+        ("data", "options", "created"),
+        [
+            ({}, {}, True),
+            ({CONF_STATION_ID: "11035"}, {}, False),
+            ({CONF_STATION_ID: "11035", CONF_ENABLE_LOCATION_CURRENT: True}, {}, True),
+            ({CONF_ENABLE_LOCATION_CURRENT: False}, {}, False),
+            ({CONF_ENABLE_LOCATION_CURRENT: True}, {CONF_ENABLE_LOCATION_CURRENT: False}, False),
+            # Upgrade: Nur der ältere Schalter ist gespeichert, er sagt nichts über diesen.
+            ({CONF_ENABLE_PRECIPITATION_LOCATION: False}, {}, True),
+            ({}, {CONF_ENABLE_PRECIPITATION_LOCATION: False, CONF_STATION_ID: ""}, True),
+        ],
+    )
+    async def test_created_only_when_effectively_enabled(self, data, options, created):
+        entry = _make_entry(data={**_BASE_DATA, **self._QUIET, **data}, options=options)
+        coordinators, mocks, _ = await self._setup(entry)
+        mock_class = mocks["GeoSphereLocationCurrentCoordinator"]
+        assert (DATA_LOCATION_CURRENT in coordinators) is created
+        assert mock_class.call_count == int(created)
+        if created:
+            assert mock_class.call_args.args[1:] == (48.21, 16.37)
+            mock_class.return_value.async_refresh.assert_awaited_once()
+            mock_class.return_value.start_reset_listener.assert_not_called()
+
+    async def test_alignment_does_not_take_the_analysis_for_a_station(self):
+        entry = _make_entry(data={**_BASE_DATA, **self._QUIET, "forecast_alignment": True})
+        coordinators, mocks, _ = await self._setup(entry)
+        assert DATA_CURRENT not in coordinators
+        assert mocks["GeoSphereForecastCoordinator"].call_args.kwargs["station_point"] is None
+
+    async def test_outside_the_domain_each_coordinator_warns_once(self, caplog):
+        """Mit echten Koordinatoren; Warnung und Stopp gelten je Koordinator (#115)."""
+        from custom_components.geosphere_austria_plus.api import (
+            GeoSphereApi,
+            GeoSphereOutOfDomainError,
+        )
+        from custom_components.geosphere_austria_plus.coordinator import (
+            GeoSphereLocationCurrentCoordinator,
+            GeoSpherePrecipitationLocationCoordinator,
+        )
+
+        outside = AsyncMock(side_effect=GeoSphereOutOfDomainError("outside"))
+        entry = _make_entry(data={**_BASE_DATA, **self._QUIET})
+        with (
+            patch.object(GeoSphereApi, "get_current_location", outside),
+            patch.object(GeoSphereApi, "get_precipitation_today_location", outside),
+            patch(
+                f"{_PATCH_BASE}.GeoSpherePrecipitationLocationCoordinator",
+                GeoSpherePrecipitationLocationCoordinator,
+            ),
+            patch("custom_components.geosphere_austria_plus.coordinator.async_track_time_change"),
+            caplog.at_level(logging.WARNING),
+        ):
+            coordinators, _, _ = await self._setup(entry, GeoSphereLocationCurrentCoordinator={
+                "new": GeoSphereLocationCurrentCoordinator,
+            })
+        assert outside.await_count == 2
+        assert ["außerhalb des INCA-Gebiets" in r.getMessage() for r in caplog.records] == [True, True]
+        for key in (DATA_LOCATION_CURRENT, DATA_PRECIPITATION_LOCATION):
+            assert coordinators[key].update_interval is None
+            assert coordinators[key].last_update_success is False
+
+    @staticmethod
+    def _registered(entry, keys):
+        return [
+            MagicMock(unique_id=f"geosphere_plus_{entry.entry_id}_{key}", entity_id=f"sensor.{key}")
+            for key in keys
+        ]
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    async def test_cleanup_touches_only_the_location_entities(self, enabled):
+        """Beide Quellen nebeneinander: Abschalten entfernt genau die acht Standort-Entitäten."""
+        from custom_components.geosphere_austria_plus import sensor
+
+        location = {
+            "temperature_location", "humidity_location", "dew_point_location",
+            "wind_speed_location", "wind_direction_location", "pressure_reduced_location",
+            "global_radiation_location", "analysis_time_location",
+        }
+        station = {
+            "temperature", "dew_point", "humidity", "wind_direction", "wind_speed", "wind_gust",
+            "pressure", "pressure_reduced", "precipitation", "sunshine_duration", "snow_height",
+            "global_radiation", "soil_temperature_10cm", "precipitation_today", "precipitation_total",
+        }
+        entry = _make_entry(data={
+            **_BASE_DATA, **self._QUIET, CONF_STATION_ID: "11035",
+            CONF_ENABLE_LOCATION_CURRENT: enabled,
+        })
+        hass = _make_hass()
+        added = []
+
+        async def forward(_entry, _platforms):
+            await sensor.async_setup_entry(hass, entry, added.extend)
+
+        hass.config_entries.async_forward_entry_setups = AsyncMock(side_effect=forward)
+        _, _, registry = await self._setup(
+            entry, hass, registered=self._registered(entry, sorted(station | location))
+        )
+
+        prefix = f"geosphere_plus_{entry.entry_id}_"
+        ids = [e.unique_id.removeprefix(prefix) for e in added]
+        assert len(ids) == len(set(ids))
+        assert set(ids) == (station | location if enabled else station)
+        removed = {c.args[0].removeprefix("sensor.") for c in registry.async_remove.call_args_list}
+        assert removed == (set() if enabled else location)
 
 
 class TestFirstRefreshFailure:
@@ -801,9 +946,11 @@ class TestAsyncUnloadEntry:
         top_coord._cancel_pending_retry = MagicMock()
         nested_coord = MagicMock()
         nested_coord._cancel_pending_retry = MagicMock()
+        location_coord = MagicMock()
 
         coordinators = {
             DATA_CURRENT: top_coord,
+            DATA_LOCATION_CURRENT: location_coord,
             DATA_FORECASTS: {"nwp-v2-1h-1km": nested_coord},
             "_active_unique_ids": set(),  # Strings/Sets ohne _cancel_pending_retry
         }
@@ -815,6 +962,7 @@ class TestAsyncUnloadEntry:
 
         top_coord._cancel_pending_retry.assert_called_once()
         nested_coord._cancel_pending_retry.assert_called_once()
+        location_coord._cancel_pending_retry.assert_called_once()
 
     async def test_unload_cancels_reset_listener(self):
         entry = _make_entry(data=_BASE_DATA)

@@ -1,4 +1,4 @@
-"""Istwerte an den Koordinaten aus der INCA-Analyse (#113): API, Koordinator, Sensor."""
+"""Istwerte an den Koordinaten aus der INCA-Analyse (#113): API, Koordinator, Sensoren, Diagnose."""
 from __future__ import annotations
 
 import asyncio
@@ -10,6 +10,15 @@ from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
 import pytest
+from homeassistant.const import (
+    DEGREE,
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfIrradiance,
+    UnitOfPressure,
+    UnitOfSpeed,
+    UnitOfTemperature,
+)
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator as _BaseCoordinator
 from homeassistant.helpers.update_coordinator import UpdateFailed as _UpdateFailed
 
@@ -19,18 +28,32 @@ from custom_components.geosphere_austria_plus.api import (
     GeoSphereOutOfDomainError,
 )
 from custom_components.geosphere_austria_plus.const import (
+    CONF_NAME,
+    DATA_CURRENT,
+    DATA_LOCATION_CURRENT,
+    DOMAIN,
     INCA_MAX_CACHE_AGE,
     INCA_UPDATE_INTERVAL,
 )
 from custom_components.geosphere_austria_plus.coordinator import (
     GeoSphereLocationCurrentCoordinator,
 )
-from custom_components.geosphere_austria_plus.sensor import SENSORS, TawesSensor
+from custom_components.geosphere_austria_plus.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
+from custom_components.geosphere_austria_plus.sensor import (
+    LOCATION_SENSORS,
+    SENSORS,
+    CurrentValueSensor,
+    LocationAnalysisTimeSensor,
+    async_setup_entry,
+)
 
 LAT, LON = 48.2486, 16.3564
 NOW = datetime(2026, 12, 19, 12, 6, 37, tzinfo=timezone.utc)
 H9, H10, H11 = (datetime(2026, 12, 19, h, tzinfo=timezone.utc) for h in (9, 10, 11))
 EMPTY = {"analysis_time": None, "record": {}}
+MONOTONIC = "custom_components.geosphere_austria_plus.coordinator._monotonic"
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +352,7 @@ class TestCoordinator:
         await _run(coord, _reading(H10), H10 + timedelta(minutes=40))
         assert await _run(coord, DOWN, H10 + timedelta(minutes=50)) == RECORD
         cancel = coord._cancel_retry = MagicMock()
+        fetched_at = coord._last_good_time
         assert coord._serving_cache is True and coord._retry_step == 1
 
         assert await _run(coord, stale, now) == {}
@@ -339,8 +363,14 @@ class TestCoordinator:
         assert coord._retry_step == 0
         assert coord._serving_cache is False
         assert coord._expiry_logged is False
-        # Abrufalter, nicht Alter der Analyse: Die API hat gerade geantwortet.
-        assert coord.data_age < timedelta(minutes=1)
+        # Alter der letzten brauchbaren Daten: Der veraltete Lauf hat keine geliefert.
+        assert coord._last_good_time == fetched_at
+
+    @pytest.mark.parametrize("stale", [EMPTY, _reading(H9 - timedelta(hours=1))])
+    async def test_stale_first_run_has_no_data_age(self, stale):
+        coord = _make_coordinator()
+        assert await _run(coord, stale) == {}
+        assert coord.data_age is None
 
     async def test_empty_window_is_stale_even_while_the_last_analysis_is_young(self):
         coord = _make_coordinator()
@@ -482,23 +512,188 @@ class TestCoordinator:
 
 
 # ---------------------------------------------------------------------------
-# Sensorklasse mit dem INCA-Koordinator
+# Sensoren
 # ---------------------------------------------------------------------------
 
-class TestSensorWithLocationCoordinator:
-    def _sensor(self, key, data):
+ENTRY_ID = "entry"
+VALUES = {
+    "temperature_location": 11.0, "humidity_location": 71, "dew_point_location": 6.0,
+    "wind_speed_location": 5.0, "wind_direction_location": 217,
+    "pressure_reduced_location": 1002.3, "global_radiation_location": 77,
+}
+
+
+def _sensors(coord):
+    return {
+        d.key: CurrentValueSensor(coord, d, ENTRY_ID, "Wien") for d in LOCATION_SENSORS
+    }
+
+
+class TestLocationSensors:
+    @pytest.mark.parametrize(
+        ("key", "param", "unit", "device_class", "icon", "enabled"),
+        [
+            ("temperature_location", "TL", UnitOfTemperature.CELSIUS, "temperature", None, True),
+            ("humidity_location", "RF", PERCENTAGE, "humidity", None, True),
+            ("dew_point_location", "TP", UnitOfTemperature.CELSIUS, "temperature", None, True),
+            ("wind_speed_location", "FF", UnitOfSpeed.METERS_PER_SECOND, "wind_speed", None, True),
+            ("wind_direction_location", "DD", DEGREE, None, "mdi:compass-rose", True),
+            ("pressure_reduced_location", "PRED", UnitOfPressure.HPA, "pressure", None, True),
+            (
+                "global_radiation_location", "GLOW",
+                UnitOfIrradiance.WATTS_PER_SQUARE_METER, "irradiance", None, False,
+            ),
+        ],
+    )
+    def test_description(self, key, param, unit, device_class, icon, enabled):
+        (description,) = [d for d in LOCATION_SENSORS if d.key == key]
+        assert description.translation_key == key
+        assert description.param == param
+        assert description.native_unit_of_measurement == unit
+        assert description.device_class == device_class
+        assert description.state_class == "measurement"
+        assert description.icon == icon
+        assert description.entity_category is None
+        assert description.entity_registry_enabled_default is enabled
+
+    def test_exactly_these_sensors(self):
+        assert {d.key for d in LOCATION_SENSORS} == set(VALUES)
+        assert len(LOCATION_SENSORS) == len(VALUES)
+
+    def test_station_descriptions_keep_key_and_default(self):
+        defaults = {d.key: d.entity_registry_enabled_default for d in SENSORS}
+        assert defaults["pressure_reduced"] is False
+        assert defaults["global_radiation"] is False
+        assert defaults["temperature"] is True
+        assert not set(defaults) & set(VALUES)
+
+    async def test_states_of_all_value_sensors(self):
         coord = _make_coordinator()
-        coord.data = data
-        coord.last_update_success = True
-        return TawesSensor(coord, next(d for d in SENSORS if d.key == key), "entry", "Wien")
+        sensors = _sensors(coord)
+        assert not any(s.available for s in sensors.values())
 
-    def test_value(self):
-        sensor = self._sensor("temperature", RECORD)
-        assert sensor.available and sensor.native_value == 11.0
+        coord.data = await _run(coord, _reading(H11, {**RECORD, "GLOW": 77}))
+        assert {k: s.native_value for k, s in sensors.items()} == VALUES
+        assert all(s.available for s in sensors.values())
 
-    def test_none_is_unknown(self):
-        sensor = self._sensor("global_radiation", RECORD)
-        assert sensor.available and sensor.native_value is None
+        coord.data = await _run(coord, _reading(H11, dict.fromkeys(RECORD)))
+        assert all(s.available and s.native_value is None for s in sensors.values())
 
-    def test_stale_record_is_unavailable(self):
-        assert not self._sensor("temperature", {}).available
+        coord.data = await _run(coord, EMPTY)
+        assert not any(s.available for s in sensors.values())
+
+
+class TestAnalysisTimeSensor:
+    def _sensor(self, coord):
+        return LocationAnalysisTimeSensor(coord, ENTRY_ID, "Wien")
+
+    def test_metadata(self):
+        sensor = self._sensor(_make_coordinator())
+        assert sensor.unique_id == f"geosphere_plus_{ENTRY_ID}_analysis_time_location"
+        assert sensor._attr_translation_key == "analysis_time_location"
+        assert sensor._attr_device_class == "timestamp"
+        assert sensor._attr_entity_category == EntityCategory.DIAGNOSTIC
+        assert sensor._attr_device_info["identifiers"] == {(DOMAIN, ENTRY_ID)}
+        for name in ("_attr_state_class", "_attr_native_unit_of_measurement"):
+            assert getattr(sensor, name, None) is None
+        assert getattr(sensor, "_attr_entity_registry_enabled_default", True) is True
+
+    @pytest.mark.parametrize("first", [EMPTY, DOWN])
+    async def test_unavailable_before_the_first_analysis(self, first):
+        coord = _make_coordinator()
+        coord._api.get_current_location = AsyncMock(
+            **({"side_effect": first} if isinstance(first, Exception) else {"return_value": first})
+        )
+        await coord.async_refresh()
+        assert not self._sensor(coord).available
+
+    async def test_survives_stale_and_failed_runs(self):
+        """Gerade dann ist die Analysezeit am nützlichsten."""
+        coord = _make_coordinator()
+        sensor = self._sensor(coord)
+        api = coord._api.get_current_location = AsyncMock()
+        with patch("homeassistant.util.dt.utcnow", return_value=NOW):
+            for result in (_reading(H11), EMPTY, DOWN):
+                api.side_effect = result if isinstance(result, Exception) else None
+                api.return_value = result
+                await coord.async_refresh()
+                assert sensor.available and sensor.native_value == H11
+        assert coord.last_update_success is False
+
+
+class TestPlatform:
+    @staticmethod
+    async def _entities(coordinators):
+        hass = MagicMock()
+        hass.data = {DOMAIN: {ENTRY_ID: coordinators}}
+        entry = MagicMock(entry_id=ENTRY_ID, options={}, data={CONF_NAME: "Wien"})
+        added = []
+        await async_setup_entry(hass, entry, added.extend)
+        return {e.unique_id.removeprefix(f"geosphere_plus_{ENTRY_ID}_"): e for e in added}
+
+    async def test_no_entities_without_the_coordinator(self):
+        assert await self._entities({}) == {}
+
+    async def test_station_and_location_keep_their_own_values(self):
+        location = _make_coordinator()
+        location.data = await _run(location, _reading(H11))
+        station = MagicMock(data={"TL": 3.5}, last_update_success=True)
+        coordinators = {DATA_CURRENT: station, DATA_LOCATION_CURRENT: location}
+
+        entities = await self._entities(coordinators)
+
+        assert len(entities) == len(SENSORS) + 8
+        assert entities["temperature"].native_value == 3.5
+        assert entities["temperature_location"].native_value == 11.0
+        assert not entities["humidity"].available and entities["humidity_location"].available
+        assert entities["analysis_time_location"].native_value == H11
+        assert coordinators["_active_unique_ids"] == {e.unique_id for e in entities.values()}
+
+
+# ---------------------------------------------------------------------------
+# Diagnose
+# ---------------------------------------------------------------------------
+
+class TestDiagnostics:
+    @staticmethod
+    async def _snapshot(coord):
+        hass = MagicMock()
+        hass.data = {DOMAIN: {ENTRY_ID: {DATA_LOCATION_CURRENT: coord}}}
+        entry = MagicMock(entry_id=ENTRY_ID, data={}, options={})
+        with patch("homeassistant.util.dt.utcnow", return_value=NOW):
+            result = await async_get_config_entry_diagnostics(hass, entry)
+        return result["coordinators"][DATA_LOCATION_CURRENT]
+
+    async def test_fresh(self):
+        coord = _make_coordinator()
+        coord.data = await _run(coord, _reading(H11))
+        snapshot = await self._snapshot(coord)
+        assert snapshot["analysis_time"] == "2026-12-19T11:00:00+00:00"
+        assert snapshot["analysis_age_seconds"] == 3997
+        assert snapshot["has_cached_data"] is True
+        assert snapshot["retry_step"] == 0
+        assert snapshot["data_keys"] == sorted(RECORD)
+
+    async def test_stale_run_reports_neither_cache_nor_a_fresh_fetch(self):
+        coord = _make_coordinator()
+        with patch(MONOTONIC, return_value=1000.0):
+            await _run(coord, _reading(H11))
+        with patch(MONOTONIC, return_value=1900.0):
+            await _run(coord, DOWN)
+            assert coord._serving_cache is True
+            coord.data = await _run(coord, EMPTY)
+            snapshot = await self._snapshot(coord)
+        assert snapshot["has_cached_data"] is False
+        assert snapshot["serving_cached_data"] is False
+        assert snapshot["retry_step"] == 0
+        assert snapshot["data_age_seconds"] == 900
+        assert snapshot["data_keys"] == []
+        assert snapshot["analysis_time"] == "2026-12-19T11:00:00+00:00"
+
+    async def test_stale_first_run(self):
+        coord = _make_coordinator()
+        coord.data = await _run(coord, EMPTY)
+        snapshot = await self._snapshot(coord)
+        assert snapshot["data_age_seconds"] is None
+        assert snapshot["analysis_time"] is None
+        assert snapshot["analysis_age_seconds"] is None

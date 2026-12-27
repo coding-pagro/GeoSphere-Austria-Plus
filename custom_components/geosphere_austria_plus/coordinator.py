@@ -197,14 +197,18 @@ class _RetryMixin:
             task.cancel()
         self._pending_retry_task = None
 
-    def _retry_on_success(self, data: Any) -> Any:
-        """Daten cachen, Retry-Zähler zurücksetzen, geplante Retries abbrechen."""
+    def _reset_retry_state(self) -> None:
+        """Fehlerphase beenden: geplante Retries abbrechen, Zähler und Merker zurück."""
         self._cancel_pending_retry()
         self._retry_step = 0
-        self._last_good_data = data
-        self._last_good_time = _monotonic()
         self._serving_cache = False
         self._expiry_logged = False
+
+    def _retry_on_success(self, data: Any) -> Any:
+        """Daten cachen, Retry-Zähler zurücksetzen, geplante Retries abbrechen."""
+        self._reset_retry_state()
+        self._last_good_data = data
+        self._last_good_time = _monotonic()
         return data
 
     @property
@@ -771,9 +775,11 @@ class GeoSphereLocationCurrentCoordinator(
                     "INCA-Istwerte für %s, %s nicht verfügbar: %s",
                     self.lat, self.lon, stale_reason,
                 )
-            # None statt des leeren Datensatzes: _retry_on_failure hielte ihn
-            # sonst für gute Daten und plante beschleunigte Retries.
-            self._retry_on_success(None)
+            # Die API ist erreichbar, brauchbare Daten kamen aber nicht: Die
+            # Fehlerphase endet, der Zeitpunkt der letzten guten Daten bleibt.
+            # Ohne Cache plant _retry_on_failure danach keine schnellen Retries.
+            self._reset_retry_state()
+            self._last_good_data = None
             return {}
 
         self._stale_logged = False
