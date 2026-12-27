@@ -87,7 +87,7 @@ Acht Sensoren liefern aktuelle Werte **an den konfigurierten Koordinaten**, auch
 - **Analyse, keine Messung:** INCA verrechnet Stationsmessungen mit Modell und Gelände. Die Werte gelten für die 1-km-Zelle, nicht für den eigenen Garten.
 - **Alter:** Die Werte sind meist 0,5 bis 2 Stunden alt: INCA erscheint stündlich, rund eine halbe Stunde nach der vollen Stunde. Fehlt eine Stunde, können es bis zu 3 Stunden werden. Ist die Analyse älter, wechseln alle sieben Wertsensoren gemeinsam auf *„nicht verfügbar“*. Geprüft wird das bei jedem Abruf, also bis zu 15 Minuten später. Dasselbe passiert, wenn GeoSphere vorübergehend gar keine Analyse liefert. Die *Analysezeit* bleibt stehen und zeigt, von wann die letzte empfangene Analyse stammt. Nach einem Neustart ist sie erst mit der ersten Analyse verfügbar. Für schnelle Reaktionen, etwa eine Markise bei Wind, sind die Sensoren zu träge.
 - **Statistik:** Home Assistant verbucht einen Wert zu dem Zeitpunkt, an dem er abgerufen wurde, nicht zur Analysezeit. Verläufe sind deshalb um das Alter der Werte verschoben.
-- **Wetterkarte:** Ohne Station nutzen auch die Wetterentitäten diese Werte. Temperatur, Feuchte, Taupunkt, Wind und Luftdruck stimmen dann mit den Sensoren überein. Details: [Quelle der aktuellen Werte](#quelle-der-aktuellen-werte).
+- **Wetterkarte:** Ohne Station übernehmen auch die Wetterentitäten Temperatur, Feuchte, Taupunkt, Wind und Luftdruck aus dieser Analyse. Details: [Quelle der aktuellen Werte](#quelle-der-aktuellen-werte).
 - **Wind:** Böen liefert INCA nicht. In der Höhe ist die Windgeschwindigkeit nur eingeschränkt brauchbar: An Stationen ab 600 m lag INCA im Mittel 1,21 m/s neben der Messung, das Vorhersagemodell 1,13 m/s. Das geht fast ganz auf eine Station auf 1547 m zurück (5,96 gegen 2,00 m/s).
 - **Luftdruck:** Der Wert ist auf Meereshöhe umgerechnet, einen Druck auf Standorthöhe liefert INCA nicht. Oberhalb von etwa 800 m ist er nicht geprüft.
 - **Globalstrahlung:** Sie ist ein Momentanwert zum Analysezeitpunkt und bei wechselnder Bewölkung schnell überholt, deshalb ist der Sensor standardmäßig deaktiviert.
@@ -103,17 +103,17 @@ Die TAWES-Station ist optional. Woher die aktuellen Werte der Wetterentität kom
 
 | Konfiguration | Temperatur, Feuchte, Taupunkt, Luftdruck, Wind | Böen, Niederschlag | `current_source` |
 |---|---|---|---|
-| Mit Station | Station | Station | `tawes` |
-| Mit Station, TAWES ausgefallen | Modell | Modell | `model` |
+| Mit Station, Messwerte gültig | Station | Station | `tawes` |
+| Mit Station, keine gültigen Messwerte | Modell | Modell | `model` |
 | Ohne Station, INCA-Analyse aktuell | INCA-Analyse am Standort | Modell | `inca` |
 | Ohne Station, INCA veraltet, ausgefallen oder abgeschaltet | Modell | Modell | `model` |
 
-- **„Modell“** ist der erste Vorhersagepunkt des gewählten Modells. Fehlt der Station oder INCA ein einzelner Wert, kommt nur dieser aus dem Modell. Den Taupunkt liefert kein Modell und den Luftdruck der Nowcast nicht, diese Felder bleiben dann leer.
-- **Station vor INCA:** Mit Station nutzt die Wetterentität INCA nie, auch nicht bei einem TAWES-Ausfall und auch nicht, wenn die *Istwerte am Standort* eingeschaltet sind.
-- **Abschalten:** Ohne *Istwerte am Standort* (Optionen) zeigt die Wetterentität wieder die Modellwerte.
+- **„Modell“** ist der erste Vorhersagepunkt des gewählten Modells. Fehlt der Station oder INCA ein einzelner Wert, kommt nur dieser aus dem Modell, zum Beispiel die Windrichtung bei völliger Windstille in der INCA-Analyse. Den Taupunkt liefert kein Modell und den Luftdruck der Nowcast nicht, diese Felder bleiben dann leer.
+- **Station vor INCA:** Mit Station nutzt die Wetterentität INCA nie, auch nicht, wenn die *Istwerte am Standort* eingeschaltet sind. Fällt TAWES aus, gelten die letzten Messwerte bis zum Höchstalter des Caches weiter, danach das Modell.
+- **Abschalten:** Ohne Station und mit ausgeschalteten *Istwerten am Standort* (Optionen) zeigt die Wetterentität die Modellwerte.
 - **Attribute:** `current_source` nennt die Quelle, die zuerst gefragt wird. Bei `inca` enthält `current_analysis_time` zusätzlich den Zeitstempel der Analyse (UTC). Alle Wetterentitäten eines Eintrags zeigen dann dieselben INCA-Werte.
 - **Bedingung:** Sie kommt ohne Station immer aus dem Modell. Symbol und Feuchte können sich deshalb widersprechen, zum Beispiel 99 % Feuchte ohne Nebel.
-- **Statistik:** Nach dem Update wechselt bei Einträgen ohne Station die Quelle. Verläufe und Automationen, die auf Werten der Wetterentität beruhen, können dabei einen Sprung zeigen.
+- **Statistik:** Ohne Station und mit eingeschalteten *Istwerten am Standort* wechselt die Quelle nach dem Update, sobald eine aktuelle Analyse vorliegt. Verläufe und Automationen, die auf Werten der Wetterentität beruhen, können dabei einen Sprung zeigen.
 
 ### Niederschlag gesamt (fortlaufender Zähler)
 

@@ -216,13 +216,12 @@ def _real_location():
 
 
 async def _refresh(coord, result, now=NOW):
-    """Ein Lauf samt Benachrichtigung, wie ihn Home Assistant ausführt."""
+    """Ein Lauf; benachrichtigt wird nur, wenn auch Home Assistant es täte (conftest)."""
     coord._api.get_current_location = AsyncMock(
         **({"side_effect": result} if isinstance(result, Exception) else {"return_value": result})
     )
     with patch("homeassistant.util.dt.utcnow", return_value=now):
         await coord.async_refresh()
-        coord.async_update_listeners()
 
 
 def _reading(analysis_time):
@@ -295,8 +294,10 @@ class TestUpdates:
     async def test_outside_the_domain(self):
         coord = _real_location()
         _, written, _ = await self._tracked(coord)
+        await _refresh(coord, _reading(H11))
         await _refresh(coord, GeoSphereOutOfDomainError("outside"))
-        assert set(written) == {MODEL}
+        assert coord.data == INCA
+        assert written == [INCA_H11, MODEL]
 
 
 class TestSetup:

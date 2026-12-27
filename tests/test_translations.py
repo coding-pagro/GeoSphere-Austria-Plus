@@ -75,10 +75,16 @@ def test_switch_says_when_the_weather_entities_use_the_values(language, path):
     flow, step = path
     text = TEXTS[language][flow]["step"][step]["data_description"][CONF_ENABLE_LOCATION_CURRENT]
     if language == "de":
-        assert "Ohne TAWES-Station nutzen auch die Wetter-Entitäten diese Werte" in text
+        assert (
+            "Ohne TAWES-Station übernehmen auch die Wetter-Entitäten Temperatur, "
+            "Luftfeuchtigkeit, Taupunkt, Wind und Luftdruck aus dieser Analyse."
+        ) in text
         assert "nutzen sie nicht" not in text
     else:
-        assert "Without a TAWES station, the weather entities also use these values" in text
+        assert (
+            "Without a TAWES station, the weather entities also take temperature, "
+            "humidity, dew point, wind and pressure from this analysis."
+        ) in text
         assert "do not use them" not in text
 
 

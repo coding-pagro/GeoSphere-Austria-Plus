@@ -34,10 +34,10 @@ Stamping and value ranges were measured in `tools/inca_current/` (`#111`). INCA 
 
 `GeoSphereWeatherEntity` keeps two roles apart:
 
-- **Station (`_current`):** the TAWES record, `{}` without a station or while TAWES is down. Condition, precipitation type, sunshine proxy, alignment, gusts and precipitation read only this.
+- **Station (`_current`):** the TAWES record, `{}` without a station or without valid data (`_valid_data`: during an outage the cached record stays valid until the cache age limit). Condition, precipitation type, sunshine proxy, alignment, gusts and precipitation read only this.
 - **Values (`_observed`):** `_current`, or without a configured station the INCA record (`_location_current`). Temperature, dew point, humidity, pressure, wind speed and direction read this. A missing field falls back to the first forecast step; the models have no dew point and Nowcast has no pressure, so these stay empty.
 
-Never feed the INCA record into `_current`: `condition` would take the station path, which needs `RR` and `SO`. INCA does not replace a station that is down. `current_source` (`tawes`, `inca`, `model`) names the record that is asked first, not the origin of every field; `current_analysis_time` exists only with `inca`.
+Never feed the INCA record into `_current`: `condition` would take the station path, which needs `RR` and `SO`. INCA does not replace a station without valid data. `current_source` (`tawes`, `inca`, `model`) names the record that is asked first, not the origin of every field; `current_analysis_time` exists only with `inca`.
 
 ## Forecast Models
 
