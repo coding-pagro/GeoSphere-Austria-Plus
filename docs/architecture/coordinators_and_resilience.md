@@ -44,7 +44,7 @@ A value covers the interval **ending** at its timestamp and is published after i
 `GeoSphereLocationCurrentCoordinator` returns the same flat record as the TAWES coordinator (TAWES parameter names and units, conversion in `api_and_models.md`). `LOCATION_SENSORS` derives its descriptions from `SENSORS`, and both groups use `CurrentValueSensor`.
 
 - Switch `enable_location_current`: same rule, steps and domain probe as the daily total above. The domain guard works per coordinator, so an existing entry outside the domain logs one warning per active INCA coordinator on each load.
-- The age limit (`INCA_MAX_CACHE_AGE`) counts from the analysis timestamp, not from the fetch. Every run ends in one of three states:
+- The age limit (`INCA_MAX_CACHE_AGE`) counts from the analysis timestamp, not from the fetch. It is checked on each run only, so values can outlive it by up to one poll interval (15 min). Every run ends in one of three states:
 
 | State | Trigger | Result |
 |-------|---------|--------|

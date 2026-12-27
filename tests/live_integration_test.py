@@ -97,9 +97,13 @@ async def check_inca_current(session, api, lat, lon):
         API_BASE,
         INCA_CURRENT_PARAMS,
         INCA_CURRENT_WINDOW_HOURS,
-        INCA_HUMIDITY_MAX,
         INCA_RESOURCE,
     )
+
+    # Spelled out here so that a change of the constants does not weaken the check.
+    expected = {"2t", "2r", "2d", "10u", "10v", "msl", "ssrd"}
+    if set(INCA_CURRENT_PARAMS.split(",")) != expected:
+        fail(f"INCA_CURRENT_PARAMS is {INCA_CURRENT_PARAMS}, expected {sorted(expected)}")
 
     url = f"{API_BASE}/timeseries/historical/{INCA_RESOURCE}"
     now = datetime.now(timezone.utc)
@@ -107,11 +111,11 @@ async def check_inca_current(session, api, lat, lon):
         async with session.get(f"{url}/metadata") as resp:
             resp.raise_for_status()
             offered = {p["name"] for p in (await resp.json(content_type=None))["parameters"]}
-        missing = sorted(set(INCA_CURRENT_PARAMS.split(",")) - offered)
+        missing = sorted(expected - offered)
         if missing:
             fail(f"parameters missing in the metadata: {missing}")
         else:
-            ok("all requested parameters are in the metadata")
+            ok("all seven parameters are in the metadata")
     except Exception as e:
         fail(f"INCA metadata: {e}")
 
@@ -140,7 +144,7 @@ async def check_inca_current(session, api, lat, lon):
             fail("raw 2r: no hour with temperature and humidity")
         else:
             stamp, humidity = max(hours)
-            check = ok if 1 < humidity <= INCA_HUMIDITY_MAX else fail
+            check = ok if 1 < humidity <= 105 else fail
             check(f"raw 2r={humidity} at {stamp} (expected percent)")
     except Exception as e:
         fail(f"raw 2r: {e}")
