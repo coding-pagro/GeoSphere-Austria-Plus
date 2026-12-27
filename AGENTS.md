@@ -47,7 +47,7 @@ Outside the integration, at the repository root:
 | Path | Responsibility |
 |------|---------------|
 | `tests/` | Unit tests mirroring module/feature names; HA is mocked in `tests/conftest.py`. |
-| `tools/` | Offline calibration/logging utilities (`forecast_log/`, `precipitation_phase/`). |
+| `tools/` | Offline calibration/logging utilities (`forecast_log/`, `inca_current/`, `precipitation_phase/`). |
 | `docs/architecture/` | Deep-dive docs (see below). |
 
 ### Test Files
@@ -71,6 +71,7 @@ Outside the integration, at the repository root:
 - `test_config_flow.py` — config/options/reconfigure UI, station validation.
 - `test_diagnostics.py`, `test_system_health.py` — diagnostics and system health output.
 - `test_forecast_log.py` — `tools/forecast_log`: file version 6, INCA publication delay and retroactive changes, first-step evaluation (#112).
+- `test_inca_current.py` — `tools/inca_current`: INCA v2 against TAWES and NWP, default and freshness rules (#111).
 - `live_integration_test.py` — against the real API (`.github/workflows/live-api.yml`), not part of the unit run.
 
 ## Critical Invariants & Gotchas
