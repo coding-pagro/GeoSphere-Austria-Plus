@@ -66,6 +66,22 @@ def test_switch_has_label_and_description(language, path):
     assert CONF_ENABLE_LOCATION_CURRENT in texts["data_description"]
 
 
+@pytest.mark.parametrize("language", TEXTS)
+@pytest.mark.parametrize(
+    "path", [("options", "init"), ("config", "user"), ("config", "reconfigure")]
+)
+def test_switch_says_when_the_weather_entities_use_the_values(language, path):
+    """Ohne Station nutzen auch die Wetterentitäten die INCA-Werte (#128)."""
+    flow, step = path
+    text = TEXTS[language][flow]["step"][step]["data_description"][CONF_ENABLE_LOCATION_CURRENT]
+    if language == "de":
+        assert "Ohne TAWES-Station nutzen auch die Wetter-Entitäten diese Werte" in text
+        assert "nutzen sie nicht" not in text
+    else:
+        assert "Without a TAWES station, the weather entities also use these values" in text
+        assert "do not use them" not in text
+
+
 @pytest.mark.parametrize(("language", "name"), [
     ("strings", "Pressure at sea level (Location)"),
     ("en", "Pressure at sea level (Location)"),

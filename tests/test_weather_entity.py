@@ -12,7 +12,6 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_NAME,
     CONF_OPEN_METEO_FORECAST_DAYS,
     DATA_FORECASTS,
-    DATA_LOCATION_CURRENT,
     DOMAIN,
 )
 from custom_components.geosphere_austria_plus.weather import (
@@ -2252,28 +2251,6 @@ class TestPlatformSetup:
         assert [e._model for e in entities] == [self.NWP, self.ENSEMBLE]
         assert all(e._lat == 47.07 and e._lon == 15.44 for e in entities)
         assert all(e._open_meteo_forecast_days == 10 for e in entities)
-
-    async def test_inca_values_at_the_location_are_ignored(self):
-        """Ohne Station bleiben Werte und Bedingung beim Vorhersagemodell (#113, #128)."""
-        states = []
-        for location in (None, {"TL": -9.9, "RF": 1, "TP": -30.0, "FF": 40.0, "DD": 7, "PRED": 900.0}):
-            hass, entry, coordinators, add_entities = self._setup_args(
-                {CONF_LATITUDE: 48.2, CONF_LONGITUDE: 16.37, CONF_FORECAST_MODELS: [self.NWP]}
-            )
-            coordinators[DATA_FORECASTS][self.NWP].data = [
-                _future_entry(t2m=15.0, rh2m=60.0, u10m=3.0, v10m=4.0, sy=3.0)
-            ]
-            if location is not None:
-                coordinators[DATA_LOCATION_CURRENT] = MagicMock(data=location)
-            await async_setup_entry(hass, entry, add_entities)
-            (weather,) = add_entities.call_args[0][0]
-            states.append([
-                weather.native_temperature, weather.humidity, weather.native_dew_point,
-                weather.native_wind_speed, weather.wind_bearing, weather.native_pressure,
-                weather.condition,
-            ])
-        assert states[0][0] == 15.0
-        assert states[0] == states[1]
 
     async def test_legacy_entry_without_model_list_uses_default_model(self):
         hass, entry, _, add_entities = self._setup_args(

@@ -55,6 +55,7 @@ Outside the integration, at the repository root:
 - `test_api.py` — HTTP client, parameter URL building, GeoJSON parsing, v2 + Nowcast normalisation (names, units).
 - `test_coordinator.py` — Fibonacci-backoff retry, last-known-good caching, cache maximum age, delayed precipitation reset (`TestPrecipitationDelayedReset`), `TestAsyncRefreshReachesBase`.
 - `test_weather_entity.py` — condition derivation, hourly/daily forecast building, forecast attributes (`snow_altitude`, `cape`, `solar_irradiance`, wind gust).
+- `test_weather_current_source.py` — source of the current values: station, INCA or model (#128), attributes, listener.
 - `test_conditions.py` — pure `nwp_to_condition` logic incl. `sy` code mapping.
 - `test_precipitation_phase.py` — wet-bulb temperature and phase thresholds.
 - `test_precipitation_total.py` — running total: booking, baseline, stored state, `day_sums`, total sensors.
