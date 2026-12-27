@@ -34,7 +34,7 @@ from custom_components.geosphere_austria_plus.const import (
     INCA_QUERY_LEAD_HOURS,
     INCA_RESET_DEADLINE,
     INCA_UPDATE_INTERVAL,
-    precipitation_location_enabled,
+    inca_location_enabled,
 )
 from custom_components.geosphere_austria_plus.coordinator import (
     GeoSpherePrecipitationLocationCoordinator,
@@ -67,7 +67,7 @@ def _daily(data):
 # Schalter-Standardwert
 # ---------------------------------------------------------------------------
 
-class TestPrecipitationLocationEnabled:
+class TestIncaLocationEnabled:
     @pytest.mark.parametrize(
         ("configured", "station_id", "expected"),
         [
@@ -81,7 +81,7 @@ class TestPrecipitationLocationEnabled:
         ],
     )
     def test_effective_value(self, configured, station_id, expected):
-        assert precipitation_location_enabled(configured, station_id) is expected
+        assert inca_location_enabled(configured, station_id) is expected
 
 
 # ---------------------------------------------------------------------------

@@ -1,12 +1,13 @@
 """Diagnostics-Support für GeoSphere Austria Plus."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_LATITUDE,
@@ -14,6 +15,7 @@ from .const import (
     DATA_AIR_QUALITY,
     DATA_CURRENT,
     DATA_FORECASTS,
+    DATA_LOCATION_CURRENT,
     DATA_OPEN_METEO_DAILY,
     DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
@@ -23,6 +25,9 @@ from .const import (
 
 # Vollredaktion für Felder, die nicht für Diagnose nötig sind.
 TO_REDACT = {"station_id"}
+
+# Marker: Der Coordinator kennt keine Analysezeit
+_MISSING: Any = object()
 
 
 def _round_coords(data: dict[str, Any]) -> dict[str, Any]:
@@ -41,11 +46,22 @@ def _seconds(value: Any) -> int | None:
     return None
 
 
+def _name_without_location(coord: Any) -> Any:
+    """Name des Coordinators ohne die exakten Koordinaten bzw. die Stations-ID am Ende."""
+    name = getattr(coord, "name", None)
+    if not isinstance(name, str):
+        return name
+    lat, lon = getattr(coord, "lat", None), getattr(coord, "lon", None)
+    return name.removesuffix(f"_{lat}_{lon}").removesuffix(
+        f"_{getattr(coord, 'station_id', None)}"
+    )
+
+
 def _coordinator_snapshot(coord: Any) -> dict[str, Any]:
     """Minimaler Coordinator-State ohne Rohdaten (die enthalten ggf. Stationskoords)."""
     data = getattr(coord, "data", None)
     snapshot: dict[str, Any] = {
-        "name": getattr(coord, "name", None),
+        "name": _name_without_location(coord),
         "last_update_success": getattr(coord, "last_update_success", None),
         "update_interval_seconds": (
             coord.update_interval.total_seconds()
@@ -70,6 +86,13 @@ def _coordinator_snapshot(coord: Any) -> dict[str, Any]:
     station_forecast = getattr(coord, "station_forecast", None)
     if isinstance(station_forecast, list):
         snapshot["station_forecast_entries"] = len(station_forecast)
+    # Zeitstempel und Alter der INCA-Analyse hinter den Istwerten am Standort (#113)
+    analysis_time = getattr(coord, "analysis_time", _MISSING)
+    if analysis_time is None:
+        snapshot["analysis_time"] = snapshot["analysis_age_seconds"] = None
+    elif isinstance(analysis_time, datetime):
+        snapshot["analysis_time"] = analysis_time.isoformat()
+        snapshot["analysis_age_seconds"] = _seconds(dt_util.utcnow() - analysis_time)
     return snapshot
 
 
@@ -109,6 +132,7 @@ async def async_get_config_entry_diagnostics(
     for key in (
         DATA_PRECIPITATION_TODAY,
         DATA_PRECIPITATION_LOCATION,
+        DATA_LOCATION_CURRENT,
         DATA_WARNINGS,
         DATA_AIR_QUALITY,
         DATA_OPEN_METEO_DAILY,

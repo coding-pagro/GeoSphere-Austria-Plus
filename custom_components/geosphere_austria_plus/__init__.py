@@ -22,8 +22,10 @@ from .const import (
     CONF_ENABLE_WARNINGS,
     CONF_ENABLE_AIR_QUALITY,
     CONF_ENABLE_OPEN_METEO,
+    CONF_ENABLE_LOCATION_CURRENT,
     CONF_ENABLE_PRECIPITATION_LOCATION,
     DATA_CURRENT,
+    DATA_LOCATION_CURRENT,
     DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
     CONF_FORECAST_ALIGNMENT,
@@ -33,11 +35,12 @@ from .const import (
     DATA_OPEN_METEO_DAILY,
     DEFAULT_FORECAST_MODEL,
     LEGACY_FORECAST_MODEL_MAP,
-    precipitation_location_enabled,
+    inca_location_enabled,
 )
 from .coordinator import (
     IncaDomainMixin,
     GeoSphereCurrentCoordinator,
+    GeoSphereLocationCurrentCoordinator,
     GeoSpherePrecipitationLocationCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
     GeoSphereForecastCoordinator,
@@ -216,7 +219,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Tagessumme an den Koordinaten (INCA, #97): ohne gespeicherte Auswahl an,
     # wenn keine Station konfiguriert ist, sonst aus.
-    if precipitation_location_enabled(
+    if inca_location_enabled(
         entry.options.get(
             CONF_ENABLE_PRECIPITATION_LOCATION,
             entry.data.get(CONF_ENABLE_PRECIPITATION_LOCATION),
@@ -226,6 +229,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         precip_location_coordinator = GeoSpherePrecipitationLocationCoordinator(hass, lat, lon)
         await _async_refresh_optional(precip_location_coordinator, "INCA-Tagessumme")
         coordinators[DATA_PRECIPITATION_LOCATION] = precip_location_coordinator
+
+    # Istwerte an den Koordinaten (INCA, #113): gleiche Regel, eigener Schalter
+    if inca_location_enabled(
+        entry.options.get(
+            CONF_ENABLE_LOCATION_CURRENT,
+            entry.data.get(CONF_ENABLE_LOCATION_CURRENT),
+        ),
+        station_id,
+    ):
+        location_coordinator = GeoSphereLocationCurrentCoordinator(hass, lat, lon)
+        await _async_refresh_optional(location_coordinator, "INCA-Istwerte")
+        coordinators[DATA_LOCATION_CURRENT] = location_coordinator
 
     # Für die Angleichung an TAWES braucht jeder Vorhersage-Koordinator auch
     # die Modellreihe am Stationspunkt.

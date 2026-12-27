@@ -18,6 +18,14 @@
       "snow_height":      {"name": "Snow Height"},
       "global_radiation": {"name": "Global Radiation"},
       "soil_temperature_10cm": {"name": "Soil Temperature (10 cm)"},
+      "temperature_location": {"name": "Temperature (Location)"},
+      "humidity_location": {"name": "Humidity (Location)"},
+      "dew_point_location": {"name": "Dew Point (Location)"},
+      "wind_speed_location": {"name": "Wind Speed (Location)"},
+      "wind_direction_location": {"name": "Wind Direction (Location)"},
+      "pressure_reduced_location": {"name": "Pressure at sea level (Location)"},
+      "global_radiation_location": {"name": "Global Radiation (Location)"},
+      "analysis_time_location": {"name": "Analysis Time (Location)"},
       "warning_level":    {"name": "Warning Level"},
       "no2":              {"name": "Nitrogen Dioxide"},
       "o3":               {"name": "Ozone"},
@@ -28,7 +36,7 @@
   },
   "options": {
     "error": {
-      "inca_out_of_domain": "This location is outside the INCA coverage area. Precipitation at this location has been switched off. Please confirm your changes."
+      "inca_out_of_domain": "This location is outside the INCA coverage area. Daily precipitation and current values at the location have been switched off. Please confirm your changes."
     },
     "step": {
       "init": {
@@ -43,14 +51,16 @@
           "enable_warnings": "Enable weather warnings",
           "enable_air_quality": "Enable air quality index",
           "enable_precipitation_location": "Enable daily precipitation at the location (INCA analysis)",
+          "enable_location_current": "Enable current values at the location (INCA analysis)",
           "enable_open_meteo": "Extend daily forecast via Open-Meteo",
           "open_meteo_forecast_days": "Days of Open-Meteo forecast extension",
           "forecast_alignment": "Align temperature forecast to a measurement (experimental)",
           "reference_sensor": "Own outdoor temperature sensor (optional)"
         },
         "data_description": {
-          "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Sorted by distance to the configured coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions.",
+          "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Sorted by distance to the configured coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions. For values at the location itself, use the switch for current values at the location below; it works with or without a station.",
           "enable_precipitation_location": "Adds a sensor with the precipitation total since local midnight at the configured coordinates. Source is the GeoSphere INCA analysis (1 km grid from stations, radar and terrain), updated hourly. It is an analysis, not a measurement, and can differ from the TAWES station sensor.",
+          "enable_location_current": "Adds sensors for temperature, humidity, dew point, wind, sea-level pressure and global radiation (disabled by default) at the configured coordinates, plus the time of the analysis. Source is the GeoSphere INCA analysis (1 km grid), updated hourly. The values are an analysis, not a measurement, and are usually 0.5 to 2 hours old. The weather entities do not use them.",
           "open_meteo_forecast_days": "Number of days (3–14) filled by Open-Meteo when the toggle above is on.",
           "forecast_alignment": "Shifts the hourly temperature forecast by the difference between the latest measurement and the model. The shift fades with lead time (about 12 h time constant). Reference: your own sensor if set and valid, otherwise the TAWES station.",
           "reference_sensor": "Used before the TAWES station and also works without one. Mount it in the shade with a radiation shield, otherwise sun or a heated wall distorts the forecast for hours."
@@ -60,7 +70,7 @@
   },
   "config": {
     "error": {
-      "inca_out_of_domain": "This location is outside the INCA coverage area. Precipitation at this location has been switched off. Please confirm your changes."
+      "inca_out_of_domain": "This location is outside the INCA coverage area. Daily precipitation and current values at the location have been switched off. Please confirm your changes."
     },
     "step": {
       "user": {
@@ -75,14 +85,16 @@
           "enable_warnings": "Enable weather warnings",
           "enable_air_quality": "Enable air quality index",
           "enable_precipitation_location": "Enable daily precipitation at the location (INCA analysis)",
+          "enable_location_current": "Enable current values at the location (INCA analysis)",
           "enable_open_meteo": "Extend daily forecast via Open-Meteo",
           "open_meteo_forecast_days": "Days of Open-Meteo forecast extension",
           "forecast_alignment": "Align temperature forecast to a measurement (experimental)",
           "reference_sensor": "Own outdoor temperature sensor (optional)"
         },
         "data_description": {
-          "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Distances and altitude differences refer to Home Assistant's default home location until you save custom coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions.",
+          "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Distances and altitude differences refer to Home Assistant's default home location until you save custom coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions. Without a station, the integration adds sensors with current values at the location from the INCA analysis instead. You can switch them on or off later in the options.",
           "enable_precipitation_location": "Adds a sensor with the precipitation total since local midnight at the configured coordinates. Source is the GeoSphere INCA analysis (1 km grid from stations, radar and terrain), updated hourly. It is an analysis, not a measurement, and can differ from the TAWES station sensor.",
+          "enable_location_current": "Adds sensors for temperature, humidity, dew point, wind, sea-level pressure and global radiation (disabled by default) at the configured coordinates, plus the time of the analysis. Source is the GeoSphere INCA analysis (1 km grid), updated hourly. The values are an analysis, not a measurement, and are usually 0.5 to 2 hours old. The weather entities do not use them.",
           "open_meteo_forecast_days": "Number of days (3–14) filled by Open-Meteo when the toggle above is on.",
           "forecast_alignment": "Shifts the hourly temperature forecast by the difference between the latest measurement and the model. The shift fades with lead time (about 12 h time constant). Reference: your own sensor if set and valid, otherwise the TAWES station.",
           "reference_sensor": "Used before the TAWES station and also works without one. Mount it in the shade with a radiation shield, otherwise sun or a heated wall distorts the forecast for hours."
@@ -100,14 +112,16 @@
           "enable_warnings": "Enable weather warnings",
           "enable_air_quality": "Enable air quality index",
           "enable_precipitation_location": "Enable daily precipitation at the location (INCA analysis)",
+          "enable_location_current": "Enable current values at the location (INCA analysis)",
           "enable_open_meteo": "Extend daily forecast via Open-Meteo",
           "open_meteo_forecast_days": "Days of Open-Meteo forecast extension",
           "forecast_alignment": "Align temperature forecast to a measurement (experimental)",
           "reference_sensor": "Own outdoor temperature sensor (optional)"
         },
         "data_description": {
-          "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Sorted by distance to the configured coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions.",
+          "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Sorted by distance to the configured coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions. For values at the location itself, use the switch for current values at the location below; it works with or without a station.",
           "enable_precipitation_location": "Adds a sensor with the precipitation total since local midnight at the configured coordinates. Source is the GeoSphere INCA analysis (1 km grid from stations, radar and terrain), updated hourly. It is an analysis, not a measurement, and can differ from the TAWES station sensor.",
+          "enable_location_current": "Adds sensors for temperature, humidity, dew point, wind, sea-level pressure and global radiation (disabled by default) at the configured coordinates, plus the time of the analysis. Source is the GeoSphere INCA analysis (1 km grid), updated hourly. The values are an analysis, not a measurement, and are usually 0.5 to 2 hours old. The weather entities do not use them.",
           "open_meteo_forecast_days": "Number of days (3–14) filled by Open-Meteo when the toggle above is on.",
           "forecast_alignment": "Shifts the hourly temperature forecast by the difference between the latest measurement and the model. The shift fades with lead time (about 12 h time constant). Reference: your own sensor if set and valid, otherwise the TAWES station.",
           "reference_sensor": "Used before the TAWES station and also works without one. Mount it in the shade with a radiation shield, otherwise sun or a heated wall distorts the forecast for hours."

@@ -21,8 +21,11 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_ENABLE_WARNINGS,
     CONF_ENABLE_AIR_QUALITY,
     CONF_ENABLE_OPEN_METEO,
+    CONF_ENABLE_LOCATION_CURRENT,
     CONF_ENABLE_PRECIPITATION_LOCATION,
 )
+
+_INCA_KEYS = (CONF_ENABLE_PRECIPITATION_LOCATION, CONF_ENABLE_LOCATION_CURRENT)
 
 _DEFAULT_LAT = 48.21
 _DEFAULT_LON = 16.37
@@ -403,19 +406,39 @@ class TestIncaProbe:
         fake = _FakeOptionsFlow() if step == "options" else _FakeReconfigureFlow(stations=[])
         data = dict(_BASE_USER_INPUT)
         if step != "user":
-            data[CONF_ENABLE_PRECIPITATION_LOCATION] = True
+            data.update(dict.fromkeys(_INCA_KEYS, True))
         result = await _submit(step, fake, data)
         saved = fake._update_args if step == "reconfigure" else result
-        if step == "user":
-            assert CONF_ENABLE_PRECIPITATION_LOCATION not in saved["data"]
-        else:
-            assert saved["data"][CONF_ENABLE_PRECIPITATION_LOCATION] is True
+        for key in _INCA_KEYS:
+            if step == "user":
+                assert key not in saved["data"]
+            else:
+                assert saved["data"][key] is True
         if step == "reconfigure":
             assert saved["unique_id"] == "48.21_16.37"
         inca.assert_awaited_once()
         lat, lon, start, end = inca.await_args.args
         assert (lat, lon) == (_DEFAULT_LAT, _DEFAULT_LON)
         assert start == end
+
+    @pytest.mark.parametrize("step", ["options", "reconfigure"])
+    @pytest.mark.parametrize(("station", "switches", "requests"), [
+        ("", {}, 1),
+        ("11035", {}, 0),
+        ("11035", {CONF_ENABLE_LOCATION_CURRENT: True}, 1),
+        ("11035", {CONF_ENABLE_PRECIPITATION_LOCATION: True}, 1),
+        ("", dict.fromkeys(_INCA_KEYS, True), 1),
+        ("", dict.fromkeys(_INCA_KEYS, False), 0),
+        ("", {CONF_ENABLE_PRECIPITATION_LOCATION: False}, 1),
+        ("", {CONF_ENABLE_LOCATION_CURRENT: False}, 1),
+    ])
+    async def test_one_probe_when_any_inca_switch_is_on(
+        self, step, station, switches, requests, inca
+    ):
+        """Beide Schalter teilen sich das Dataset: höchstens ein Probeabruf."""
+        fake = _FakeOptionsFlow() if step == "options" else _FakeReconfigureFlow(stations=[])
+        await _submit(step, fake, {**_BASE_USER_INPUT, CONF_STATION_ID: station, **switches})
+        assert inca.await_count == requests
 
     async def test_probe_timeout_is_named_in_the_log(self, inca, monkeypatch, caplog):
         """Der eigene 5-s-Abbruch wirft einen TimeoutError ohne Text."""
@@ -439,10 +462,10 @@ class TestIncaProbe:
         inca.side_effect = config_flow.GeoSphereOutOfDomainError("outside")
         fake = _FakeConfigFlow(stations=[])
         result = await _call_user(fake, {**_BASE_USER_INPUT, CONF_STATION_ID: "11035"})
-        assert CONF_ENABLE_PRECIPITATION_LOCATION not in result["data"]
+        assert not set(_INCA_KEYS) & set(result["data"])
         inca.assert_not_awaited()
         result = await _call_user(fake, _BASE_USER_INPUT)
-        assert result["data"][CONF_ENABLE_PRECIPITATION_LOCATION] is False
+        assert [result["data"][key] for key in _INCA_KEYS] == [False, False]
         inca.assert_awaited_once()
 
     @pytest.mark.parametrize("step", ["options", "reconfigure"])
@@ -452,7 +475,7 @@ class TestIncaProbe:
         edits = {
             **_BASE_USER_INPUT, CONF_NAME: "Neu", CONF_LATITUDE: 52.0, CONF_LONGITUDE: 10.0,
             CONF_STATION_ID: station, CONF_FORECAST_MODELS: [],
-            CONF_ENABLE_PRECIPITATION_LOCATION: True,
+            CONF_ENABLE_PRECIPITATION_LOCATION: True, CONF_ENABLE_LOCATION_CURRENT: True,
             CONF_ENABLE_WARNINGS: False, CONF_ENABLE_AIR_QUALITY: False,
             CONF_ENABLE_OPEN_METEO: True, "open_meteo_forecast_days": 9,
             "forecast_alignment": True, "reference_sensor": "sensor.outside",
@@ -475,7 +498,7 @@ class TestIncaProbe:
         monkeypatch.setattr(config_flow, "vol", vol)
         result = await _submit(step, fake, edits)
         assert result["type"] == "form" and result["errors"] == {"base": "inca_out_of_domain"}
-        assert defaults == {**edits, CONF_ENABLE_PRECIPITATION_LOCATION: False}
+        assert defaults == {**edits, **dict.fromkeys(_INCA_KEYS, False)}
         assert inca.await_args.args[:2] == (52.0, 10.0)
         fake.hass.config_entries.async_update_entry.assert_not_called()
         if step == "reconfigure":
@@ -498,11 +521,81 @@ class TestIncaProbe:
         assert (await step(fake, _BASE_USER_INPUT))["type"] == "form"
         fake.async_set_unique_id = AsyncMock(return_value=MagicMock(entry_id="other"))
         await step(fake, {
-            **_BASE_USER_INPUT, CONF_LATITUDE: 49, CONF_ENABLE_PRECIPITATION_LOCATION: False,
+            **_BASE_USER_INPUT, CONF_LATITUDE: 49, **dict.fromkeys(_INCA_KEYS, False),
         })
         fake.async_abort.assert_called_once_with(reason="reconfigure_unique_id_mismatch")
         assert fake._update_args is None
         inca.assert_awaited_once()
+
+
+    @pytest.mark.parametrize("old_options", [
+        {CONF_LATITUDE: 48.21},                                          # vor dem Upgrade gespeichert
+        {CONF_LATITUDE: 48.21, CONF_ENABLE_LOCATION_CURRENT: True},      # widerspricht data
+    ])
+    async def test_confirmed_switch_off_is_effective_after_reload(self, old_options, inca):
+        """Options haben Vorrang vor Data; der bestätigte Wert muss trotzdem gelten."""
+        fake = _FakeReconfigureFlow(
+            entry_data={CONF_ENABLE_LOCATION_CURRENT: False}, entry_options=old_options, stations=[]
+        )
+        await _submit("reconfigure", fake, {
+            **_BASE_USER_INPUT, **dict.fromkeys(_INCA_KEYS, False),
+        })
+        saved = fake._update_args
+        for key in _INCA_KEYS:
+            assert saved["options"].get(key, saved["data"].get(key)) is False
+
+
+class TestLocationCurrentSwitch:
+    """Schalter für die Istwerte am Standort (#113), Regel wie beim Tagesniederschlag."""
+
+    @staticmethod
+    def _defaults(build, monkeypatch):
+        captured = {}
+
+        def optional(key, **kwargs):
+            captured[key] = kwargs.get("default")
+            return key
+
+        vol = MagicMock()
+        vol.Optional.side_effect = optional
+        monkeypatch.setattr(config_flow, "vol", vol)
+        build()
+        return captured
+
+    def test_initial_setup_has_no_switch(self, monkeypatch):
+        flow = _make_real_flow()
+        assert not set(_INCA_KEYS) & set(self._defaults(flow._build_schema, monkeypatch))
+
+    @pytest.mark.parametrize(("data", "options", "expected"), [
+        ({}, {}, True),
+        ({CONF_STATION_ID: "11035"}, {}, False),
+        ({CONF_ENABLE_PRECIPITATION_LOCATION: False}, {}, True),
+        ({CONF_ENABLE_LOCATION_CURRENT: True}, {CONF_ENABLE_LOCATION_CURRENT: False}, False),
+    ])
+    async def test_forms_show_the_effective_value(self, data, options, expected, monkeypatch):
+        flow = _make_real_flow()
+        entry = MagicMock(title="Wien", data=data, options=options)
+        shown = self._defaults(lambda: flow._build_schema_with_defaults(entry), monkeypatch)
+        assert shown[CONF_ENABLE_LOCATION_CURRENT] is expected
+
+        fake = _FakeOptionsFlow(options=options, data=data)
+        fake._build_schema = GeoSphereOptionsFlowHandler._build_schema.__get__(fake)
+        captured = {}
+        config_flow.vol.Optional.side_effect = (
+            lambda key, **kwargs: captured.setdefault(key, kwargs.get("default")) and key
+        )
+        await _call(fake, None)
+        assert captured[CONF_ENABLE_LOCATION_CURRENT] is expected
+
+    @pytest.mark.parametrize(("extra", "expected"), [
+        ({}, True),
+        ({CONF_STATION_ID: "11035"}, False),
+        ({CONF_STATION_ID: "11035", CONF_ENABLE_LOCATION_CURRENT: True}, True),
+        ({CONF_ENABLE_LOCATION_CURRENT: False}, False),
+    ])
+    async def test_options_store_the_effective_value(self, extra, expected):
+        result = await _call(_FakeOptionsFlow(), {**_BASE_USER_INPUT, **extra})
+        assert result["data"][CONF_ENABLE_LOCATION_CURRENT] is expected
 
 
 class TestReconfigureFlow:

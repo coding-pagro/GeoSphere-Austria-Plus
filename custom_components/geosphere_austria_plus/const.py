@@ -11,8 +11,10 @@ CONF_LONGITUDE = "lon"
 CONF_ENABLE_WARNINGS = "enable_warnings"
 CONF_ENABLE_AIR_QUALITY = "enable_air_quality"
 # Tagessumme des Niederschlags an den Koordinaten (INCA-Analyse, #97). Fehlt der
-# Schlüssel, gilt: an ohne TAWES-Station, sonst aus (precipitation_location_enabled).
+# Schlüssel, gilt: an ohne TAWES-Station, sonst aus (inca_location_enabled).
 CONF_ENABLE_PRECIPITATION_LOCATION = "enable_precipitation_location"
+# Istwerte an den Koordinaten (INCA-Analyse, #113), gleiche Regel ohne Schlüssel
+CONF_ENABLE_LOCATION_CURRENT = "enable_location_current"
 # Experimentell (#92): Temperaturvorhersage an eine aktuelle Messung angleichen
 CONF_FORECAST_ALIGNMENT = "forecast_alignment"
 CONF_REFERENCE_SENSOR = "reference_sensor"
@@ -21,6 +23,7 @@ CONF_REFERENCE_SENSOR = "reference_sensor"
 DATA_CURRENT = "current"
 DATA_PRECIPITATION_TODAY = "precipitation_today"
 DATA_PRECIPITATION_LOCATION = "precipitation_today_location"
+DATA_LOCATION_CURRENT = "location_current"
 DATA_FORECASTS = "forecasts"
 DATA_WARNINGS = "warnings"
 DATA_AIR_QUALITY = "air_quality"
@@ -139,11 +142,11 @@ INCA_HUMIDITY_MAX = 105.0
 INCA_RADIATION_MIN = -5.0
 
 
-def precipitation_location_enabled(configured: bool | None, station_id: str | None) -> bool:
-    """Wirksamer Wert des Schalters „Niederschlag heute (Standort)“.
+def inca_location_enabled(configured: bool | None, station_id: str | None) -> bool:
+    """Wirksamer Wert eines INCA-Schalters (Tagesniederschlag, Istwerte am Standort).
 
-    Ohne gespeicherte Auswahl ist der Sensor an, wenn keine TAWES-Station
-    konfiguriert ist (dann gibt es sonst keine Tagessumme), sonst aus.
+    Ohne gespeicherte Auswahl ist die Quelle an, wenn keine TAWES-Station
+    konfiguriert ist (dann gibt es sonst keine solchen Werte), sonst aus.
     """
     if configured is None:
         return not station_id

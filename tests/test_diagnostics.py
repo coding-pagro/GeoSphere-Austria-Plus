@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 import types
 from datetime import timedelta
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -24,6 +24,9 @@ from custom_components.geosphere_austria_plus.const import (  # noqa: E402
     DATA_AIR_QUALITY,
     DATA_CURRENT,
     DATA_FORECASTS,
+    DATA_LOCATION_CURRENT,
+    DATA_OPEN_METEO_DAILY,
+    DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
     DATA_WARNINGS,
     DOMAIN,
@@ -236,3 +239,58 @@ class TestDiagnosticsCoordinatorSnapshot:
         assert snap["data_age_seconds"] is None
         assert snap["serving_cached_data"] is False
 
+
+
+class TestCoordinatorNames:
+    """Der Name eines Koordinators enthält Koordinaten oder Stations-ID – die Diagnose nicht."""
+
+    LAT, LON, STATION = 48.248613, 16.356421, "11035"
+
+    async def test_names_carry_no_exact_location(self):
+        from custom_components.geosphere_austria_plus import coordinator as c
+
+        hass = MagicMock()
+        point = (hass, self.LAT, self.LON)
+        coordinators = {
+            DATA_CURRENT: c.GeoSphereCurrentCoordinator(hass, self.STATION),
+            DATA_PRECIPITATION_TODAY: c.GeoSpherePrecipitationTodayCoordinator(hass, self.STATION),
+            DATA_PRECIPITATION_LOCATION: c.GeoSpherePrecipitationLocationCoordinator(*point),
+            DATA_LOCATION_CURRENT: c.GeoSphereLocationCurrentCoordinator(*point),
+            DATA_FORECASTS: {"nwp-v2-1h-1km": c.GeoSphereForecastCoordinator(*point, "nwp-v2-1h-1km")},
+            DATA_WARNINGS: c.GeoSphereWarningsCoordinator(*point),
+            DATA_AIR_QUALITY: c.GeoSphereAirQualityCoordinator(*point),
+            DATA_OPEN_METEO_DAILY: c.GeoSphereOpenMeteoDailyCoordinator(*point),
+        }
+        names = {
+            DATA_CURRENT: "current", DATA_PRECIPITATION_TODAY: "precipitation_today",
+            DATA_PRECIPITATION_LOCATION: "precipitation_location",
+            DATA_LOCATION_CURRENT: "location_current", DATA_WARNINGS: "warnings",
+            DATA_AIR_QUALITY: "air_quality", DATA_OPEN_METEO_DAILY: "open_meteo",
+        }
+        entry = _make_entry(data={
+            CONF_LATITUDE: self.LAT, CONF_LONGITUDE: self.LON, CONF_STATION_ID: self.STATION,
+        })
+
+        with patch(
+            "custom_components.geosphere_austria_plus.diagnostics.async_redact_data",
+            side_effect=lambda data, keys: {k: "**" if k in keys else v for k, v in data.items()},
+        ):
+            result = await async_get_config_entry_diagnostics(_make_hass(coordinators), entry)
+
+        shown = result["coordinators"]
+        assert {key: shown[key]["name"] for key in names} == {
+            key: f"{DOMAIN}_{name}" for key, name in names.items()
+        }
+        assert shown[DATA_FORECASTS]["nwp-v2-1h-1km"]["name"] == f"{DOMAIN}_forecast_nwp-v2-1h-1km"
+        text = str(result)
+        for secret in (str(self.LAT), str(self.LON), self.STATION):
+            assert secret not in text
+
+    async def test_other_coordinators_get_no_analysis_fields(self):
+        coord = _make_coordinator_stub("current", {"TL": 20.0})
+        result = await async_get_config_entry_diagnostics(
+            _make_hass({DATA_CURRENT: coord}), _make_entry()
+        )
+        snapshot = result["coordinators"][DATA_CURRENT]
+        assert snapshot["name"] == "current"
+        assert not {"analysis_time", "analysis_age_seconds"} & set(snapshot)

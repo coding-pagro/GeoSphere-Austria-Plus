@@ -80,6 +80,7 @@ class _MockDataUpdateCoordinator:
     def __init__(self, hass=None, logger=None, name=None, update_interval=None):
         self.data = None
         self.hass = hass
+        self.name = name
         self.last_update_success = True
         self._listeners = []
 
@@ -143,6 +144,7 @@ class _MockSensorDeviceClass:
     OZONE = "ozone"
     PM10 = "pm10"
     PM25 = "pm25"
+    TIMESTAMP = "timestamp"
 
 
 class _MockSensorStateClass:

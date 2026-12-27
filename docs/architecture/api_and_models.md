@@ -9,10 +9,26 @@ Base URL for GeoSphere DataHub: `https://dataset.api.hub.geosphere.at/v1`
 - **TAWES (current):** `GET /station/current/tawes-v1-10min?station_ids=<id>&parameters=...`
 - **TAWES (historical daily rain):** `GET /station/historical/tawes-v1-10min?parameters=RR&station_ids=<id>&start=<utc>&end=<utc>&output_format=geojson`. `start` is the local midnight of the previous day (one request yields yesterday's and today's total, `#101`).
 - **INCA analysis (daily rain at coordinates):** `GET /timeseries/historical/inca-v2-1h-1km?parameters=tp&lat_lon=<lat>,<lon>&start=<utc>&end=<utc>&output_format=geojson` (`tp` in kg m-2 = mm, same stamping as `RR` from `inca-v1-1h-1km`, which GeoSphere shuts down at the end of December 2026; `_parse_precipitation_history` takes the parameter name, `RR` for TAWES). Starts `INCA_QUERY_LEAD_HOURS` before the local midnight of the previous day; `prev_start < ts <= day_start` is summed as yesterday's total and `day_start < ts <= now` as today's. Points outside the INCA domain return HTTP 400.
+- **INCA analysis (current values at coordinates, `#113`):** same endpoint with `parameters=2t,2r,2d,10u,10v,msl,ssrd` and a window of `INCA_CURRENT_WINDOW_HOURS`. The newest hour with a finite `2t` is used and all values come from that hour. An empty window is an empty record, not an error.
 - **NWP / Ensemble / Nowcast forecast:** `GET /timeseries/forecast/<model-id>?lat=...&lon=...&parameters=...`
 - **Air quality:** `GET /timeseries/forecast/chem-v2-1h-3km?lat=...&lon=...&parameters=no2surf,o3surf,pm10surf,pm25surf`
 - **Warnings:** `GET https://warnungen.zamg.at/wsapp/api/getWarningsForCoords?lon=...&lat=...&lang=de` (separate base URL, not DataHub).
 - Station metadata (coordinates) is retrieved from the TAWES response and used for forecast queries.
+
+### INCA v2 → Current-Value Record
+
+`_inca_current_record` maps the analysis to TAWES parameter names and units, so station and location share one sensor class:
+
+| INCA | Unit | Record key | Conversion | Stamping |
+|------|------|------------|------------|----------|
+| `2t` | °C | `TL` | — | instantaneous |
+| `2r` | % (metadata say `1`) | `RF` | 100–105 → 100, above or negative → `None` | instantaneous |
+| `2d` | °C | `TP` | — | instantaneous |
+| `10u`, `10v` | m/s, towards east / north | `FF`, `DD` | speed and direction (`wind.py`); calm → `DD` is `None` | about 10–20 min before the stamp |
+| `msl` | Pa | `PRED` | ÷ 100 → hPa | instantaneous |
+| `ssrd` | W/m² | `GLOW` | −5–0 → 0, below → `None` | instantaneous (not an hourly mean) |
+
+Stamping and value ranges were measured in `tools/inca_current/` (`#111`). INCA offers neither gusts nor station pressure.
 
 ## Forecast Models
 
