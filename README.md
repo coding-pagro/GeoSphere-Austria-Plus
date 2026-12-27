@@ -87,7 +87,7 @@ Acht Sensoren liefern aktuelle Werte **an den konfigurierten Koordinaten**, auch
 - **Analyse, keine Messung:** INCA verrechnet Stationsmessungen mit Modell und Gelände. Die Werte gelten für die 1-km-Zelle, nicht für den eigenen Garten.
 - **Alter:** Die Werte sind meist 0,5 bis 2 Stunden alt: INCA erscheint stündlich, rund eine halbe Stunde nach der vollen Stunde. Fehlt eine Stunde, können es bis zu 3 Stunden werden. Ist die Analyse älter, wechseln alle sieben Wertsensoren gemeinsam auf *„nicht verfügbar“*. Geprüft wird das bei jedem Abruf, also bis zu 15 Minuten später. Dasselbe passiert, wenn GeoSphere vorübergehend gar keine Analyse liefert. Die *Analysezeit* bleibt stehen und zeigt, von wann die letzte empfangene Analyse stammt. Nach einem Neustart ist sie erst mit der ersten Analyse verfügbar. Für schnelle Reaktionen, etwa eine Markise bei Wind, sind die Sensoren zu träge.
 - **Statistik:** Home Assistant verbucht einen Wert zu dem Zeitpunkt, an dem er abgerufen wurde, nicht zur Analysezeit. Verläufe sind deshalb um das Alter der Werte verschoben.
-- **Unterschied zur Wetterkarte:** Die Wetterentität nutzt diese Werte nicht. Ohne Station zeigt sie weiter den ersten Vorhersagepunkt des Modells, die Werte dort weichen also von diesen Sensoren ab.
+- **Wetterkarte:** Ohne Station übernehmen auch die Wetterentitäten Temperatur, Feuchte, Taupunkt, Wind und Luftdruck aus dieser Analyse. Details: [Quelle der aktuellen Werte](#quelle-der-aktuellen-werte).
 - **Wind:** Böen liefert INCA nicht. In der Höhe ist die Windgeschwindigkeit nur eingeschränkt brauchbar: An Stationen ab 600 m lag INCA im Mittel 1,21 m/s neben der Messung, das Vorhersagemodell 1,13 m/s. Das geht fast ganz auf eine Station auf 1547 m zurück (5,96 gegen 2,00 m/s).
 - **Luftdruck:** Der Wert ist auf Meereshöhe umgerechnet, einen Druck auf Standorthöhe liefert INCA nicht. Oberhalb von etwa 800 m ist er nicht geprüft.
 - **Globalstrahlung:** Sie ist ein Momentanwert zum Analysezeitpunkt und bei wechselnder Bewölkung schnell überholt, deshalb ist der Sensor standardmäßig deaktiviert.
@@ -97,7 +97,23 @@ Der Vergleich mit TAWES (Oktober bis Dezember 2026, 25 Stationen) ergab im übli
 
 Die Idee, aktuelle Werte ohne Station aus INCA zu beziehen, stammt aus [GeoSphere Austria Next](https://github.com/slettmayer/ha-geosphere-next) von [slettmayer](https://github.com/slettmayer). Die Umsetzung in Plus ist eigenständig.
 
-> Die TAWES-Station ist optional. Ohne Station werden in der Wetterentität Temperatur, Feuchte, Windgeschwindigkeit, Windrichtung, Böen, Luftdruck und Niederschlag aus dem ersten Vorhersagepunkt des gewählten Modells abgeleitet. Der Taupunkt hat kein Modell-Äquivalent und bleibt in diesem Fall leer.
+### Quelle der aktuellen Werte
+
+Die TAWES-Station ist optional. Woher die aktuellen Werte der Wetterentität kommen, hängt davon ab, ob eine Station konfiguriert ist:
+
+| Konfiguration | Temperatur, Feuchte, Taupunkt, Luftdruck, Wind | Böen, Niederschlag | `current_source` |
+|---|---|---|---|
+| Mit Station, Messwerte gültig | Station | Station | `tawes` |
+| Mit Station, keine gültigen Messwerte | Modell | Modell | `model` |
+| Ohne Station, INCA-Analyse aktuell | INCA-Analyse am Standort | Modell | `inca` |
+| Ohne Station, INCA veraltet, ausgefallen oder abgeschaltet | Modell | Modell | `model` |
+
+- **„Modell“** ist der erste Vorhersagepunkt des gewählten Modells. Fehlt der Station oder INCA ein einzelner Wert, kommt nur dieser aus dem Modell, zum Beispiel die Windrichtung bei völliger Windstille in der INCA-Analyse. Den Taupunkt liefert kein Modell und den Luftdruck der Nowcast nicht, diese Felder bleiben dann leer.
+- **Station vor INCA:** Mit Station nutzt die Wetterentität INCA nie, auch nicht, wenn die *Istwerte am Standort* eingeschaltet sind. Fällt TAWES aus, gelten die letzten Messwerte bis zum Höchstalter des Caches weiter, danach das Modell.
+- **Abschalten:** Ohne Station und mit ausgeschalteten *Istwerten am Standort* (Optionen) zeigt die Wetterentität die Modellwerte.
+- **Attribute:** `current_source` nennt die Quelle, die zuerst gefragt wird. Bei `inca` enthält `current_analysis_time` zusätzlich den Zeitstempel der Analyse (UTC). Alle Wetterentitäten eines Eintrags zeigen dann dieselben INCA-Werte.
+- **Bedingung:** Sie kommt ohne Station immer aus dem Modell. Symbol und Feuchte können sich deshalb widersprechen, zum Beispiel 99 % Feuchte ohne Nebel.
+- **Statistik:** Ohne Station und mit eingeschalteten *Istwerten am Standort* wechselt die Quelle nach dem Update, sobald eine aktuelle Analyse vorliegt. Verläufe und Automationen, die auf Werten der Wetterentität beruhen, können dabei einen Sprung zeigen.
 
 ### Niederschlag gesamt (fortlaufender Zähler)
 
@@ -172,7 +188,7 @@ Es können auch **0 Modelle** gewählt werden – in diesem Fall wird keine Wett
 | Wetterwarnungen | Warnungs-Sensor aktivieren | ✅ (Standard) |
 | Luftqualität | Luftqualitäts-Sensoren aktivieren | ✅ (Standard) |
 | Tagesniederschlag am Standort | Sensor *Niederschlag heute (Standort)* aus der INCA-Analyse (nur Optionen und Rekonfigurieren) | ✅ ohne Station, ❌ mit Station |
-| Istwerte am Standort | Sensoren für Temperatur, Feuchte, Wind, Luftdruck usw. aus der INCA-Analyse (nur Optionen und Rekonfigurieren) | ✅ ohne Station, ❌ mit Station |
+| Istwerte am Standort | Sensoren für Temperatur, Feuchte, Wind, Luftdruck usw. aus der INCA-Analyse, ohne Station auch für die Wetterentität (nur Optionen und Rekonfigurieren) | ✅ ohne Station, ❌ mit Station |
 | Open-Meteo-Verlängerung | Tagesvorhersage über GeoSphere hinaus verlängern | ❌ (opt-in) |
 | Tage Open-Meteo | Anzahl Tage im Daily-Forecast (3–14) | 7 |
 | Angleichung an Messung | Temperaturvorhersage an eine aktuelle Messung angleichen (experimentell, siehe unten) | ❌ (opt-in) |
@@ -226,7 +242,7 @@ Ohne TAWES-Station gilt die Feuchttemperatur nicht. Dann liefert das Vorhersagem
 
 Die Sonnenscheindauer (SO) sagt nur etwas über die Bewölkung aus, solange die Sonne mindestens 5° über dem Horizont steht; darunter ist sie auch bei klarem Himmel null. Nachts, in der Dämmerung oder an Stationen ohne SO-Messung kommt die Bewölkung für Priorität 8 und 9 deshalb aus der laufenden Vorhersagestunde. Abschattung durch Berge erkennt die Integration nicht: Liegt die Station im Tal im Schatten, kann sie trotz klarem Himmel `cloudy` melden.
 
-Ist keine TAWES-Station konfiguriert, werden alle aktuellen Werte (Condition, Temperatur, Feuchte, Wind, Niederschlag) aus dem ersten verfügbaren Vorhersagepunkt abgeleitet. Der Taupunkt bleibt leer, da die Modelle ihn nicht liefern; beim Nowcast fehlt zusätzlich der Luftdruck.
+Ist keine TAWES-Station konfiguriert, wird die Condition aus dem ersten verfügbaren Vorhersagepunkt abgeleitet. Die übrigen aktuellen Werte kommen, soweit vorhanden, aus der INCA-Analyse, siehe [Quelle der aktuellen Werte](#quelle-der-aktuellen-werte).
 
 Für die **Vorhersage** werden vorrangig der GeoSphere-Symbolcode (`sy`, alle 32 Codes inkl. Gewitter), sowie Wolkenbedeckung (`tcc`), Niederschlag (`rain_acc`, `snow_acc`) und Wind aus dem NWP-Modell verwendet. Bei stündlichen Vorhersagen wird `sy` direkt verwendet; für Tagesvorhersagen wird der ungünstigste (signifikanteste) `sy`-Code der Tagesstunden herangezogen. Akkumulierte Niederschlagssummen können die symbolbasierte Bedingung überschreiben, jedoch nicht `lightning-rainy` abstufen. Hohe Windgeschwindigkeiten (≥ 10 m/s) ergeben `windy` bzw. `windy-variant` bei klaren oder bewölkten Bedingungen.
 
@@ -294,7 +310,7 @@ Der Cache gilt nur begrenzt. Ist der letzte erfolgreiche Abruf älter als die Gr
 | Vorhersage (NWP/Ensemble) | **6 h** |
 | Open-Meteo (Tagesverlängerung) | **24 h** |
 
-Fällt TAWES länger als die Grenze aus, zeigt die Wetterentität die Werte und die Bedingung des ersten Vorhersagepunkts, wie ohne konfigurierte Station. Fällt Open-Meteo länger aus, endet die Tagesvorhersage mit den GeoSphere-Tagen. Auch innerhalb der Grenze zählt der Warnsensor nur Warnungen, deren Ende noch nicht erreicht ist, und die Luftqualitäts-Sensoren liefern keinen Wert mehr, sobald die Reihe keinen aktuellen Zeitschritt enthält.
+Fällt TAWES länger als die Grenze aus, zeigt die Wetterentität die Werte und die Bedingung des ersten Vorhersagepunkts. Die INCA-Analyse springt nicht ein, auch wenn die *Istwerte am Standort* eingeschaltet sind. Fällt Open-Meteo länger aus, endet die Tagesvorhersage mit den GeoSphere-Tagen. Auch innerhalb der Grenze zählt der Warnsensor nur Warnungen, deren Ende noch nicht erreicht ist, und die Luftqualitäts-Sensoren liefern keinen Wert mehr, sobald die Reihe keinen aktuellen Zeitschritt enthält.
 
 Zusätzlich planen die Coordinatoren bei einem Fehler beschleunigte Wiederholversuche mit Fibonacci-Abständen: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (Maximum). Sie laufen auch nach Ablauf der Grenze weiter; der erste erfolgreiche Abruf macht die Entitäten wieder verfügbar. Sobald die API wieder antwortet, fällt der Backoff zurück auf das reguläre Polling-Intervall (10 min für TAWES, 60 min für Vorhersage).
 

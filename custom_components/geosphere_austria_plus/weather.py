@@ -48,6 +48,7 @@ from .const import (
     CONF_OPEN_METEO_FORECAST_DAYS,
     DATA_CURRENT,
     DATA_FORECASTS,
+    DATA_LOCATION_CURRENT,
     DATA_OPEN_METEO_DAILY,
     DEFAULT_FORECAST_MODEL,
     FORECAST_MODEL_LABELS,
@@ -68,6 +69,7 @@ from .wind import wind_direction_from_uv, wind_speed_from_uv
 from .coordinator import (
     GeoSphereCurrentCoordinator,
     GeoSphereForecastCoordinator,
+    GeoSphereLocationCurrentCoordinator,
     GeoSphereOpenMeteoDailyCoordinator,
 )
 
@@ -277,6 +279,9 @@ async def async_setup_entry(
         models = [entry.data.get(CONF_FORECAST_MODEL, DEFAULT_FORECAST_MODEL)]
 
     current_coordinator: GeoSphereCurrentCoordinator | None = coordinators.get(DATA_CURRENT)
+    location_coordinator: GeoSphereLocationCurrentCoordinator | None = coordinators.get(
+        DATA_LOCATION_CURRENT
+    )
     open_meteo_coordinator: GeoSphereOpenMeteoDailyCoordinator | None = coordinators.get(DATA_OPEN_METEO_DAILY)
 
     all_forecast_coordinators: dict[str, GeoSphereForecastCoordinator] = coordinators[DATA_FORECASTS]
@@ -311,6 +316,7 @@ async def async_setup_entry(
             open_meteo_forecast_days=open_meteo_forecast_days,
             alignment_enabled=alignment_enabled,
             reference_sensor=reference_sensor,
+            location_coordinator=location_coordinator,
         )
         for model in models
     ]
@@ -331,8 +337,9 @@ class GeoSphereWeatherEntity(
     """Wetter-Entität mit Conditions und stündlicher/täglicher Vorhersage.
 
     Der Forecast-Koordinator ist immer verfügbar (primär).
-    Der Current-Koordinator (TAWES-Station) ist optional — ohne ihn wird
-    der aktuelle Zustand aus dem ersten Vorhersagepunkt abgeleitet.
+    Der Current-Koordinator (TAWES-Station) ist optional — ohne ihn kommen
+    die aktuellen Werte aus der INCA-Analyse am Standort (#128), soweit
+    vorhanden, sonst wie die Condition aus dem ersten Vorhersagepunkt.
     """
 
     _attr_has_entity_name = True
@@ -355,6 +362,7 @@ class GeoSphereWeatherEntity(
         lat: float = 47.5,
         alignment_enabled: bool = False,
         reference_sensor: str | None = None,
+        location_coordinator: GeoSphereLocationCurrentCoordinator | None = None,
     ) -> None:
         super().__init__(forecast_coordinator)
         # Experimentelle Angleichung der Temperaturvorhersage (#92)
@@ -365,6 +373,7 @@ class GeoSphereWeatherEntity(
         self._last_tawes_alignment: Alignment | None = None
         self._last_tawes_station_forecast: list[dict[str, Any]] | None = None
         self._current_coordinator = current_coordinator
+        self._location_coordinator = location_coordinator
         self._open_meteo_coordinator = open_meteo_coordinator
         self._open_meteo_forecast_days = open_meteo_forecast_days
         self._model = model
@@ -412,7 +421,43 @@ class GeoSphereWeatherEntity(
 
     @property
     def _current(self) -> dict[str, Any]:
+        """Messwerte der TAWES-Station. Nur sie bestimmen Condition und Angleichung."""
         return cast("dict[str, Any]", _valid_data(self._current_coordinator) or {})
+
+    @property
+    def _location_current(self) -> dict[str, Any]:
+        """INCA-Istwerte am Standort, nur ohne konfigurierte Station (#128).
+
+        Für eine ausgefallene Station springt INCA bewusst nicht ein.
+        """
+        if self._current_coordinator is not None:
+            return {}
+        return cast("dict[str, Any]", _valid_data(self._location_coordinator) or {})
+
+    @property
+    def _observed(self) -> dict[str, Any]:
+        """Datensatz für die aktuellen Werte: Station oder INCA-Analyse.
+
+        Nicht für die Condition: Der Stationspfad braucht RR und SO, die INCA
+        nicht liefert.
+        """
+        return self._current or self._location_current
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Quelle der aktuellen Werte, bei INCA mit der Zeit der Analyse.
+
+        Felder, die der Datensatz nicht hat, kommen trotzdem aus dem Modell.
+        """
+        if self._current:
+            return {"current_source": "tawes"}
+        if self._location_current and self._location_coordinator is not None:
+            attributes = {"current_source": "inca"}
+            analysis_time = self._location_coordinator.analysis_time
+            if analysis_time is not None:
+                attributes["current_analysis_time"] = analysis_time.isoformat()
+            return attributes
+        return {"current_source": "model"}
 
     @property
     def _open_meteo_data(self) -> list[dict[str, Any]]:
@@ -439,14 +484,15 @@ class GeoSphereWeatherEntity(
         return None
 
     # ------------------------------------------------------------------
-    # Aktuelle Werte – aus TAWES wenn vorhanden, sonst aus erstem
-    # Vorhersagepunkt (Fallback ohne konfigurierte Station).
-    # Kein Forecast-Äquivalent: Taupunkt.
+    # Aktuelle Werte – aus TAWES, ohne konfigurierte Station aus der
+    # INCA-Analyse (_observed); fehlende Felder aus dem ersten Vorhersagepunkt.
+    # Kein Forecast-Äquivalent: Taupunkt. Böen und Niederschlag liefert INCA
+    # nicht, sie lesen nur die Station.
     # ------------------------------------------------------------------
 
     @property
     def native_temperature(self) -> float | None:
-        v: float | None = self._current.get("TL")
+        v: float | None = self._observed.get("TL")
         if v is not None:
             return v
         entry = self._first_forecast_entry
@@ -454,12 +500,12 @@ class GeoSphereWeatherEntity(
 
     @property
     def native_dew_point(self) -> float | None:
-        v: float | None = self._current.get("TP")
+        v: float | None = self._observed.get("TP")
         return v
 
     @property
     def humidity(self) -> float | None:
-        v: float | None = self._current.get("RF")
+        v: float | None = self._observed.get("RF")
         if v is not None:
             return v
         entry = self._first_forecast_entry
@@ -467,7 +513,7 @@ class GeoSphereWeatherEntity(
 
     @property
     def native_pressure(self) -> float | None:
-        v: float | None = self._current.get("PRED") or self._current.get("P")
+        v: float | None = self._observed.get("PRED") or self._observed.get("P")
         if v is not None:
             return v
         entry = self._first_forecast_entry
@@ -475,7 +521,7 @@ class GeoSphereWeatherEntity(
 
     @property
     def wind_bearing(self) -> float | None:
-        v: float | None = self._current.get("DD")
+        v: float | None = self._observed.get("DD")
         if v is not None:
             return v
         entry = self._first_forecast_entry
@@ -492,7 +538,7 @@ class GeoSphereWeatherEntity(
 
     @property
     def native_wind_speed(self) -> float | None:
-        v: float | None = self._current.get("FF")
+        v: float | None = self._observed.get("FF")
         if v is not None:
             return v
         entry = self._first_forecast_entry
@@ -1315,6 +1361,11 @@ class GeoSphereWeatherEntity(
             )
             self.async_on_remove(
                 self._current_coordinator.async_add_listener(tawes_cb)
+            )
+        elif self._location_coordinator is not None:
+            # INCA ändert nur die aktuellen Werte, nie die Vorhersage.
+            self.async_on_remove(
+                self._location_coordinator.async_add_listener(self.async_write_ha_state)
             )
         for name, coord in self._all_forecast_coordinators.items():
             if coord is self.coordinator:

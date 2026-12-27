@@ -88,13 +88,20 @@ class _MockDataUpdateCoordinator:
         pass
 
     async def async_refresh(self):
-        """Mirror HA: run _async_update_data, keep old data on failure, never raise."""
+        """Mirror HA: run _async_update_data, keep old data on failure, never raise.
+
+        Listeners are called after every run (always_update defaults to True),
+        except when a failed run follows a failed one.
+        """
+        previous_update_success = self.last_update_success
         try:
             self.data = await self._async_update_data()
         except Exception:
             self.last_update_success = False
         else:
             self.last_update_success = True
+        if self.last_update_success or previous_update_success:
+            self.async_update_listeners()
 
     def async_add_listener(self, func):
         self._listeners.append(func)
