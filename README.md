@@ -3,14 +3,29 @@
 [![Tests](https://github.com/coding-pagro/GeoSphere-Austria-Plus/actions/workflows/test.yml/badge.svg)](https://github.com/coding-pagro/GeoSphere-Austria-Plus/actions/workflows/test.yml)
 [![Validate](https://github.com/coding-pagro/GeoSphere-Austria-Plus/actions/workflows/validate.yml/badge.svg)](https://github.com/coding-pagro/GeoSphere-Austria-Plus/actions/workflows/validate.yml)
 [![codecov](https://codecov.io/gh/coding-pagro/GeoSphere-Austria-Plus/graph/badge.svg)](https://codecov.io/gh/coding-pagro/GeoSphere-Austria-Plus)
-[![HACS](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz)
+[![Marketplace](https://img.shields.io/badge/Marketplace-Custom-orange.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=coding-pagro&repository=GeoSphere-Austria-Plus&category=integration)
 [![Quality Scale](https://img.shields.io/badge/quality_scale-platinum-e5e4e2.svg)](https://developers.home-assistant.io/docs/core/integration-quality-scale/)
 
-> **In English:** GeoSphere Austria Plus is a Home Assistant custom integration for weather in Austria, based on the public [GeoSphere Austria DataHub](https://dataset.api.hub.geosphere.at/) (no API key needed). It provides a weather entity with a derived current condition, hourly (48 h) and daily forecasts from the NWP, Ensemble or Nowcast models (optionally extended to 14 days with Open-Meteo), sensors from a nearby TAWES weather station, weather warnings and air quality. Install it via HACS as a custom repository (category *Integration*), restart Home Assistant, then add **GeoSphere Austria Plus** under *Settings → Devices & services*. The user interface is available in English and German; the full documentation below is in German.
+**Wetter für Österreich in einer Integration: Messwerte deiner Wetterstation, Vorhersage bis 14 Tage, Regenbeginn und amtliche Warnungen.** Die Daten kommen von [GeoSphere Austria](https://www.geosphere.at/) (früher ZAMG), kostenlos und ohne API-Key.
 
-Custom Integration für Home Assistant mit vollständiger **Wetterbedingungen (Conditions)** und **Vorhersage (Forecast)** Unterstützung – basierend auf dem öffentlichen [GeoSphere Austria DataHub API](https://dataset.api.hub.geosphere.at/).
+- 🌧️ **Markise einfahren, bevor es regnet:** Regenbeginn, Regenende und Menge für deinen Standort, alle 15 Minuten neu.
+- 🌡️ **Gemessen, nicht nur berechnet:** aktuelle Werte der gewählten Wetterstation alle 10 Minuten. Ohne Station in der Nähe kommen sie aus der stündlichen INCA-Analyse für deinen Standort.
+- 📅 **Heute und die nächsten Tage:** 48 Stunden stündlich, dazu 2–3 Tage aus den GeoSphere-Modellen mit 1 km Auflösung, auf Wunsch mit Open-Meteo auf bis zu 14 Tage verlängert.
+- ⚠️ **Vor Unwetter gewarnt:** amtliche Warnstufen mit Auswirkungen und Empfehlungen, direkt für Automationen nutzbar.
+- 🌿 **Garten und Gesundheit:** Tagesniederschlag für die Bewässerung und Luftqualität nach dem Europäischen Luftqualitätsindex.
 
-> Die offizielle `zamg`-Integration liefert weder Conditions noch Forecasts. Diese Integration schließt beide Lücken.
+> **In English:** Austrian weather in one Home Assistant integration: measurements from a nearby weather station, hourly (48 h) and daily forecasts (optionally up to 14 days with Open-Meteo), start and end of rain for your location, official weather warnings and air quality. The data comes from the public [GeoSphere Austria DataHub](https://dataset.api.hub.geosphere.at/), no API key needed. Install it from the Home Assistant Marketplace (*Settings → Marketplace → Add from link*, with the URL of this repository; on Home Assistant 2026.10 or older via HACS as a custom repository), then add **GeoSphere Austria Plus** under *Settings → Devices & services*. The user interface is available in English and German; the full documentation below is in German.
+
+## Ist Plus das Richtige für mich?
+
+**Ja,** wenn du Messwerte, Vorhersage, Regenbeginn und Warnungen für einen Ort in Österreich an einer Stelle haben willst.
+
+**Eine andere Integration passt besser,** wenn du
+
+- nur Messwerte einer Station brauchst: [GeoSphere Austria](https://www.home-assistant.io/integrations/zamg/), in Home Assistant eingebaut, ohne Vorhersage;
+- nur amtliche Warnungen brauchst: [GeoSphere Austria Warnings](https://www.home-assistant.io/integrations/geosphere_austria_warnings/), ebenfalls eingebaut; sie trennt laufende und angekündigte Warnungen;
+- eine Regenwahrscheinlichkeit je Stunde oder fertige Gewitter-Sensoren brauchst: [Austria Weather (GeoSphere)](https://github.com/slettmayer/ha-geosphere-next). Plus hat beides noch nicht;
+- einen Ort außerhalb Österreichs abfragen willst: zum Beispiel [Open-Meteo](https://www.home-assistant.io/integrations/open_meteo/).
 
 ---
 
@@ -31,7 +46,7 @@ Custom Integration für Home Assistant mit vollständiger **Wetterbedingungen (C
 | **UV-Index (Open-Meteo-Tagesverlängerung)** als Forecast-Attribut | ✅ |
 | 0–3 Vorhersagemodelle pro Station wählbar | ✅ |
 | **Robust gegen API-Ausfälle** (zeitlich begrenzter Last-known-good-Cache + Fibonacci-Backoff-Retry) | ✅ |
-| Keine API-Key erforderlich | ✅ |
+| Kein API-Key erforderlich | ✅ |
 
 ### TAWES-Sensoren
 
@@ -188,15 +203,28 @@ Es können auch **0 Modelle** gewählt werden – in diesem Fall wird keine Wett
 
 ---
 
-## Installation via HACS
+<!-- ha-marketplace:exclude-start -->
+## Installation
 
-1. HACS → Integrationen → `+ Hinzufügen`
-2. „Custom repositories" → diese Repo-URL eingeben → Kategorie: Integration
-3. „GeoSphere Austria Plus" installieren
-4. Home Assistant neu starten
-5. Einstellungen → Geräte & Dienste → `+ Integration hinzufügen` → **GeoSphere Austria Plus**
+### Home Assistant ab 2026.11 (Marketplace)
+
+[![GeoSphere Austria Plus im Marketplace der eigenen Home-Assistant-Instanz öffnen](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=coding-pagro&repository=GeoSphere-Austria-Plus&category=integration)
+
+1. Auf den Button klicken und das Hinzufügen des Repositorys bestätigen. Ohne Button: **Einstellungen → Marketplace → Über Link hinzufügen** (*Add from link*) und `coding-pagro/GeoSphere-Austria-Plus` eingeben.
+2. **GeoSphere Austria Plus** installieren. Verlangt Home Assistant danach einen Neustart, steht das unter **Einstellungen → System → Reparaturen**.
+3. Falls sich die Einrichtung nicht von selbst öffnet: **Einstellungen → Geräte & Dienste → Integration hinzufügen → GeoSphere Austria Plus**.
+
+Plus steht noch nicht im Katalog des Marketplace. Zum Hinzufügen muss das Marketplace deshalb mit einem GitHub-Konto verbunden sein; fehlt die Verbindung, fragt Home Assistant danach. Wer Plus schon über HACS installiert hat, muss nichts tun: Home Assistant übernimmt die Installation beim Update auf 2026.11.
+
+### Home Assistant bis 2026.10 (HACS)
+
+1. HACS → Menü (⋮) → **Benutzerdefinierte Repositories** (*Custom repositories*) → URL dieses Repositorys eingeben, Kategorie *Integration*
+2. **GeoSphere Austria Plus** suchen und herunterladen
+3. Home Assistant neu starten
+4. **Einstellungen → Geräte & Dienste → Integration hinzufügen → GeoSphere Austria Plus**
 
 ---
+<!-- ha-marketplace:exclude-end -->
 
 ## Konfiguration
 
@@ -457,8 +485,8 @@ Für tiefergehende Analyse: **Einstellungen → Geräte & Dienste → GeoSphere 
 ## Entfernen
 
 1. **Einstellungen → Geräte & Dienste → GeoSphere Austria Plus → Löschen**
-2. HACS → Integrationen → GeoSphere Austria Plus → "Deinstallieren"
-3. Home Assistant neu starten
+2. **Einstellungen → Marketplace → GeoSphere Austria Plus → ⋮ → Deinstallieren** (bis Home Assistant 2026.10 in HACS). Nach dem Löschen des letzten Eintrags bietet Home Assistant das auch selbst an.
+3. Home Assistant neu starten, falls es dazu auffordert (in HACS immer)
 
 Beim Löschen des Config-Entry werden alle zugehörigen Entities, das Gerät und gecachte Daten automatisch entfernt.
 

@@ -1,8 +1,10 @@
 {
   "domain": "geosphere_austria_plus",
   "name": "GeoSphere Austria Plus",
+  "categories": ["weather_alerts"],
   "codeowners": ["@coding-pagro"],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "dependencies": [],
   "documentation": "https://github.com/coding-pagro/geosphere-austria-plus",
   "integration_type": "service",
