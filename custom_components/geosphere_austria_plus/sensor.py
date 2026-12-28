@@ -320,9 +320,13 @@ RAIN_NOWCAST_SENSORS: tuple[RainNowcastSensorDescription, ...] = (
 
 
 def _compute_aqi_level(value: float, param: str) -> int:
-    """EU-Luftqualitätsstufe (1–6) für einen einzelnen Schadstoff berechnen."""
-    for i, threshold in enumerate(AQI_BREAKPOINTS[param]):
-        if value < threshold:
+    """EU-Luftqualitätsstufe (1–6) für einen einzelnen Schadstoff berechnen.
+
+    Der Wert zählt auf ganze µg/m³ gerundet: 5,4 gehört bei PM2.5 noch zu 0–5.
+    So rechnet auch der Tagesindex von GeoSphere (chem_aqi-v1-1d-3km, #137).
+    """
+    for i, upper in enumerate(AQI_BREAKPOINTS[param]):
+        if value < upper + 0.5:
             return i + 1
     return 6
 

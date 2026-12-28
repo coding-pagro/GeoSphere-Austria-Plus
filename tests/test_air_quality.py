@@ -198,25 +198,32 @@ class TestGetAirQuality:
 # ---------------------------------------------------------------------------
 
 class TestComputeAqiLevel:
-    def test_below_first_threshold_is_level_1(self):
-        assert _compute_aqi_level(10.0, "no2surf") == 1   # <40
+    # Bereiche (erster, letzter ganzer Wert) der Stufen 1–5 laut EEA-Tabelle (#137).
+    # Bewusst ausgeschrieben statt aus AQI_BREAKPOINTS abgeleitet.
+    EEA_BANDS = {
+        "no2surf":  [(0, 10), (11, 25), (26, 60), (61, 100), (101, 150)],
+        "o3surf":   [(0, 60), (61, 100), (101, 120), (121, 160), (161, 180)],
+        "pm10surf": [(0, 15), (16, 45), (46, 120), (121, 195), (196, 270)],
+        "pm25surf": [(0, 5), (6, 15), (16, 50), (51, 90), (91, 140)],
+    }
 
-    def test_at_first_threshold_is_level_2(self):
-        assert _compute_aqi_level(40.0, "no2surf") == 2   # >=40, <90
+    @pytest.mark.parametrize("param", EEA_BANDS)
+    def test_every_band_matches_eea_table(self, param):
+        for level, (first, last) in enumerate(self.EEA_BANDS[param], start=1):
+            assert _compute_aqi_level(float(first), param) == level
+            assert _compute_aqi_level(float(last), param) == level
 
-    def test_at_last_threshold_is_level_6(self):
-        assert _compute_aqi_level(340.0, "no2surf") == 6  # >=340
+    @pytest.mark.parametrize("param", EEA_BANDS)
+    def test_above_last_band_is_level_6(self, param):
+        last = self.EEA_BANDS[param][-1][1]
+        assert _compute_aqi_level(last + 1.0, param) == 6
+        assert _compute_aqi_level(9999.0, param) == 6
 
-    def test_above_last_threshold_is_level_6(self):
-        assert _compute_aqi_level(999.0, "no2surf") == 6
-
-    def test_pm25_level_boundaries(self):
-        assert _compute_aqi_level(5.0,  "pm25surf") == 1   # <10
-        assert _compute_aqi_level(10.0, "pm25surf") == 2   # >=10, <20
-        assert _compute_aqi_level(20.0, "pm25surf") == 3   # >=20, <25
-        assert _compute_aqi_level(25.0, "pm25surf") == 4   # >=25, <50
-        assert _compute_aqi_level(50.0, "pm25surf") == 5   # >=50, <75
-        assert _compute_aqi_level(75.0, "pm25surf") == 6   # >=75
+    @pytest.mark.parametrize("param", EEA_BANDS)
+    def test_between_bands_rounds_to_whole_micrograms(self, param):
+        for level, (_, last) in enumerate(self.EEA_BANDS[param], start=1):
+            assert _compute_aqi_level(last + 0.49, param) == level
+            assert _compute_aqi_level(last + 0.5, param) == level + 1
 
     def test_all_four_params_accepted(self):
         for param in AQI_BREAKPOINTS:
@@ -304,13 +311,13 @@ class TestAirQualityIndexSensorNativeValue:
         assert sensor.native_value == 1
 
     def test_max_of_all_parameters(self):
-        # NO2 at level 3 (90–119), others at level 1
-        sensor = _make_aqi_sensor(data=_make_aq_data(no2=95.0, o3=10.0, pm10=5.0, pm25=2.0))
+        # NO2 at level 3 (26–60), others at level 1
+        sensor = _make_aqi_sensor(data=_make_aq_data(no2=45.0, o3=10.0, pm10=5.0, pm25=2.0))
         assert sensor.native_value == 3
 
     def test_pm25_drives_high_aqi(self):
-        # PM2.5 at level 6 (>=75)
-        sensor = _make_aqi_sensor(data=_make_aq_data(no2=1.0, o3=10.0, pm10=5.0, pm25=80.0))
+        # PM2.5 at level 6 (>140)
+        sensor = _make_aqi_sensor(data=_make_aq_data(no2=1.0, o3=10.0, pm10=5.0, pm25=150.0))
         assert sensor.native_value == 6
 
     def test_returns_none_when_all_params_missing(self):
@@ -318,8 +325,8 @@ class TestAirQualityIndexSensorNativeValue:
         assert sensor.native_value is None
 
     def test_level_2_fair(self):
-        # NO2=50 (level 2), rest good
-        sensor = _make_aqi_sensor(data=_make_aq_data(no2=50.0, o3=10.0, pm10=5.0, pm25=2.0))
+        # NO2=20 (level 2), rest good
+        sensor = _make_aqi_sensor(data=_make_aq_data(no2=20.0, o3=10.0, pm10=5.0, pm25=2.0))
         assert sensor.native_value == 2
 
 
@@ -374,8 +381,8 @@ class TestAirQualityIndexSensorAttributes:
         assert "pm25_index" in attrs
 
     def test_per_param_index_correct(self):
-        # NO2=50 → level 2, rest at level 1
-        sensor = _make_aqi_sensor(data=_make_aq_data(no2=50.0, o3=10.0, pm10=5.0, pm25=2.0))
+        # NO2=20 → level 2, rest at level 1
+        sensor = _make_aqi_sensor(data=_make_aq_data(no2=20.0, o3=10.0, pm10=5.0, pm25=2.0))
         attrs = sensor.extra_state_attributes
         assert attrs["no2_index"] == 2
         assert attrs["o3_index"] == 1

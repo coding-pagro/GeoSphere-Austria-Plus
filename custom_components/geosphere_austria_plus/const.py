@@ -118,13 +118,16 @@ WARNINGS_API_BASE = "https://warnungen.zamg.at/wsapp/api"
 CHEM_RESOURCE = "chem-v2-1h-3km"
 CHEM_PARAMS = "no2surf,o3surf,pm10surf,pm25surf"
 
-# EU-Luftqualitätsindex-Grenzwerte: 5 Schwellenwerte für 6 Stufen (1=Gut … 6=Extrem schlecht)
-# Einheit: µg/m³. Stufe i wird vergeben, wenn Wert < breakpoints[i-1].
-AQI_BREAKPOINTS: dict[str, list[float]] = {
-    "no2surf":  [40.0, 90.0, 120.0, 230.0, 340.0],
-    "o3surf":   [50.0, 100.0, 130.0, 240.0, 380.0],
-    "pm10surf": [20.0, 40.0, 50.0, 100.0, 150.0],
-    "pm25surf": [10.0, 20.0, 25.0, 50.0, 75.0],
+# Europäischer Luftqualitätsindex (EEA, überarbeitete Stufen, #137):
+# https://airindex.eea.europa.eu/AQI/index.html
+# Obergrenzen der Stufen 1–5 in µg/m³, darüber gilt Stufe 6 (1=Gut … 6=Extrem
+# schlecht). Die EEA nennt ganzzahlige Bereiche (PM2.5: 0–5, 6–15, …): Die
+# Obergrenze gehört zur Stufe, dazwischen wird gerundet (_compute_aqi_level).
+AQI_BREAKPOINTS: dict[str, list[int]] = {
+    "no2surf":  [10, 25, 60, 100, 150],
+    "o3surf":   [60, 100, 120, 160, 180],
+    "pm10surf": [15, 45, 120, 195, 270],
+    "pm25surf": [5, 15, 50, 90, 140],
 }
 
 # INCA-Analyse v2 (1 km, 1 h): tp ist die Niederschlagssumme der Stunde, die am

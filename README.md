@@ -161,14 +161,16 @@ Unterstützte Warntypen: Sturm, Regen, Schnee, Glatteis, Gewitter, Hitze, Kälte
 
 Vier stündliche Schadstoffsensoren (NO₂, O₃, PM10, PM2.5 in µg/m³) sowie ein aggregierter **EU-Luftqualitätsindex (AQI, Stufe 1–6)** aus dem GeoSphere Chemie-Modell (`chem-v2-1h-3km`). Jeder Sensor enthält zusätzlich eine 24-Stunden-Vorhersage als Attribut.
 
-| Stufe | Bedeutung |
-|---|---|
-| 1 | Gut |
-| 2 | Mäßig |
-| 3 | Empfindlichen Gruppen schädlich |
-| 4 | Ungesund |
-| 5 | Sehr ungesund |
-| 6 | Extrem schlecht |
+| Stufe | Bedeutung (EEA) | NO₂ | O₃ | PM10 | PM2.5 |
+|---|---|---|---|---|---|
+| 1 | Gut (*good*) | 0–10 | 0–60 | 0–15 | 0–5 |
+| 2 | Akzeptabel (*fair*) | 11–25 | 61–100 | 16–45 | 6–15 |
+| 3 | Mäßig (*moderate*) | 26–60 | 101–120 | 46–120 | 16–50 |
+| 4 | Schlecht (*poor*) | 61–100 | 121–160 | 121–195 | 51–90 |
+| 5 | Sehr schlecht (*very poor*) | 101–150 | 161–180 | 196–270 | 91–140 |
+| 6 | Extrem schlecht (*extremely poor*) | > 150 | > 180 | > 270 | > 140 |
+
+Werte in µg/m³, auf ganze Zahlen gerundet. Der Index ist die schlechteste Stufe der vier Schadstoffe. Die Stufen entsprechen dem überarbeiteten [Europäischen Luftqualitätsindex](https://airindex.eea.europa.eu/AQI/index.html) der EEA; SO₂ fehlt, weil das GeoSphere-Modell es nicht liefert. Bis Version 3.4.0 galten die alten Grenzwerte: Bei gleicher Luft kann die Stufe jetzt höher oder niedriger ausfallen. Automationen mit fester AQI-Schwelle bitte prüfen.
 
 ### Unterstützte Vorhersagemodelle
 
