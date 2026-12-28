@@ -190,7 +190,7 @@ Grenzen:
 
 ### Wetterwarnungen
 
-GeoSphere warnt bis zu vier Tage voraus. Drei Sensoren zeigen deshalb die höchste Warnstufe (0 = keine, 1 = gelb, 2 = orange, 3 = rot):
+GeoSphere warnt bis zu vier Tage voraus. Drei Sensoren zeigen deshalb die höchste Warnstufe als Text: *Keine Warnung*, *Gelb*, *Orange* oder *Rot*.
 
 | Sensor | Zählt | Geeignet für |
 |---|---|---|
@@ -198,6 +198,7 @@ GeoSphere warnt bis zu vier Tage voraus. Drei Sensoren zeigen deshalb die höchs
 | Warnstufe angekündigt | Warnungen, die **erst beginnen** | vorbereiten, z. B. Gartenmöbel sichern |
 | Warnstufe | beide gemeinsam | Überblick, bestehende Automationen |
 
+- **In Automationen und Vorlagen** steht die Stufe als Zahl: 0 = keine, 1 = gelb, 2 = orange, 3 = rot. „Ab Orange“ heißt also „über 1“.
 - **Attribute:** Jeder Sensor listet seine Warnungen mit Typ, Stufe, Zeitraum, Auswirkungen und Empfehlungen auf.
 - **Genauer Wechsel:** Die Sensoren schalten zum Beginn und zum Ende einer Warnung um, nicht erst beim nächsten Abruf. Das gilt auch, wenn die Warnungs-API kurz ausfällt.
 - **Fehlende Zeiten:** Eine Warnung ohne Beginn gilt als laufend, eine ohne Ende bleibt gültig, solange GeoSphere sie liefert.

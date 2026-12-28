@@ -29,9 +29,18 @@
       "rain_start":       {"name": "Rain Start"},
       "rain_end":         {"name": "Rain End"},
       "precipitation_next_hour": {"name": "Precipitation Next 60 Minutes"},
-      "warning_level":    {"name": "Warning Level"},
-      "current_warning_level": {"name": "Current Warning Level"},
-      "upcoming_warning_level": {"name": "Upcoming Warning Level"},
+      "warning_level": {
+        "name": "Warning Level",
+        "state": {"0": "No warning", "1": "Yellow", "2": "Orange", "3": "Red"}
+      },
+      "current_warning_level": {
+        "name": "Current Warning Level",
+        "state": {"0": "No warning", "1": "Yellow", "2": "Orange", "3": "Red"}
+      },
+      "upcoming_warning_level": {
+        "name": "Upcoming Warning Level",
+        "state": {"0": "No warning", "1": "Yellow", "2": "Orange", "3": "Red"}
+      },
       "no2":              {"name": "Nitrogen Dioxide"},
       "o3":               {"name": "Ozone"},
       "pm10":             {"name": "PM10"},

@@ -29,9 +29,18 @@
       "rain_start":       {"name": "Regenbeginn"},
       "rain_end":         {"name": "Regenende"},
       "precipitation_next_hour": {"name": "Niederschlag nächste 60 Minuten"},
-      "warning_level":    {"name": "Warnstufe"},
-      "current_warning_level": {"name": "Warnstufe aktuell"},
-      "upcoming_warning_level": {"name": "Warnstufe angekündigt"},
+      "warning_level": {
+        "name": "Warnstufe",
+        "state": {"0": "Keine Warnung", "1": "Gelb", "2": "Orange", "3": "Rot"}
+      },
+      "current_warning_level": {
+        "name": "Warnstufe aktuell",
+        "state": {"0": "Keine Warnung", "1": "Gelb", "2": "Orange", "3": "Rot"}
+      },
+      "upcoming_warning_level": {
+        "name": "Warnstufe angekündigt",
+        "state": {"0": "Keine Warnung", "1": "Gelb", "2": "Orange", "3": "Rot"}
+      },
       "no2":              {"name": "Stickstoffdioxid"},
       "o3":               {"name": "Ozon"},
       "pm10":             {"name": "PM10"},

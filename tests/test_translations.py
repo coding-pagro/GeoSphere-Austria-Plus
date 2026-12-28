@@ -82,6 +82,26 @@ def test_warning_sensors_have_different_names(language):
     assert len({names[key]["name"] for key in _WARNING_KEYS}) == 3
 
 
+@pytest.mark.parametrize(("language", "levels"), [
+    ("strings", ["No warning", "Yellow", "Orange", "Red"]),
+    ("en", ["No warning", "Yellow", "Orange", "Red"]),
+    ("de", ["Keine Warnung", "Gelb", "Orange", "Rot"]),
+])
+def test_warning_levels_are_displayed_as_text(language, levels):
+    """Der Zustand bleibt die Zahl, Home Assistant zeigt dazu den Text."""
+    sensors = TEXTS[language]["entity"]["sensor"]
+    for key in _WARNING_KEYS:
+        assert sensors[key]["state"] == dict(zip("0123", levels, strict=True))
+
+
+def test_warning_levels_have_no_numeric_metadata():
+    """Mit Einheit oder state_class zeigte Home Assistant die Zahl statt des Textes."""
+    for name in ("_attr_state_class", "_attr_native_unit_of_measurement", "_attr_device_class"):
+        assert name not in vars(GeoSphereWarningSensor)
+        assert name not in vars(GeoSphereCurrentWarningSensor)
+        assert name not in vars(GeoSphereUpcomingWarningSensor)
+
+
 def test_warning_sensors_share_their_icons():
     icons = json.loads((_BASE / "icons.json").read_text(encoding="utf-8"))["entity"]["sensor"]
     assert [icons[key] for key in _WARNING_KEYS] == [icons["warning_level"]] * 3
