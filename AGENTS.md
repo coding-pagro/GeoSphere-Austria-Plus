@@ -37,6 +37,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 | `const.py` | Endpoints, model parameter maps, AQI breakpoints, condition thresholds, cache ages, polling intervals. |
 | `precipitation_phase.py` | Pure (HA-free) wet-bulb temperature and snow/sleet/rain thresholds. |
 | `precipitation_total.py` | Pure (HA-free) booking logic of the running precipitation total (`#116`). |
+| `rain_nowcast.py` | Pure (HA-free) rain start, end, 60-min amount and rain-expected rules from nowcast steps (`#131`). |
 | `daily_window.py` | Pure 6–21 h local-solar window helper shared by GeoSphere and Open-Meteo daily aggregation. |
 | `wind.py` | Pure (HA-free) wind speed and direction from u/v components. |
 | `forecast_alignment.py` | Pure (HA-free) experimental temperature alignment helpers (`#92`). |
@@ -61,6 +62,7 @@ Outside the integration, at the repository root:
 - `test_precipitation_total.py` — running total: booking, baseline, stored state, `day_sums`, total sensors.
 - `test_precipitation_location.py` — INCA daily total at the coordinates: request/summing, freshness, sensor, switch default, config/options schemas.
 - `test_location_current.py` — INCA current values at the coordinates (#113): request/conversion, coordinator states, sensors, diagnostics.
+- `test_rain_nowcast.py` — rain nowcast rules (#131): grid, gaps, start, end, amount, rain expected.
 - `test_wind.py` — wind speed and direction from u/v.
 - `test_forecast_alignment.py` — alignment helpers, reference selection, decay, throttled push, station-point forecast, options, diagnostics.
 - `test_daily_window.py` — 6–21 h local-solar window.
