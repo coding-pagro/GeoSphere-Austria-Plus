@@ -30,6 +30,8 @@ from .const import (
     INCA_RESET_DEADLINE,
     INCA_UPDATE_INTERVAL,
     PRECIPITATION_TODAY_RESET_DEADLINE,
+    RAIN_NOWCAST_MAX_CACHE_AGE,
+    RAIN_NOWCAST_UPDATE_INTERVAL,
     AIR_QUALITY_MAX_CACHE_AGE,
     CURRENT_MAX_CACHE_AGE,
     FORECAST_MAX_CACHE_AGE,
@@ -45,6 +47,7 @@ from .const import (
     ALIGNMENT_SAME_POINT_DEG,
 )
 from .open_meteo_api import fetch_open_meteo_daily
+from .rain_nowcast import RainOutlook, RainStep, rain_outlook
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -595,9 +598,14 @@ class GeoSpherePrecipitationTodayCoordinator(
 
 
 class IncaDomainMixin:
-    """Weitere INCA-Abrufe nach einer eindeutigen Gebietsantwort unterbinden."""
+    """Weitere Abrufe nach einer eindeutigen Gebietsantwort unterbinden.
+
+    Gilt für alle Datensätze mit begrenztem Gebiet, nicht nur für INCA.
+    """
 
     _out_of_domain = False
+    # Name des Datensatzes in den Meldungen
+    _domain_label = "INCA"
 
     if TYPE_CHECKING:
         update_interval: timedelta | None
@@ -611,16 +619,20 @@ class IncaDomainMixin:
     def out_of_domain(self) -> bool:
         return self._out_of_domain
 
+    @property
+    def _outside_message(self) -> str:
+        return f"Standort außerhalb des {self._domain_label}-Gebiets"
+
     @contextmanager
     def _inca_request(self) -> Iterator[None]:
         """Vor der allgemeinen API-Fehlerbehandlung in UpdateFailed übersetzen."""
         if self._out_of_domain:
-            raise UpdateFailed("Standort außerhalb des INCA-Gebiets")
+            raise UpdateFailed(self._outside_message)
         try:
             yield
         except GeoSphereApiError as err:
             if self._out_of_domain:
-                raise UpdateFailed("Standort außerhalb des INCA-Gebiets") from err
+                raise UpdateFailed(self._outside_message) from err
             if not isinstance(err, GeoSphereOutOfDomainError):
                 raise
             self._out_of_domain = True
@@ -635,14 +647,14 @@ class IncaDomainMixin:
                 # Der Gesamtzähler war beim vorigen, temporären Ausfall noch verfügbar.
                 self.async_update_listeners()
             _LOGGER.warning(
-                "Standort außerhalb des INCA-Gebiets, keine weiteren Abrufe "
-                "bis zum Neuladen des Eintrags: %s", err,
+                "%s, keine weiteren Abrufe bis zum Neuladen des Eintrags: %s",
+                self._outside_message, err,
             )
             raise UpdateFailed(str(err)) from err
         # Ältere HA-Versionen (2024.11) sperren parallele Abrufe nicht: Das
         # Ergebnis eines noch laufenden Abrufs gilt nach dem Ausschluss nicht mehr.
         if self._out_of_domain:
-            raise UpdateFailed("Standort außerhalb des INCA-Gebiets")
+            raise UpdateFailed(self._outside_message)
 
 
 class GeoSpherePrecipitationLocationCoordinator(
@@ -785,6 +797,108 @@ class GeoSphereLocationCurrentCoordinator(
         self._stale_logged = False
         self._retry_on_success(reading["record"])
         return reading["record"]
+
+
+class GeoSphereRainNowcastCoordinator(
+    IncaDomainMixin, _RetryMixin, DataUpdateCoordinator[list[RainStep]]
+):
+    """Regen-Nowcast an den Koordinaten (#131), unabhängig von den Vorhersagemodellen.
+
+    Die Altersgrenze zählt ab dem Beginn des Modelllaufs. Zustände je Abruf wie
+    beim GeoSphereLocationCurrentCoordinator: frisch, veraltet (leere Liste,
+    keine beschleunigten Retries) oder fehlgeschlagen (Cache bis zur Grenze).
+    """
+
+    _domain_label = "Nowcast"
+
+    # Klassenattribute, weil Tests Koordinatoren ohne __init__ bauen.
+    # Beginn des neuesten angenommenen Laufs; übersteht veraltete und
+    # fehlgeschlagene Abrufe und wird nie kleiner.
+    reference_time: datetime | None = None
+    _stale_logged: bool = False
+
+    def __init__(self, hass: HomeAssistant, lat: float, lon: float) -> None:
+        self.lat = lat
+        self.lon = lon
+        self._api = GeoSphereApi(async_get_clientsession(hass))
+        self._last_good_data: list[RainStep] | None = None
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_rain_nowcast_{lat}_{lon}",
+            update_interval=timedelta(minutes=RAIN_NOWCAST_UPDATE_INTERVAL),
+        )
+        self._retry_init(RAIN_NOWCAST_MAX_CACHE_AGE)
+
+    def _cache_expired(self) -> bool:
+        """Alter des Laufs prüfen, nicht das des Abrufs."""
+        return (
+            self.reference_time is None
+            or dt_util.utcnow() - self.reference_time >= self._max_cache_age
+        )
+
+    @property
+    def usable(self) -> bool:
+        """Sind die Daten auch jetzt noch gültig (Gebiet und Alter des Laufs)?
+
+        Die Entitäten fragen das bei jeder Neuberechnung. Ein Lauf läuft so auch
+        zwischen zwei Abrufen ab.
+        """
+        return not self.out_of_domain and not self._cache_expired()
+
+    @property
+    def outlook(self) -> RainOutlook:
+        """Ergebnisse zum jetzigen Zeitpunkt."""
+        return rain_outlook(self.data or [], dt_util.utcnow())
+
+    async def _async_update_data(self) -> list[RainStep]:
+        try:
+            with self._inca_request():
+                reading = await self._api.get_rain_nowcast(
+                    self.lat, self.lon, dt_util.utcnow()
+                )
+        except GeoSphereApiError as err:
+            cached = self._retry_on_failure("GeoSphere Regen-Nowcast", err)
+            if cached is not None:
+                return cast("list[RainStep]", cached)
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="rain_nowcast_api_error",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+        superseded = (
+            self.reference_time is not None
+            and reading["reference_time"] < self.reference_time
+        )
+        if not superseded:
+            self.reference_time = reading["reference_time"]
+
+        if self._cache_expired():
+            if not self._stale_logged:
+                self._stale_logged = True
+                _LOGGER.warning(
+                    "Regen-Nowcast für %s, %s nicht verfügbar: Lauf von %s ist "
+                    "mindestens %d min alt",
+                    self.lat, self.lon, self.reference_time,
+                    int(self._max_cache_age.total_seconds() // 60),
+                )
+            # Wie bei INCA: Die API ist erreichbar, liefert aber nichts Brauchbares.
+            self._reset_retry_state()
+            self._last_good_data = None
+            return []
+
+        self._stale_logged = False
+        if superseded:
+            # Ein älterer Lauf verdrängt den neueren nicht und verlängert ihn nicht
+            _LOGGER.debug(
+                "Älteren Nowcast-Lauf %s verworfen, %s gilt weiter",
+                reading["reference_time"], self.reference_time,
+            )
+            self._reset_retry_state()
+            return self._last_good_data or []
+        self._retry_on_success(reading["steps"])
+        return reading["steps"]
 
 
 # Marker: Stationsreihe wurde in diesem Lauf noch nicht abgerufen

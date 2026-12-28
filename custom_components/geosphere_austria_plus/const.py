@@ -15,6 +15,7 @@ CONF_ENABLE_AIR_QUALITY = "enable_air_quality"
 CONF_ENABLE_PRECIPITATION_LOCATION = "enable_precipitation_location"
 # Istwerte an den Koordinaten (INCA-Analyse, #113), gleiche Regel ohne Schlüssel
 CONF_ENABLE_LOCATION_CURRENT = "enable_location_current"
+CONF_ENABLE_RAIN_NOWCAST = "enable_rain_nowcast"
 # Experimentell (#92): Temperaturvorhersage an eine aktuelle Messung angleichen
 CONF_FORECAST_ALIGNMENT = "forecast_alignment"
 CONF_REFERENCE_SENSOR = "reference_sensor"
@@ -24,6 +25,7 @@ DATA_CURRENT = "current"
 DATA_PRECIPITATION_TODAY = "precipitation_today"
 DATA_PRECIPITATION_LOCATION = "precipitation_today_location"
 DATA_LOCATION_CURRENT = "location_current"
+DATA_RAIN_NOWCAST = "rain_nowcast"
 DATA_FORECASTS = "forecasts"
 DATA_WARNINGS = "warnings"
 DATA_AIR_QUALITY = "air_quality"
@@ -58,6 +60,8 @@ AIR_QUALITY_UPDATE_INTERVAL = 60  # Minuten (Modell aktualisiert stündlich)
 # INCA-Analyse: stündliche Werte; v2 erschien im Forecast-Log 28–38 min nach der
 # vollen Stunde. 15 min, damit ein neuer Wert bald ankommt.
 INCA_UPDATE_INTERVAL = 15       # Minuten
+# Regen-Nowcast (#131): alle 15 min erscheint ein neuer Lauf
+RAIN_NOWCAST_UPDATE_INTERVAL = 15  # Minuten
 
 # Höchstalter des Last-known-good-Caches (Minuten): Bis dahin überbrückt ein
 # Coordinator API-Fehler mit den letzten Daten, danach meldet er den Fehler
@@ -71,6 +75,9 @@ OPEN_METEO_MAX_CACHE_AGE = 1440   # Tagesverlängerung ab Tag 3, ändert sich la
 # INCA: Der letzte veröffentlichte Stundenwert ist im Normalbetrieb bis zu
 # ~100 min alt (Stunde + Publikationslatenz). 180 min lassen eine Stunde Luft.
 INCA_MAX_CACHE_AGE = 180
+# Regen-Nowcast: Alter des Laufs. Ein Lauf erscheint bis zu ~30 min nach seinem
+# Beginn und reicht 3 h weit; nach 90 min bleibt noch die Hälfte davon.
+RAIN_NOWCAST_MAX_CACHE_AGE = 90
 
 # Tagessumme des Niederschlags (#101): Das letzte Intervall eines Tages trägt
 # den Zeitstempel der lokalen Mitternacht und erscheint erst danach. Die
@@ -125,6 +132,7 @@ AQI_BREAKPOINTS: dict[str, list[float]] = {
 # fünf Stationen über 30 Tage gegen TAWES geprüft wurde (#97); v1 wird von
 # GeoSphere Ende Dezember 2026 eingestellt.
 INCA_RESOURCE = "inca-v2-1h-1km"
+RAIN_NOWCAST_RESOURCE = "nowcast-v1-15min-1km"
 INCA_PRECIPITATION_PARAM = "tp"
 # Der Abruf beginnt einige Stunden vor Mitternacht: Kurz nach Mitternacht ist
 # noch kein Zeitstempel des neuen Tages veröffentlicht, und ein Zeitraum ohne

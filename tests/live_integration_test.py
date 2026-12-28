@@ -160,6 +160,32 @@ async def check_inca_current(session, api, lat, lon):
         fail(f"get_current_location: {e}")
 
 
+async def check_rain_nowcast(api, lat, lon):
+    """Lauf, Raster und Horizont des Regen-Nowcasts prüfen (#131)."""
+    from datetime import datetime, timedelta, timezone
+
+    from custom_components.geosphere_austria_plus.const import RAIN_NOWCAST_MAX_CACHE_AGE
+    from custom_components.geosphere_austria_plus.rain_nowcast import STEP, rain_outlook
+
+    now = datetime.now(timezone.utc)
+    try:
+        reading = await api.get_rain_nowcast(lat, lon, now)
+    except Exception as e:
+        fail(f"get_rain_nowcast: {e}")
+        return
+    run, steps = reading["reference_time"], reading["steps"]
+    age = now - run
+    check = ok if age < timedelta(minutes=RAIN_NOWCAST_MAX_CACHE_AGE) else fail
+    check(f"run {run:%H:%M} UTC, {age.total_seconds() / 60:.0f} min old")
+    expected = [run + STEP * i for i in range(1, 13)]
+    if [s.timestamp for s in steps] != expected:
+        fail(f"unexpected time axis: {[f'{s.timestamp:%H:%M}' for s in steps]}")
+    elif any(s.rr is None for s in steps):
+        fail(f"missing values: {[s.rr for s in steps]}")
+    else:
+        ok(f"12 steps up to {steps[-1].timestamp:%H:%M} UTC, {rain_outlook(steps, now)}")
+
+
 async def run_tests():
     from custom_components.geosphere_austria_plus.api import GeoSphereApi
 
@@ -219,6 +245,10 @@ async def run_tests():
         # --- INCA analysis: current values at the coordinates (#113) ---
         print(f"\nINCA current values (lat={lat:.3f}, lon={lon:.3f}):")
         await check_inca_current(session, api, lat, lon)
+
+        # --- Rain nowcast at the coordinates (#131) ---
+        print(f"\nRain nowcast (lat={lat:.3f}, lon={lon:.3f}):")
+        await check_rain_nowcast(api, lat, lon)
 
         # --- Open-Meteo daily extension ---
         print(f"\nOpen-Meteo daily (lat={lat:.3f}, lon={lon:.3f}):")

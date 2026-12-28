@@ -160,6 +160,9 @@
     "location_current_api_error": {
       "message": "GeoSphere INCA current values API error: {error}"
     },
+    "rain_nowcast_api_error": {
+      "message": "GeoSphere rain nowcast API error: {error}"
+    },
     "forecast_api_error": {
       "message": "GeoSphere forecast API error for model {model}: {error}"
     },

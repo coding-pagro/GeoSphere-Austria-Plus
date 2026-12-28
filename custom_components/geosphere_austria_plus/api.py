@@ -20,6 +20,7 @@ from .const import (
     INCA_RADIATION_MIN,
     INCA_PRECIPITATION_PARAM,
     INCA_RESOURCE,
+    RAIN_NOWCAST_RESOURCE,
     TAWES_RESOURCE,
     TAWES_PARAMS,
     NWP_PARAMS,
@@ -35,6 +36,7 @@ from .const import (
     CHEM_RESOURCE,
     CHEM_PARAMS,
 )
+from .rain_nowcast import STEP, RainStep, floor_to_step
 from .wind import wind_direction_from_uv, wind_speed_from_uv
 
 _LOGGER = logging.getLogger(__name__)
@@ -99,8 +101,23 @@ class LocationCurrentReading(TypedDict):
     record: dict[str, Any]
 
 
+class RainNowcastReading(TypedDict):
+    """Niederschlag des Nowcasts an einem Punkt (#131)."""
+
+    reference_time: datetime  # Beginn des Modelllaufs, UTC
+    steps: list[RainStep]
+
+
+def _parse_utc(text: str) -> datetime:
+    """ISO-Zeitstempel der API nach UTC umrechnen (ohne Zone gilt UTC)."""
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
 def _finite_at(series: Any, index: int) -> float | None:
-    """Wert einer INCA-Parameterreihe, None wenn er fehlt oder keine endliche Zahl ist."""
+    """Wert einer Parameterreihe, None wenn er fehlt oder keine endliche Zahl ist."""
     values = series.get("data") if isinstance(series, dict) else None
     if not isinstance(values, list) or index >= len(values):
         return None
@@ -470,6 +487,71 @@ class GeoSphereApi:
             "analysis_time": newest[0],
             "record": _inca_current_record(parameters, newest[1]),
         }
+
+    async def get_rain_nowcast(
+        self, lat: float, lon: float, now: datetime
+    ) -> RainNowcastReading:
+        """Niederschlag je 15 Minuten für die nächsten 3 Stunden (#131).
+
+        Bewusst getrennt von get_forecast: Dort wird ein fehlender Wert zu 0,0,
+        hier bleibt er None.
+        """
+        url = (
+            f"{API_BASE}/timeseries/forecast/{RAIN_NOWCAST_RESOURCE}"
+            f"?parameters=rr&lat_lon={lat},{lon}&output_format=geojson"
+        )
+        try:
+            async with self._session.get(url, timeout=TIMEOUT) as resp:
+                if resp.status == 400:
+                    body = await resp.json(content_type=None)
+                    detail = body.get("detail", "") if isinstance(body, dict) else ""
+                    _check_inca_bounds(detail)
+                    raise GeoSphereApiError(
+                        f"Fehler beim Abrufen des Regen-Nowcasts: HTTP 400 – {detail}"
+                    )
+                resp.raise_for_status()
+                data = await resp.json(content_type=None)
+            return self._parse_rain_nowcast(data, now)
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            LookupError,
+            OverflowError,
+        ) as err:
+            raise GeoSphereApiError(
+                f"Fehler beim Abrufen des Regen-Nowcasts: {describe_error(err)}"
+            ) from err
+
+    @staticmethod
+    def _parse_rain_nowcast(data: Any, now: datetime) -> RainNowcastReading:
+        """Lauf und Schritte lesen; eine unbrauchbare Antwort wirft.
+
+        Ein einzelner unlesbarer Zeitstempel oder Wert ist nur eine Lücke.
+        """
+        reference_time = _parse_utc(data["reference_time"])
+        # Ein Lauf aus der Zukunft würde alle folgenden richtigen Läufe als
+        # älter abweisen; einer neben dem Raster passt zu keinem Schritt.
+        if reference_time - now > STEP or floor_to_step(reference_time) != reference_time:
+            raise ValueError(f"unplausible Laufzeit {reference_time}")
+        timestamps = data["timestamps"]
+        series = data["features"][0]["properties"]["parameters"]["rr"]
+        if not isinstance(timestamps, list) or not isinstance(series["data"], list):
+            raise TypeError("unerwartetes Antwortformat")
+
+        steps: list[RainStep] = []
+        for index, text in enumerate(timestamps):
+            try:
+                timestamp = _parse_utc(text)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            rr = _finite_at(series, index)
+            steps.append(RainStep(timestamp, None if rr is None or rr < 0 else rr))
+        if not steps:
+            raise ValueError("keine lesbaren Zeitstempel")
+        return {"reference_time": reference_time, "steps": steps}
 
     @staticmethod
     def _previous_start_utc(

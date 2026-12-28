@@ -160,6 +160,9 @@
     "location_current_api_error": {
       "message": "GeoSphere-INCA-API-Fehler (Istwerte am Standort): {error}"
     },
+    "rain_nowcast_api_error": {
+      "message": "GeoSphere-Nowcast-API-Fehler (Regen): {error}"
+    },
     "forecast_api_error": {
       "message": "GeoSphere-Vorhersage-API-Fehler für Modell {model}: {error}"
     },
