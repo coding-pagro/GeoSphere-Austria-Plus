@@ -604,12 +604,12 @@ class TestLocationCurrentSwitch:
 
 
 class TestRainNowcastSwitch:
-    """Schalter für den Regen-Nowcast (#131): ohne Auswahl an, unabhängig von der Station."""
+    """Schalter für den Regen-Nowcast (#131): ohne Auswahl aus, unabhängig von der Station."""
 
     @pytest.mark.parametrize(("data", "options", "expected"), [
-        ({}, {}, True),
-        ({CONF_STATION_ID: "11035"}, {}, True),
-        ({CONF_ENABLE_RAIN_NOWCAST: False}, {}, False),
+        ({}, {}, False),
+        ({CONF_STATION_ID: "11035"}, {}, False),
+        ({CONF_ENABLE_RAIN_NOWCAST: True}, {}, True),
         ({CONF_ENABLE_RAIN_NOWCAST: True}, {CONF_ENABLE_RAIN_NOWCAST: False}, False),
     ])
     async def test_forms_show_the_effective_value(self, data, options, expected, monkeypatch):

@@ -12,8 +12,14 @@ from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
 STEP = timedelta(minutes=15)
-# Ab dieser Menge je Schritt zählt er als nass; filtert Spuren wie 0,02 mm
-WET_THRESHOLD_MM = 0.1
+# Ab dieser Menge je Schritt zählt er als nass. Der Nowcast kündigt Regen oft
+# nur mit Spuren an: Aus trockener Lage erkennt 0,02 mm 58 % des Regens der
+# nächsten Stunde, 0,1 mm nur 26 % (Forecast-Log, 25.10.–27.12.2026; Tabelle in
+# docs/architecture/coordinators_and_resilience.md)
+WET_THRESHOLD_MM = 0.02
+# Eine Regenphase endet mit dem ersten Schritt unter dieser Menge. Mit 0,02 mm
+# würde der Nowcast nur 18 % der gemessenen Regenenden erkennen, so sind es 61 %.
+END_THRESHOLD_MM = 0.1
 # Menge und „Regen erwartet“: der laufende Schritt und die drei folgenden
 WINDOW_STEPS = 4
 
@@ -88,16 +94,18 @@ def _first_rain(
 
     Regnet es schon, ist der Beginn unbekannt. Beide Zeitpunkte sind der Anfang
     des jeweiligen Schritts, also sein Zeitstempel minus 15 Minuten.
+    Die Phase beginnt ab WET_THRESHOLD_MM und endet unter END_THRESHOLD_MM.
     """
     start: datetime | None = None
     raining = False
     timestamp = first
     while (rr := values.get(timestamp)) is not None:
-        if _is_wet(rr):
-            if not raining and timestamp > first:
-                start = timestamp - STEP
+        if raining:
+            if rr < END_THRESHOLD_MM:
+                return start, timestamp - STEP
+        elif _is_wet(rr):
             raining = True
-        elif raining:
-            return start, timestamp - STEP
+            if timestamp > first:
+                start = timestamp - STEP
         timestamp += STEP
     return start, None

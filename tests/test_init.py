@@ -751,10 +751,10 @@ class TestRainNowcast:
         ]
 
     @pytest.mark.parametrize(("data", "options", "created"), [
-        ({}, {}, True),                                   # bestehender Eintrag ohne Schlüssel
-        ({CONF_STATION_ID: "11035"}, {}, True),           # Station ändert den Standard nicht
-        ({CONF_FORECAST_MODELS: []}, {}, True),
-        ({CONF_ENABLE_RAIN_NOWCAST: False}, {}, False),
+        ({}, {}, False),                                  # bestehender Eintrag ohne Schlüssel
+        ({CONF_STATION_ID: "11035"}, {}, False),          # Station ändert den Standard nicht
+        ({CONF_ENABLE_RAIN_NOWCAST: True}, {}, True),
+        ({CONF_ENABLE_RAIN_NOWCAST: True, CONF_FORECAST_MODELS: []}, {}, True),
         ({CONF_ENABLE_RAIN_NOWCAST: True}, {CONF_ENABLE_RAIN_NOWCAST: False}, False),
         ({CONF_ENABLE_RAIN_NOWCAST: False}, {CONF_ENABLE_RAIN_NOWCAST: True}, True),
     ])
@@ -769,7 +769,7 @@ class TestRainNowcast:
         assert removed == (set() if created else self._KEYS)
 
     async def test_entities_survive_a_failed_first_fetch(self):
-        entry = self._entry()
+        entry = self._entry({CONF_ENABLE_RAIN_NOWCAST: True})
         _, rain, registry, tracker, _ = await self._setup(
             entry, registered=self._registered(entry), fails=True
         )
@@ -779,7 +779,7 @@ class TestRainNowcast:
         tracker.assert_called_once()
 
     async def test_quarter_timer_only_updates_the_entities(self):
-        entry = self._entry()
+        entry = self._entry({CONF_ENABLE_RAIN_NOWCAST: True})
         hass, _, _, tracker, _ = await self._setup(entry)
         coordinator = hass.data[DOMAIN][entry.entry_id][DATA_RAIN_NOWCAST]
         tracker.assert_called_once()
@@ -798,7 +798,7 @@ class TestRainNowcast:
     async def test_both_unload_paths_cancel_the_timer_once(self):
         from custom_components.geosphere_austria_plus import async_unload_entry
 
-        entry = self._entry()
+        entry = self._entry({CONF_ENABLE_RAIN_NOWCAST: True})
         hass, _, _, _, removers = await self._setup(entry)
         coordinator = hass.data[DOMAIN][entry.entry_id][DATA_RAIN_NOWCAST]
         hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
@@ -811,7 +811,7 @@ class TestRainNowcast:
         removers[0].assert_called_once_with()
 
     async def test_timer_start_is_idempotent_and_restartable(self):
-        entry = self._entry()
+        entry = self._entry({CONF_ENABLE_RAIN_NOWCAST: True})
         hass, _, _, _, removers = await self._setup(entry)
         coordinator = hass.data[DOMAIN][entry.entry_id][DATA_RAIN_NOWCAST]
         with patch(f"{_PATCH_BASE}.coordinator.async_track_time_change") as tracker:

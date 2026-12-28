@@ -36,7 +36,7 @@ def test_dry():
 
 def test_rain_starts_later():
     """Dritter Schritt (14:30–14:45) ist der erste nasse, der fünfte wieder trocken."""
-    assert outlook(0.0, 0.05, 0.3, 0.2, 0.0) == RainOutlook(at(14, 30), at(15, 0), 0.55, True)
+    assert outlook(0.0, 0.01, 0.3, 0.2, 0.0) == RainOutlook(at(14, 30), at(15, 0), 0.51, True)
 
 
 def test_already_raining():
@@ -59,7 +59,7 @@ def test_start_stays_unknown_while_raining():
     assert (result.start, result.end) == (None, at(14, 15))
 
 
-@pytest.mark.parametrize(("rr", "wet"), [(0.1, True), (0.09, False), (0.0999, False)])
+@pytest.mark.parametrize(("rr", "wet"), [(0.02, True), (0.0199, False), (0.01, False)])
 def test_threshold(rr, wet):
     result = outlook(0.0, rr, 0.0, 0.0)
     assert result.expected is wet
@@ -67,7 +67,19 @@ def test_threshold(rr, wet):
 
 
 def test_amount_includes_traces_and_only_four_steps():
-    assert outlook(0.02, 0.03, 0.04, 0.05, 9.0) == RainOutlook(at(15, 0), None, 0.14, False)
+    assert outlook(0.01, 0.01, 0.01, 0.01, 9.0) == RainOutlook(at(15, 0), None, 0.04, False)
+
+
+def test_light_rain_announced_as_traces():
+    """So kündigt der Nowcast Regen meist an: lauter kleine Werte."""
+    result = outlook(0.0, 0.02, 0.04, 0.05, 0.0)
+    assert (result.start, result.amount, result.expected) == (at(14, 15), 0.11, True)
+
+
+@pytest.mark.parametrize(("rr", "ends"), [(0.1, False), (0.0999, True), (0.02, True), (0.0, True)])
+def test_rain_ends_below_the_end_threshold(rr, ends):
+    """Das Ende hat eine eigene, höhere Schwelle als der Beginn."""
+    assert outlook(0.5, rr, rr, rr).end == (at(14, 15) if ends else None)
 
 
 def test_rain_after_the_window_is_not_expected():

@@ -6,19 +6,18 @@
 [![Marketplace](https://img.shields.io/badge/Marketplace-Custom-orange.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=coding-pagro&repository=GeoSphere-Austria-Plus&category=integration)
 [![Quality Scale](https://img.shields.io/badge/quality_scale-platinum-e5e4e2.svg)](https://developers.home-assistant.io/docs/core/integration-quality-scale/)
 
-**Wetter für Österreich in einer Integration: Messwerte deiner Wetterstation, Vorhersage bis 14 Tage, Regenbeginn und amtliche Warnungen.** Die Daten kommen von [GeoSphere Austria](https://www.geosphere.at/) (früher ZAMG), kostenlos und ohne API-Key.
+**Wetter für Österreich in einer Integration: Messwerte deiner Wetterstation, Vorhersage bis 14 Tage, amtliche Warnungen und Luftqualität.** Die Daten kommen von [GeoSphere Austria](https://www.geosphere.at/) (früher ZAMG), kostenlos und ohne API-Key.
 
-- 🌧️ **Markise einfahren, bevor es regnet:** Regenbeginn, Regenende und Menge für deinen Standort, alle 15 Minuten neu.
 - 🌡️ **Gemessen, nicht nur berechnet:** aktuelle Werte der gewählten Wetterstation alle 10 Minuten. Ohne Station in der Nähe kommen sie aus der stündlichen INCA-Analyse für deinen Standort.
 - 📅 **Heute und die nächsten Tage:** 48 Stunden stündlich, dazu 2–3 Tage aus den GeoSphere-Modellen mit 1 km Auflösung, auf Wunsch mit Open-Meteo auf bis zu 14 Tage verlängert.
 - ⚠️ **Vor Unwetter gewarnt:** amtliche Warnstufen mit Auswirkungen und Empfehlungen, direkt für Automationen nutzbar.
 - 🌿 **Garten und Gesundheit:** Tagesniederschlag für die Bewässerung und Luftqualität nach dem Europäischen Luftqualitätsindex.
 
-> **In English:** Austrian weather in one Home Assistant integration: measurements from a nearby weather station, hourly (48 h) and daily forecasts (optionally up to 14 days with Open-Meteo), start and end of rain for your location, official weather warnings and air quality. The data comes from the public [GeoSphere Austria DataHub](https://dataset.api.hub.geosphere.at/), no API key needed. Install it from the Home Assistant Marketplace (*Settings → Marketplace → Add from link*, with the URL of this repository; on Home Assistant 2026.10 or older via HACS as a custom repository), then add **GeoSphere Austria Plus** under *Settings → Devices & services*. The user interface is available in English and German; the full documentation below is in German.
+> **In English:** Austrian weather in one Home Assistant integration: measurements from a nearby weather station, hourly (48 h) and daily forecasts (optionally up to 14 days with Open-Meteo), official weather warnings and air quality. The data comes from the public [GeoSphere Austria DataHub](https://dataset.api.hub.geosphere.at/), no API key needed. Install it from the Home Assistant Marketplace (*Settings → Marketplace → Add from link*, with the URL of this repository; on Home Assistant 2026.10 or older via HACS as a custom repository), then add **GeoSphere Austria Plus** under *Settings → Devices & services*. The user interface is available in English and German; the full documentation below is in German.
 
 ## Ist Plus das Richtige für mich?
 
-**Ja,** wenn du Messwerte, Vorhersage, Regenbeginn und Warnungen für einen Ort in Österreich an einer Stelle haben willst.
+**Ja,** wenn du Messwerte, Vorhersage und Warnungen für einen Ort in Österreich an einer Stelle haben willst.
 
 **Eine andere Integration passt besser,** wenn du
 
@@ -36,7 +35,6 @@
 | **14 TAWES-Sensoren** (Temperatur, Feuchte, Druck, Wind, Niederschlag heute, Strahlung, Bodentemperatur, …) | ✅ |
 | **Niederschlag heute am Standort** (INCA-Analyse an den Koordinaten, auch ohne TAWES-Station) | ✅ |
 | **Istwerte am Standort** (Temperatur, Feuchte, Taupunkt, Wind, Luftdruck, Strahlung aus der INCA-Analyse, auch ohne TAWES-Station) | ✅ |
-| **Regen-Nowcast** (Regenbeginn, Regenende, Menge der nächsten 60 Minuten, „Regen erwartet“; alle 15 Minuten neu) | ✅ |
 | **Niederschlag gesamt** (fortlaufender Zähler, je Tagessensor einer) | ✅ |
 | **Wetterbedingungen (condition)** inkl. Gewitter-Erkennung über GeoSphere-Symbolcode | ✅ |
 | **Stündliche Vorhersage (hourly forecast, 48 h)** mit Solarstrahlung, Schneefallgrenze, CAPE, Böen | ✅ |
@@ -47,6 +45,7 @@
 | 0–3 Vorhersagemodelle pro Station wählbar | ✅ |
 | **Robust gegen API-Ausfälle** (zeitlich begrenzter Last-known-good-Cache + Fibonacci-Backoff-Retry) | ✅ |
 | Kein API-Key erforderlich | ✅ |
+| **Regen-Nowcast** (Regenbeginn, Regenende, Menge der nächsten 60 Minuten, „Regen erwartet“) | 🧪 experimentell, standardmäßig aus |
 
 ### TAWES-Sensoren
 
@@ -133,22 +132,45 @@ Die TAWES-Station ist optional. Woher die aktuellen Werte der Wetterentität kom
 
 ### Regen-Nowcast (Beginn, Ende, Menge)
 
-Vier Entitäten sagen, ob es **an den konfigurierten Koordinaten** in den nächsten drei Stunden regnet, zum Beispiel für Markise, Dachfenster oder Bewässerung. Quelle ist der GeoSphere-**Nowcast** (`nowcast-v1-15min-1km`, Parameter `rr`), unabhängig von TAWES-Station und gewählten Vorhersagemodellen:
+> 🧪 **Experimentell und standardmäßig aus.** Im Herbst und Winter war der Nowcast [kaum besser als die stündliche Vorhersage](#wie-zuverlässig-ist-der-regen-nowcast). Ob er bei Sommergewittern mehr bringt, ist noch nicht gemessen. Einschalten: **Einstellungen → Geräte & Dienste → Konfigurieren → Regen-Nowcast am Standort**.
+
+Vier Entitäten schätzen, ob es **an den konfigurierten Koordinaten** in den nächsten drei Stunden regnet, zum Beispiel als Hinweis für Markise, Dachfenster oder Bewässerung. Quelle ist der GeoSphere-**Nowcast** (`nowcast-v1-15min-1km`, Parameter `rr`), unabhängig von TAWES-Station und gewählten Vorhersagemodellen:
 
 | Entität | Typ | Bedeutung |
 |---|---|---|
 | Regenbeginn | Zeitstempel | Beginn des nächsten Niederschlags. *„Unbekannt“*, wenn es schon regnet oder nichts in Sicht ist |
 | Regenende | Zeitstempel | Ende des laufenden oder nächsten Niederschlags. *„Unbekannt“*, wenn keiner kommt oder er länger dauert, als der Nowcast reicht |
 | Niederschlag nächste 60 Minuten | mm | Summe der nächsten vier 15-Minuten-Schritte |
-| Regen erwartet | Binärsensor | *Ein*, wenn mindestens einer dieser vier Schritte 0,1 mm oder mehr bringt |
+| Regen erwartet | Binärsensor | *Ein*, wenn mindestens einer dieser vier Schritte 0,02 mm oder mehr bringt |
 
-- **Jeder Niederschlag zählt**, auch Schnee. Als nass gilt ein 15-Minuten-Schritt ab 0,1 mm. Kleinere Spuren zählen nur bei der Menge mit. Ein einzelner trockener Schritt beendet eine Regenphase.
+- **Jeder Niederschlag zählt**, auch Schnee. Als nass gilt ein 15-Minuten-Schritt ab 0,02 mm, weil der Nowcast Regen oft nur mit kleinen Mengen ankündigt. Noch kleinere Spuren zählen nur bei der Menge mit. Eine Regenphase endet mit dem ersten Schritt unter 0,1 mm. Bei Nieselregen kann das Regenende deshalb mehrmals nach hinten rücken.
 - **Auflösung 15 Minuten:** Beginn und Ende liegen immer auf einer Viertelstunde. Der laufende Schritt zählt ganz mit, auch seine schon vergangenen Minuten. „Nächste 60 Minuten“ reicht deshalb tatsächlich 45 bis 60 Minuten voraus.
 - **Verzögerung:** Ein neuer Lauf erscheint alle 15 Minuten, in Stichproben 15 bis 30 Minuten nach seinem Beginn. Die Integration ruft alle 15 Minuten ab und rechnet die Entitäten zusätzlich zu jeder Viertelstunde neu. Einen Schauer, der sich gerade erst bildet, kennt der Nowcast nicht.
 - **Ausfall:** Ist der letzte Lauf 90 Minuten oder älter, wechseln alle vier auf *„nicht verfügbar“*. Fehlt in der Antwort ein einzelner Wert, gilt er nicht als trocken: Was sich ohne ihn nicht bestimmen lässt, ist *„unbekannt“*.
 - **Zeitstempel (Annahme):** Die Integration liest einen Wert als Menge der 15 Minuten **vor** seinem Zeitstempel. GeoSphere dokumentiert das nicht. Für den ersten Wert eines Laufs bestätigt es ein Vergleich mit 238 TAWES-Stationen (28.12.2026), für die Prognoseschritte ist es angenommen.
-- **Abschalten:** Der Schalter *Regen-Nowcast am Standort* in den Optionen ist von Anfang an ein, auch bei bestehenden Einträgen. Der Nowcast verursacht 4 zusätzliche Anfragen pro Stunde.
+- **Kosten:** Eingeschaltet verursacht der Nowcast 4 zusätzliche Anfragen pro Stunde.
 - **Außerhalb des Nowcast-Gebiets** bleiben die Entitäten *„nicht verfügbar“*, und die Integration fragt nicht weiter ab.
+
+#### Wie zuverlässig ist der Regen-Nowcast?
+
+Verglichen mit den Messungen von 25 Wetterstationen (25.10. bis 27.12.2026):
+
+| War es vorher 30 Minuten trocken, … | Anteil |
+|---|---|
+| hat *Regen erwartet* den Regen der nächsten 60 Minuten gemeldet | 58 % |
+| … bei mindestens 0,5 mm in dieser Stunde | 80 % |
+| folgte auf die Meldung kein messbarer Regen | 58 % |
+| war der Sensor in Stunden ohne Regen fälschlich *ein* | 4 % |
+| stimmte ein angekündigter *Regenbeginn* auf 30 Minuten genau | 24 % |
+
+**Zum Vergleich die stündliche NWP-Vorhersage** (ab 0,1 mm, nur Läufe zur vollen Stunde): Sie erkannte 52 % des Regens der nächsten Stunde bei 58 % Meldungen ohne Regen, der Nowcast in denselben Fällen 55 % bei 57 %.
+
+**Regenende:** Regnete es gerade, kündigte der Nowcast 61 % der Regenenden der nächsten zwei Stunden an. 41 % der angekündigten Enden stimmten auf 30 Minuten genau.
+
+- **Nur ein grober Hinweis:** Was nicht nass werden darf, braucht zusätzlich einen Regensensor am Haus.
+- **Den Regenbeginn als grobe Schätzung lesen.** Nach der Hälfte der Ankündigungen regnete es innerhalb von drei Stunden gar nicht messbar.
+- **Wer weniger Fehlalarme will,** nimmt als Auslöser *Niederschlag nächste 60 Minuten* mit einer eigenen Schwelle und verpasst dafür mehr Regen.
+- **Sommergewitter sind nicht geprüft,** die Messdaten stammen aus Herbst und Winter.
 
 ### Niederschlag gesamt (fortlaufender Zähler)
 
@@ -193,7 +215,7 @@ Werte in µg/m³, auf ganze Zahlen gerundet. Der Index ist die schlechteste Stuf
 |---|---|---|---|
 | `nwp-v2-1h-1km` | 1 h / 1 km | ~60 h | **Numerische Wettervorhersage (Standard).** Kontrolllauf von C-LAEF AlpeAdria, neue Läufe alle 3 h – gute Gesamtgenauigkeit für Temperatur, Wind, Niederschlag und Luftdruck. |
 | `ensemble-v2-1h-1km` | 1 h / 1 km | ~60 h | **Ensemble-Vorhersage.** C-LAEF-Ensemble, verwendet wird der Median (p50) aller Läufe. Robuster als ein einzelner NWP-Lauf, glättet aber Extremereignisse ab. |
-| `nowcast-v1-15min-1km` | 15 min / 1 km | 2–3 h | **Nowcast.** Keine Modellrechnung, sondern Radarextrapolation – aktuell gemessene Niederschlagszellen werden fortgeschrieben. Sehr präzise für unmittelbar bevorstehenden Regen oder Gewitter, danach rapider Qualitätsverlust. Liefert nur stündliche Vorhersage (kein Daily-Forecast). |
+| `nowcast-v1-15min-1km` | 15 min / 1 km | 2–3 h | **Nowcast.** Keine Modellrechnung, sondern Radarextrapolation – aktuell gemessene Niederschlagszellen werden fortgeschrieben. Am besten geeignet für die nächste Stunde; neu aufziehenden Regen erkennt er nur teilweise ([gemessene Trefferquote](#wie-zuverlässig-ist-der-regen-nowcast)). Liefert nur stündliche Vorhersage (kein Daily-Forecast). |
 
 **Empfehlung:** Für den Alltagseinsatz empfiehlt sich **NWP** (Standard). **Ensemble** liefert verlässlichere Tendenzen mit weniger Ausreißern. **Nowcast** ist sinnvoll, wenn es primär darum geht, ob es in den nächsten 1–2 Stunden regnet.
 
@@ -239,7 +261,7 @@ Plus steht noch nicht im Katalog des Marketplace. Zum Hinzufügen muss das Marke
 | Luftqualität | Luftqualitäts-Sensoren aktivieren | ✅ (Standard) |
 | Tagesniederschlag am Standort | Sensor *Niederschlag heute (Standort)* aus der INCA-Analyse (nur Optionen und Rekonfigurieren) | ✅ ohne Station, ❌ mit Station |
 | Istwerte am Standort | Sensoren für Temperatur, Feuchte, Wind, Luftdruck usw. aus der INCA-Analyse, ohne Station auch für die Wetterentität (nur Optionen und Rekonfigurieren) | ✅ ohne Station, ❌ mit Station |
-| Regen-Nowcast am Standort | Regenbeginn, Regenende, Menge der nächsten 60 Minuten und „Regen erwartet“ (nur Optionen und Rekonfigurieren) | ✅ (Standard) |
+| Regen-Nowcast am Standort | Regenbeginn, Regenende, Menge der nächsten 60 Minuten und „Regen erwartet“ (experimentell, nur Optionen und Rekonfigurieren) | ❌ (opt-in) |
 | Open-Meteo-Verlängerung | Tagesvorhersage über GeoSphere hinaus verlängern | ❌ (opt-in) |
 | Tage Open-Meteo | Anzahl Tage im Daily-Forecast (3–14) | 7 |
 | Angleichung an Messung | Temperaturvorhersage an eine aktuelle Messung angleichen (experimentell, siehe unten) | ❌ (opt-in) |

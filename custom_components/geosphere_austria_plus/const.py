@@ -16,6 +16,9 @@ CONF_ENABLE_PRECIPITATION_LOCATION = "enable_precipitation_location"
 # Istwerte an den Koordinaten (INCA-Analyse, #113), gleiche Regel ohne Schlüssel
 CONF_ENABLE_LOCATION_CURRENT = "enable_location_current"
 CONF_ENABLE_RAIN_NOWCAST = "enable_rain_nowcast"
+# Experimentell, daher aus: im Herbst und Winter kaum besser als die
+# Stundenvorhersage, für Sommergewitter noch nicht gemessen (#131)
+DEFAULT_ENABLE_RAIN_NOWCAST = False
 # Experimentell (#92): Temperaturvorhersage an eine aktuelle Messung angleichen
 CONF_FORECAST_ALIGNMENT = "forecast_alignment"
 CONF_REFERENCE_SENSOR = "reference_sensor"
