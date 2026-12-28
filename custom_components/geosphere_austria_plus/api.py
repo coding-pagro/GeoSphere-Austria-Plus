@@ -962,7 +962,7 @@ class GeoSphereApi:
             result.append({
                 "id": w.get("warnid"),
                 "type_id": w.get("warntypid"),
-                "level": w.get("warnstufeid", 0),
+                "level": int(w.get("warnstufeid") or 0),
                 "begin": int(begin_ts) if begin_ts is not None else None,
                 "end": int(end_ts) if end_ts is not None else None,
                 "text": w.get("text", ""),

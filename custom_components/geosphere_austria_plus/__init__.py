@@ -322,6 +322,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         rain_coord.start_quarter_listener()
         entry.async_on_unload(rain_coord.cancel_quarter_listener)
 
+    if DATA_WARNINGS in coordinators:
+        warnings_coord: GeoSphereWarningsCoordinator = coordinators[DATA_WARNINGS]
+        # Zuerst abmelden lassen: Der Start benachrichtigt sofort die Sensoren.
+        entry.async_on_unload(warnings_coord.cancel_boundary_listener)
+        warnings_coord.start_boundary_listener()
+
     # Veraltete Entities entfernen (z.B. nach Modell-Deaktivierung oder Station-Entfernung).
     # Bei 0 aktiven Entities wird der Set leer → alle veralteten Entities werden entfernt.
     active_ids: set[str] = coordinators.pop("_active_unique_ids")
@@ -388,7 +394,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # damit kein Refresh oder Callback auf einem zerstörten Coordinator läuft.
         for coord in _iter_coordinators(coordinators):
             coord._cancel_pending_retry()
-            for name in ("cancel_reset_listener", "cancel_quarter_listener"):
+            for name in (
+                "cancel_reset_listener", "cancel_quarter_listener", "cancel_boundary_listener"
+            ):
                 cancel = getattr(coord, name, None)
                 if callable(cancel):
                     cancel()

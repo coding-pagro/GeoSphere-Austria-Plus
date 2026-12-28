@@ -822,6 +822,104 @@ class TestRainNowcast:
             tracker.assert_called_once()
 
 
+class TestWarningBoundaryTimer:
+    """Einmal-Timer der Warnsensoren (#138): Start, Abmeldung, Aufräumen."""
+
+    _KEYS = {"warning_level", "current_warning_level", "upcoming_warning_level"}
+
+    @staticmethod
+    async def _setup(entry, *, registered=(), warnings=()):
+        """Setup mit echtem Warnungs-Coordinator, echter Sensor-Plattform und gemocktem Rest."""
+        from custom_components.geosphere_austria_plus import async_setup_entry, sensor
+        from custom_components.geosphere_austria_plus.api import GeoSphereApi
+        from custom_components.geosphere_austria_plus.coordinator import (
+            GeoSphereWarningsCoordinator,
+        )
+
+        hass = _make_hass()
+        added, log = [], []
+
+        async def forward(_entry, _platforms):
+            await sensor.async_setup_entry(hass, entry, added.extend)
+
+        hass.config_entries.async_forward_entry_setups = AsyncMock(side_effect=forward)
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+        entry.async_on_unload.side_effect = lambda func: log.append(("on_unload", func))
+
+        def track(_hass, _action, point):
+            remove = MagicMock()
+            log.append(("timer", point, remove))
+            return remove
+
+        with ExitStack() as stack:
+            for name in ("GeoSphereForecastCoordinator", "GeoSphereAirQualityCoordinator"):
+                stack.enter_context(
+                    patch(f"{_PATCH_BASE}.{name}", return_value=_make_coordinator_mock())
+                )
+            stack.enter_context(patch(
+                f"{_PATCH_BASE}.GeoSphereWarningsCoordinator", GeoSphereWarningsCoordinator
+            ))
+            stack.enter_context(patch.object(
+                GeoSphereApi, "get_warnings", AsyncMock(return_value=list(warnings))
+            ))
+            stack.enter_context(patch(
+                f"{_PATCH_BASE}.coordinator.async_track_point_in_utc_time", side_effect=track
+            ))
+            mock_er = stack.enter_context(patch(f"{_PATCH_BASE}.er"))
+            mock_er.async_entries_for_config_entry.return_value = list(registered)
+            await async_setup_entry(hass, entry)
+        prefix = f"geosphere_plus_{entry.entry_id}_"
+        keys = {e.unique_id.removeprefix(prefix) for e in added} & TestWarningBoundaryTimer._KEYS
+        return hass, keys, mock_er.async_get.return_value, log
+
+    @staticmethod
+    def _announced():
+        begin = int(datetime.now(timezone.utc).timestamp()) + 3600
+        return {"type_id": 1, "level": 2, "begin": begin, "end": None, "text": ""}
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    async def test_entities_follow_the_existing_switch(self, enabled):
+        entry = _make_entry(data={**_BASE_DATA, CONF_ENABLE_WARNINGS: enabled})
+        registered = [
+            MagicMock(unique_id=f"geosphere_plus_{entry.entry_id}_{key}", entity_id=key)
+            for key in sorted(self._KEYS)
+        ]
+        _, keys, registry, log = await self._setup(
+            entry, registered=registered, warnings=[self._announced()]
+        )
+        assert keys == (self._KEYS if enabled else set())
+        removed = {c.args[0] for c in registry.async_remove.call_args_list}
+        assert removed == (set() if enabled else self._KEYS)
+        assert len([e for e in log if e[0] == "timer"]) == int(enabled)
+
+    async def test_unload_callback_is_registered_first_and_cancels(self):
+        entry = _make_entry(data=_BASE_DATA)
+        warning = self._announced()
+        hass, _, _, log = await self._setup(entry, warnings=[warning])
+        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_WARNINGS]
+
+        position = log.index(("on_unload", coordinator.cancel_boundary_listener))
+        (index, timer), = [(i, e) for i, e in enumerate(log) if e[0] == "timer"]
+        assert position < index
+        assert timer[1].timestamp() == warning["begin"]
+
+        log[position][1]()
+        timer[2].assert_called_once_with()
+
+    async def test_unload_entry_cancels_the_timer(self):
+        from custom_components.geosphere_austria_plus import async_unload_entry
+
+        entry = _make_entry(data=_BASE_DATA)
+        hass, _, _, log = await self._setup(entry, warnings=[self._announced()])
+        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_WARNINGS]
+        remove = next(e[2] for e in log if e[0] == "timer")
+
+        assert await async_unload_entry(hass, entry) is True
+        remove.assert_called_once_with()
+        coordinator.cancel_boundary_listener()
+        remove.assert_called_once_with()
+
+
 class TestFirstRefreshFailure:
     """Ein fehlgeschlagener erster Abruf darf optionale Quellen nicht entfernen."""
 

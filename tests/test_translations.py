@@ -16,6 +16,9 @@ from custom_components.geosphere_austria_plus.sensor import (
     LOCATION_SENSORS,
     RAIN_NOWCAST_SENSORS,
     SENSORS,
+    GeoSphereCurrentWarningSensor,
+    GeoSphereUpcomingWarningSensor,
+    GeoSphereWarningSensor,
     LocationAnalysisTimeSensor,
 )
 
@@ -63,6 +66,25 @@ def test_every_described_sensor_has_a_name(language):
     assert [key for key in keys if key not in names] == []
     binary = TEXTS[language]["entity"]["binary_sensor"]
     assert RainExpectedBinarySensor._attr_translation_key in binary
+
+
+_WARNING_KEYS = [
+    cls._attr_translation_key
+    for cls in (
+        GeoSphereWarningSensor, GeoSphereCurrentWarningSensor, GeoSphereUpcomingWarningSensor
+    )
+]
+
+
+@pytest.mark.parametrize("language", TEXTS)
+def test_warning_sensors_have_different_names(language):
+    names = TEXTS[language]["entity"]["sensor"]
+    assert len({names[key]["name"] for key in _WARNING_KEYS}) == 3
+
+
+def test_warning_sensors_share_their_icons():
+    icons = json.loads((_BASE / "icons.json").read_text(encoding="utf-8"))["entity"]["sensor"]
+    assert [icons[key] for key in _WARNING_KEYS] == [icons["warning_level"]] * 3
 
 
 @pytest.mark.parametrize("language", TEXTS)

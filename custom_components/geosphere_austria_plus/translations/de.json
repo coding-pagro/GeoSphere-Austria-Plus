@@ -30,6 +30,8 @@
       "rain_end":         {"name": "Regenende"},
       "precipitation_next_hour": {"name": "Niederschlag nächste 60 Minuten"},
       "warning_level":    {"name": "Warnstufe"},
+      "current_warning_level": {"name": "Warnstufe aktuell"},
+      "upcoming_warning_level": {"name": "Warnstufe angekündigt"},
       "no2":              {"name": "Stickstoffdioxid"},
       "o3":               {"name": "Ozon"},
       "pm10":             {"name": "PM10"},
