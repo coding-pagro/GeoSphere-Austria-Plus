@@ -1,9 +1,12 @@
 """Tests für async_setup_entry in __init__.py (bedingte Coordinator-Erstellung)."""
 import logging
 from contextlib import ExitStack
+from datetime import datetime, timezone
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+
+from homeassistant.const import Platform
 
 from custom_components.geosphere_austria_plus.const import (
     CONF_FORECAST_MODEL,
@@ -13,6 +16,7 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_ENABLE_OPEN_METEO,
     CONF_ENABLE_LOCATION_CURRENT,
     CONF_ENABLE_PRECIPITATION_LOCATION,
+    CONF_ENABLE_RAIN_NOWCAST,
     CONF_LATITUDE,
     CONF_LONGITUDE,
     CONF_STATION_ID,
@@ -23,6 +27,7 @@ from custom_components.geosphere_austria_plus.const import (
     DATA_LOCATION_CURRENT,
     DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
+    DATA_RAIN_NOWCAST,
     DATA_OPEN_METEO_DAILY,
     DOMAIN,
     DEFAULT_FORECAST_MODEL,
@@ -80,10 +85,10 @@ _BASE_DATA = {
 
 
 @pytest.fixture(autouse=True)
-def _mock_inca_coordinators():
-    """INCA-Koordinatoren standardmäßig mocken.
+def _mock_location_coordinators():
+    """INCA- und Nowcast-Koordinatoren standardmäßig mocken.
 
-    Ohne Station sind sie per Default aktiv; ungemockt würde jeder Setup-Test
+    Ohne Station sind sie per Default aktiv (der Nowcast immer); ungemockt würde jeder Setup-Test
     echte Koordinatoren anlegen. Tests, die sie prüfen, patchen sie selbst.
     """
     with (
@@ -93,6 +98,10 @@ def _mock_inca_coordinators():
         ),
         patch(
             f"{_PATCH_BASE}.GeoSphereLocationCurrentCoordinator",
+            side_effect=lambda *_args, **_kwargs: _make_coordinator_mock(),
+        ),
+        patch(
+            f"{_PATCH_BASE}.GeoSphereRainNowcastCoordinator",
             side_effect=lambda *_args, **_kwargs: _make_coordinator_mock(),
         ),
     ):
@@ -457,6 +466,7 @@ _OPTIONAL_SOURCES = [
         DATA_LOCATION_CURRENT,
         {CONF_ENABLE_LOCATION_CURRENT: True},
     ),
+    ("GeoSphereRainNowcastCoordinator", DATA_RAIN_NOWCAST, {CONF_ENABLE_RAIN_NOWCAST: True}),
 ]
 
 
@@ -539,7 +549,10 @@ class TestPrecipitationLocationConditional:
 class TestLocationCurrentConditional:
     """INCA-Istwerte am Standort (#113): Regel, Gebietsausschluss, Entitäten."""
 
-    _QUIET = {CONF_ENABLE_WARNINGS: False, CONF_ENABLE_AIR_QUALITY: False}
+    _QUIET = {
+        CONF_ENABLE_WARNINGS: False, CONF_ENABLE_AIR_QUALITY: False,
+        CONF_ENABLE_RAIN_NOWCAST: False,
+    }
 
     @staticmethod
     async def _setup(entry, hass=None, **patches):
@@ -666,6 +679,147 @@ class TestLocationCurrentConditional:
         assert set(ids) == (station | location if enabled else station)
         removed = {c.args[0].removeprefix("sensor.") for c in registry.async_remove.call_args_list}
         assert removed == (set() if enabled else location)
+
+
+class TestRainNowcast:
+    """Regen-Nowcast (#131): Schalter, Entitäten beider Plattformen, Timer."""
+
+    _QUIET = {CONF_ENABLE_WARNINGS: False, CONF_ENABLE_AIR_QUALITY: False}
+    _KEYS = {"rain_start", "rain_end", "precipitation_next_hour", "rain_expected"}
+
+    @staticmethod
+    async def _setup(entry, *, registered=(), fails=False):
+        """Setup mit echtem Nowcast-Coordinator, echten Sensor-Plattformen und gemocktem Rest."""
+        from custom_components.geosphere_austria_plus import (
+            async_setup_entry, binary_sensor, sensor,
+        )
+        from custom_components.geosphere_austria_plus.api import GeoSphereApi, GeoSphereApiError
+        from custom_components.geosphere_austria_plus.coordinator import (
+            GeoSphereRainNowcastCoordinator,
+        )
+
+        hass = _make_hass()
+        added = []
+
+        async def forward(_entry, platforms):
+            # Nur weitergeleitete Plattformen einrichten, wie Home Assistant
+            for name, platform in ((Platform.SENSOR, sensor), (Platform.BINARY_SENSOR, binary_sensor)):
+                if name in platforms:
+                    await platform.async_setup_entry(hass, entry, added.extend)
+
+        hass.config_entries.async_forward_entry_setups = AsyncMock(side_effect=forward)
+        fetch = AsyncMock(
+            **({"side_effect": GeoSphereApiError("down")} if fails else {"return_value": {
+                "reference_time": datetime.now(timezone.utc), "steps": [],
+            }})
+        )
+        removers = []
+
+        def track(*_args, **_kwargs):
+            removers.append(MagicMock())
+            return removers[-1]
+
+        with ExitStack() as stack:
+            for name in (
+                "GeoSphereCurrentCoordinator", "GeoSpherePrecipitationTodayCoordinator",
+                "GeoSphereForecastCoordinator",
+            ):
+                stack.enter_context(
+                    patch(f"{_PATCH_BASE}.{name}", return_value=_make_coordinator_mock())
+                )
+            stack.enter_context(patch(
+                f"{_PATCH_BASE}.GeoSphereRainNowcastCoordinator", GeoSphereRainNowcastCoordinator
+            ))
+            stack.enter_context(patch.object(GeoSphereApi, "get_rain_nowcast", fetch))
+            tracker = stack.enter_context(patch(
+                f"{_PATCH_BASE}.coordinator.async_track_time_change", side_effect=track
+            ))
+            mock_er = stack.enter_context(patch(f"{_PATCH_BASE}.er"))
+            mock_er.async_entries_for_config_entry.return_value = list(registered)
+            await async_setup_entry(hass, entry)
+        prefix = f"geosphere_plus_{entry.entry_id}_"
+        rain = [e for e in added if e.unique_id.removeprefix(prefix) in TestRainNowcast._KEYS]
+        return hass, rain, mock_er.async_get.return_value, tracker, removers
+
+    def _entry(self, data=None, options=None):
+        return _make_entry(data={**_BASE_DATA, **self._QUIET, **(data or {})}, options=options)
+
+    def _registered(self, entry):
+        return [
+            MagicMock(unique_id=f"geosphere_plus_{entry.entry_id}_{key}", entity_id=key)
+            for key in sorted(self._KEYS)
+        ]
+
+    @pytest.mark.parametrize(("data", "options", "created"), [
+        ({}, {}, True),                                   # bestehender Eintrag ohne Schlüssel
+        ({CONF_STATION_ID: "11035"}, {}, True),           # Station ändert den Standard nicht
+        ({CONF_FORECAST_MODELS: []}, {}, True),
+        ({CONF_ENABLE_RAIN_NOWCAST: False}, {}, False),
+        ({CONF_ENABLE_RAIN_NOWCAST: True}, {CONF_ENABLE_RAIN_NOWCAST: False}, False),
+        ({CONF_ENABLE_RAIN_NOWCAST: False}, {CONF_ENABLE_RAIN_NOWCAST: True}, True),
+    ])
+    async def test_switch_and_cleanup(self, data, options, created):
+        """An: vier Entitäten am selben Gerät, keine wird aufgeräumt. Aus: alle vier entfernt."""
+        entry = self._entry(data, options)
+        hass, rain, registry, _, _ = await self._setup(entry, registered=self._registered(entry))
+        assert (DATA_RAIN_NOWCAST in hass.data[DOMAIN][entry.entry_id]) is created
+        assert len(rain) == (4 if created else 0)
+        assert all(e._attr_device_info["identifiers"] == {(DOMAIN, entry.entry_id)} for e in rain)
+        removed = {c.args[0] for c in registry.async_remove.call_args_list}
+        assert removed == (set() if created else self._KEYS)
+
+    async def test_entities_survive_a_failed_first_fetch(self):
+        entry = self._entry()
+        _, rain, registry, tracker, _ = await self._setup(
+            entry, registered=self._registered(entry), fails=True
+        )
+        assert len(rain) == 4
+        assert [e.available for e in rain] == [False] * 4
+        registry.async_remove.assert_not_called()
+        tracker.assert_called_once()
+
+    async def test_quarter_timer_only_updates_the_entities(self):
+        entry = self._entry()
+        hass, _, _, tracker, _ = await self._setup(entry)
+        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_RAIN_NOWCAST]
+        tracker.assert_called_once()
+        assert tracker.call_args.kwargs == {"minute": [0, 15, 30, 45], "second": 0}
+        fire = tracker.call_args.args[1]
+        assert fire._hass_callback is True
+
+        coordinator._api.get_rain_nowcast = AsyncMock()
+        listener = MagicMock()
+        coordinator.async_add_listener(listener)
+        fire(datetime.now(timezone.utc))
+        listener.assert_called_once_with()
+        coordinator._api.get_rain_nowcast.assert_not_called()
+        hass.async_create_task.assert_not_called()
+
+    async def test_both_unload_paths_cancel_the_timer_once(self):
+        from custom_components.geosphere_austria_plus import async_unload_entry
+
+        entry = self._entry()
+        hass, _, _, _, removers = await self._setup(entry)
+        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_RAIN_NOWCAST]
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+
+        await async_unload_entry(hass, entry)
+        removers[0].assert_called_once_with()
+        callbacks = [c.args[0] for c in entry.async_on_unload.call_args_list]
+        assert coordinator.cancel_quarter_listener in callbacks
+        coordinator.cancel_quarter_listener()
+        removers[0].assert_called_once_with()
+
+    async def test_timer_start_is_idempotent_and_restartable(self):
+        entry = self._entry()
+        hass, _, _, _, removers = await self._setup(entry)
+        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_RAIN_NOWCAST]
+        with patch(f"{_PATCH_BASE}.coordinator.async_track_time_change") as tracker:
+            coordinator.start_quarter_listener()
+            tracker.assert_not_called()
+            coordinator.cancel_quarter_listener()
+            coordinator.start_quarter_listener()
+            tracker.assert_called_once()
 
 
 class TestFirstRefreshFailure:

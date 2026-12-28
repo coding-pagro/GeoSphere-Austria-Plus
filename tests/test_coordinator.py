@@ -15,6 +15,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator as _B
 from custom_components.geosphere_austria_plus.coordinator import (
     GeoSphereCurrentCoordinator,
     GeoSphereLocationCurrentCoordinator,
+    GeoSphereRainNowcastCoordinator,
     GeoSpherePrecipitationLocationCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
     GeoSphereForecastCoordinator,
@@ -34,6 +35,7 @@ from custom_components.geosphere_austria_plus.const import (
     NOWCAST_MAX_CACHE_AGE,
     PRECIPITATION_TODAY_RESET_DEADLINE,
     OPEN_METEO_MAX_CACHE_AGE,
+    RAIN_NOWCAST_MAX_CACHE_AGE,
     WARNINGS_MAX_CACHE_AGE,
 )
 from custom_components.geosphere_austria_plus.api import GeoSphereApiError
@@ -596,6 +598,7 @@ class TestCoordinatorConstructors:
 _ALL_COORDINATORS = (
     GeoSphereCurrentCoordinator,
     GeoSphereLocationCurrentCoordinator,
+    GeoSphereRainNowcastCoordinator,
     GeoSphereForecastCoordinator,
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
@@ -842,6 +845,7 @@ class TestCacheMaxAgePerSource:
             (lambda h: GeoSpherePrecipitationTodayCoordinator(h, "11035"), CURRENT_MAX_CACHE_AGE),
             (lambda h: GeoSpherePrecipitationLocationCoordinator(h, 48.2, 16.37), INCA_MAX_CACHE_AGE),
             (lambda h: GeoSphereLocationCurrentCoordinator(h, 48.2, 16.37), INCA_MAX_CACHE_AGE),
+            (lambda h: GeoSphereRainNowcastCoordinator(h, 48.2, 16.37), RAIN_NOWCAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37), FORECAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereForecastCoordinator(h, 48.2, 16.37, "nowcast-v1-15min-1km"), NOWCAST_MAX_CACHE_AGE),
             (lambda h: GeoSphereWarningsCoordinator(h, 48.2, 16.37), WARNINGS_MAX_CACHE_AGE),

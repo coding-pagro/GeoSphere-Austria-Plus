@@ -19,6 +19,7 @@ from .const import (
     DATA_OPEN_METEO_DAILY,
     DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
+    DATA_RAIN_NOWCAST,
     DATA_WARNINGS,
     DOMAIN,
 )
@@ -26,7 +27,7 @@ from .const import (
 # Vollredaktion für Felder, die nicht für Diagnose nötig sind.
 TO_REDACT = {"station_id"}
 
-# Marker: Der Coordinator kennt keine Analysezeit
+# Marker: Der Coordinator kennt diesen Zeitpunkt nicht
 _MISSING: Any = object()
 
 
@@ -86,13 +87,18 @@ def _coordinator_snapshot(coord: Any) -> dict[str, Any]:
     station_forecast = getattr(coord, "station_forecast", None)
     if isinstance(station_forecast, list):
         snapshot["station_forecast_entries"] = len(station_forecast)
-    # Zeitstempel und Alter der INCA-Analyse hinter den Istwerten am Standort (#113)
-    analysis_time = getattr(coord, "analysis_time", _MISSING)
-    if analysis_time is None:
-        snapshot["analysis_time"] = snapshot["analysis_age_seconds"] = None
-    elif isinstance(analysis_time, datetime):
-        snapshot["analysis_time"] = analysis_time.isoformat()
-        snapshot["analysis_age_seconds"] = _seconds(dt_util.utcnow() - analysis_time)
+    # Zeitpunkt und Alter der Quelldaten, getrennt vom Alter des Abrufs: INCA-Analyse
+    # hinter den Istwerten am Standort (#113), Modelllauf des Regen-Nowcasts (#131)
+    for attribute, age_key in (
+        ("analysis_time", "analysis_age_seconds"),
+        ("reference_time", "reference_age_seconds"),
+    ):
+        moment = getattr(coord, attribute, _MISSING)
+        if moment is None:
+            snapshot[attribute] = snapshot[age_key] = None
+        elif isinstance(moment, datetime):
+            snapshot[attribute] = moment.isoformat()
+            snapshot[age_key] = _seconds(dt_util.utcnow() - moment)
     return snapshot
 
 
@@ -133,6 +139,7 @@ async def async_get_config_entry_diagnostics(
         DATA_PRECIPITATION_TODAY,
         DATA_PRECIPITATION_LOCATION,
         DATA_LOCATION_CURRENT,
+        DATA_RAIN_NOWCAST,
         DATA_WARNINGS,
         DATA_AIR_QUALITY,
         DATA_OPEN_METEO_DAILY,

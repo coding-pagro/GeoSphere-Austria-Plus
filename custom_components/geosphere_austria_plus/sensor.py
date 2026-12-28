@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -39,6 +40,7 @@ from .const import (
     DATA_LOCATION_CURRENT,
     DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
+    DATA_RAIN_NOWCAST,
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
     WARNING_TYPES,
@@ -49,12 +51,14 @@ from .coordinator import (
     IncaDomainMixin,
     GeoSphereLocationCurrentCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
+    GeoSphereRainNowcastCoordinator,
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
     PrecipitationTodayData,
     precipitation_day_is_current,
 )
 from .precipitation_total import PrecipitationTotal
+from .rain_nowcast import RainOutlook
 
 def _micrograms_per_cubic_meter() -> str:
     """Einheit µg/m³ passend zur laufenden Home-Assistant-Version liefern.
@@ -284,6 +288,37 @@ _AQI_ATTR_KEY: dict[str, str] = {
 }
 
 
+@dataclass(frozen=True, kw_only=True)
+class RainNowcastSensorDescription(SensorEntityDescription):
+    """Sensor aus dem Regen-Nowcast (#131)."""
+
+    value_fn: Callable[[RainOutlook], datetime | float | None]
+
+
+# Ohne state_class: Es sind Prognosen, keine Messwerte.
+RAIN_NOWCAST_SENSORS: tuple[RainNowcastSensorDescription, ...] = (
+    RainNowcastSensorDescription(
+        key="rain_start",
+        translation_key="rain_start",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda outlook: outlook.start,
+    ),
+    RainNowcastSensorDescription(
+        key="rain_end",
+        translation_key="rain_end",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda outlook: outlook.end,
+    ),
+    RainNowcastSensorDescription(
+        key="precipitation_next_hour",
+        translation_key="precipitation_next_hour",
+        device_class=SensorDeviceClass.PRECIPITATION,
+        native_unit_of_measurement=UnitOfLength.MILLIMETERS,
+        value_fn=lambda outlook: outlook.amount,
+    ),
+)
+
+
 def _compute_aqi_level(value: float, param: str) -> int:
     """EU-Luftqualitätsstufe (1–6) für einen einzelnen Schadstoff berechnen."""
     for i, threshold in enumerate(AQI_BREAKPOINTS[param]):
@@ -346,6 +381,13 @@ async def async_setup_entry(
             GeoSpherePrecipitationLocationTotalSensor(
                 precip_location_coordinator, entry_id, location_name
             ),
+        ]
+
+    rain_coordinator = coordinators.get(DATA_RAIN_NOWCAST)
+    if rain_coordinator is not None:
+        entities += [
+            RainNowcastSensor(rain_coordinator, description, entry_id, location_name)
+            for description in RAIN_NOWCAST_SENSORS
         ]
 
     warnings_coordinator = coordinators.get(DATA_WARNINGS)
@@ -460,6 +502,34 @@ class LocationAnalysisTimeSensor(
     @property
     def native_value(self) -> datetime | None:
         return self.coordinator.analysis_time
+
+
+class RainNowcastSensor(CoordinatorEntity[GeoSphereRainNowcastCoordinator], SensorEntity):
+    """Regenbeginn, Regenende oder Menge der nächsten 60 Minuten (#131)."""
+
+    _attr_has_entity_name = True
+    _attr_attribution = ATTRIBUTION
+    entity_description: RainNowcastSensorDescription
+
+    def __init__(
+        self,
+        coordinator: GeoSphereRainNowcastCoordinator,
+        description: RainNowcastSensorDescription,
+        entry_id: str,
+        location_name: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"geosphere_plus_{entry_id}_{description.key}"
+        self._attr_device_info = _make_device_info(entry_id, location_name)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.usable
+
+    @property
+    def native_value(self) -> datetime | float | None:
+        return self.entity_description.value_fn(self.coordinator.outlook)
 
 
 class GeoSpherePrecipitationTodaySensor(

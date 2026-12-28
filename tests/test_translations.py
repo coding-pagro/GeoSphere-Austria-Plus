@@ -6,10 +6,15 @@ from pathlib import Path
 
 import pytest
 
-from custom_components.geosphere_austria_plus.const import CONF_ENABLE_LOCATION_CURRENT
+from custom_components.geosphere_austria_plus.const import (
+    CONF_ENABLE_LOCATION_CURRENT,
+    CONF_ENABLE_RAIN_NOWCAST,
+)
+from custom_components.geosphere_austria_plus.binary_sensor import RainExpectedBinarySensor
 from custom_components.geosphere_austria_plus.sensor import (
     AIR_QUALITY_SENSORS,
     LOCATION_SENSORS,
+    RAIN_NOWCAST_SENSORS,
     SENSORS,
     LocationAnalysisTimeSensor,
 )
@@ -50,9 +55,25 @@ def test_no_text_is_empty(language):
 @pytest.mark.parametrize("language", TEXTS)
 def test_every_described_sensor_has_a_name(language):
     names = TEXTS[language]["entity"]["sensor"]
-    keys = [d.translation_key for d in (*SENSORS, *LOCATION_SENSORS, *AIR_QUALITY_SENSORS)]
+    keys = [
+        d.translation_key
+        for d in (*SENSORS, *LOCATION_SENSORS, *RAIN_NOWCAST_SENSORS, *AIR_QUALITY_SENSORS)
+    ]
     keys.append(LocationAnalysisTimeSensor._attr_translation_key)
     assert [key for key in keys if key not in names] == []
+    binary = TEXTS[language]["entity"]["binary_sensor"]
+    assert RainExpectedBinarySensor._attr_translation_key in binary
+
+
+@pytest.mark.parametrize("language", TEXTS)
+@pytest.mark.parametrize("path", [("options", "init"), ("config", "reconfigure")])
+def test_rain_nowcast_switch_has_label_and_description(language, path):
+    """Die Ersteinrichtung zeigt den Schalter nicht (#131)."""
+    flow, step = path
+    texts = TEXTS[language][flow]["step"][step]
+    assert CONF_ENABLE_RAIN_NOWCAST in texts["data"]
+    assert CONF_ENABLE_RAIN_NOWCAST in texts["data_description"]
+    assert CONF_ENABLE_RAIN_NOWCAST not in TEXTS[language]["config"]["step"]["user"]["data"]
 
 
 @pytest.mark.parametrize("language", TEXTS)

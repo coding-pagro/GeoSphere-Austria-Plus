@@ -28,6 +28,7 @@ from custom_components.geosphere_austria_plus.const import (  # noqa: E402
     DATA_OPEN_METEO_DAILY,
     DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
+    DATA_RAIN_NOWCAST,
     DATA_WARNINGS,
     DOMAIN,
 )
@@ -256,6 +257,7 @@ class TestCoordinatorNames:
             DATA_PRECIPITATION_TODAY: c.GeoSpherePrecipitationTodayCoordinator(hass, self.STATION),
             DATA_PRECIPITATION_LOCATION: c.GeoSpherePrecipitationLocationCoordinator(*point),
             DATA_LOCATION_CURRENT: c.GeoSphereLocationCurrentCoordinator(*point),
+            DATA_RAIN_NOWCAST: c.GeoSphereRainNowcastCoordinator(*point),
             DATA_FORECASTS: {"nwp-v2-1h-1km": c.GeoSphereForecastCoordinator(*point, "nwp-v2-1h-1km")},
             DATA_WARNINGS: c.GeoSphereWarningsCoordinator(*point),
             DATA_AIR_QUALITY: c.GeoSphereAirQualityCoordinator(*point),
@@ -264,7 +266,8 @@ class TestCoordinatorNames:
         names = {
             DATA_CURRENT: "current", DATA_PRECIPITATION_TODAY: "precipitation_today",
             DATA_PRECIPITATION_LOCATION: "precipitation_location",
-            DATA_LOCATION_CURRENT: "location_current", DATA_WARNINGS: "warnings",
+            DATA_LOCATION_CURRENT: "location_current", DATA_RAIN_NOWCAST: "rain_nowcast",
+            DATA_WARNINGS: "warnings",
             DATA_AIR_QUALITY: "air_quality", DATA_OPEN_METEO_DAILY: "open_meteo",
         }
         entry = _make_entry(data={
@@ -293,4 +296,6 @@ class TestCoordinatorNames:
         )
         snapshot = result["coordinators"][DATA_CURRENT]
         assert snapshot["name"] == "current"
-        assert not {"analysis_time", "analysis_age_seconds"} & set(snapshot)
+        assert not {
+            "analysis_time", "analysis_age_seconds", "reference_time", "reference_age_seconds",
+        } & set(snapshot)

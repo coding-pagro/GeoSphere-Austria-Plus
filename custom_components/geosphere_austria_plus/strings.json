@@ -26,12 +26,18 @@
       "pressure_reduced_location": {"name": "Pressure at sea level (Location)"},
       "global_radiation_location": {"name": "Global Radiation (Location)"},
       "analysis_time_location": {"name": "Analysis Time (Location)"},
+      "rain_start":       {"name": "Rain Start"},
+      "rain_end":         {"name": "Rain End"},
+      "precipitation_next_hour": {"name": "Precipitation Next 60 Minutes"},
       "warning_level":    {"name": "Warning Level"},
       "no2":              {"name": "Nitrogen Dioxide"},
       "o3":               {"name": "Ozone"},
       "pm10":             {"name": "PM10"},
       "pm25":             {"name": "PM2.5"},
       "aqi":              {"name": "Air Quality Index"}
+    },
+    "binary_sensor": {
+      "rain_expected":    {"name": "Rain Expected"}
     }
   },
   "options": {
@@ -52,6 +58,7 @@
           "enable_air_quality": "Enable air quality index",
           "enable_precipitation_location": "Enable daily precipitation at the location (INCA analysis)",
           "enable_location_current": "Enable current values at the location (INCA analysis)",
+          "enable_rain_nowcast": "Enable rain nowcast at the location",
           "enable_open_meteo": "Extend daily forecast via Open-Meteo",
           "open_meteo_forecast_days": "Days of Open-Meteo forecast extension",
           "forecast_alignment": "Align temperature forecast to a measurement (experimental)",
@@ -61,6 +68,7 @@
           "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Sorted by distance to the configured coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions. For values at the location itself, use the switch for current values at the location below; it works with or without a station.",
           "enable_precipitation_location": "Adds a sensor with the precipitation total since local midnight at the configured coordinates. Source is the GeoSphere INCA analysis (1 km grid from stations, radar and terrain), updated hourly. It is an analysis, not a measurement, and can differ from the TAWES station sensor.",
           "enable_location_current": "Adds sensors for temperature, humidity, dew point, wind, sea-level pressure and global radiation (disabled by default) at the configured coordinates, plus the time of the analysis. Source is the GeoSphere INCA analysis (1 km grid), updated hourly. The values are an analysis, not a measurement, and are usually 0.5 to 2 hours old. Without a TAWES station, the weather entities also take temperature, humidity, dew point, wind and pressure from this analysis.",
+          "enable_rain_nowcast": "Adds sensors for the start and end of the next precipitation, the amount in the next 60 minutes, and a binary sensor that turns on when rain is expected in that time. Source is the GeoSphere nowcast at the configured coordinates (15-minute steps, 3 hours ahead), independent of the forecast models selected above. Snow counts as well. Causes 4 additional requests per hour.",
           "open_meteo_forecast_days": "Number of days (3–14) filled by Open-Meteo when the toggle above is on.",
           "forecast_alignment": "Shifts the hourly temperature forecast by the difference between the latest measurement and the model. The shift fades with lead time (about 12 h time constant). Reference: your own sensor if set and valid, otherwise the TAWES station.",
           "reference_sensor": "Used before the TAWES station and also works without one. Mount it in the shade with a radiation shield, otherwise sun or a heated wall distorts the forecast for hours."
@@ -113,6 +121,7 @@
           "enable_air_quality": "Enable air quality index",
           "enable_precipitation_location": "Enable daily precipitation at the location (INCA analysis)",
           "enable_location_current": "Enable current values at the location (INCA analysis)",
+          "enable_rain_nowcast": "Enable rain nowcast at the location",
           "enable_open_meteo": "Extend daily forecast via Open-Meteo",
           "open_meteo_forecast_days": "Days of Open-Meteo forecast extension",
           "forecast_alignment": "Align temperature forecast to a measurement (experimental)",
@@ -122,6 +131,7 @@
           "station_id": "Optional TAWES weather station for live measurements and the current values of the weather entities. Sorted by distance to the configured coordinates. A distant station, or one at a different altitude, describes a different place and can differ noticeably from local conditions. For values at the location itself, use the switch for current values at the location below; it works with or without a station.",
           "enable_precipitation_location": "Adds a sensor with the precipitation total since local midnight at the configured coordinates. Source is the GeoSphere INCA analysis (1 km grid from stations, radar and terrain), updated hourly. It is an analysis, not a measurement, and can differ from the TAWES station sensor.",
           "enable_location_current": "Adds sensors for temperature, humidity, dew point, wind, sea-level pressure and global radiation (disabled by default) at the configured coordinates, plus the time of the analysis. Source is the GeoSphere INCA analysis (1 km grid), updated hourly. The values are an analysis, not a measurement, and are usually 0.5 to 2 hours old. Without a TAWES station, the weather entities also take temperature, humidity, dew point, wind and pressure from this analysis.",
+          "enable_rain_nowcast": "Adds sensors for the start and end of the next precipitation, the amount in the next 60 minutes, and a binary sensor that turns on when rain is expected in that time. Source is the GeoSphere nowcast at the configured coordinates (15-minute steps, 3 hours ahead), independent of the forecast models selected above. Snow counts as well. Causes 4 additional requests per hour.",
           "open_meteo_forecast_days": "Number of days (3–14) filled by Open-Meteo when the toggle above is on.",
           "forecast_alignment": "Shifts the hourly temperature forecast by the difference between the latest measurement and the model. The shift fades with lead time (about 12 h time constant). Reference: your own sensor if set and valid, otherwise the TAWES station.",
           "reference_sensor": "Used before the TAWES station and also works without one. Mount it in the shade with a radiation shield, otherwise sun or a heated wall distorts the forecast for hours."
@@ -159,6 +169,9 @@
     },
     "location_current_api_error": {
       "message": "GeoSphere INCA current values API error: {error}"
+    },
+    "rain_nowcast_api_error": {
+      "message": "GeoSphere rain nowcast API error: {error}"
     },
     "forecast_api_error": {
       "message": "GeoSphere forecast API error for model {model}: {error}"

@@ -180,6 +180,17 @@ _sensor_mod.SensorDeviceClass = _MockSensorDeviceClass
 _sensor_mod.SensorStateClass = _MockSensorStateClass
 _sensor_mod.SensorEntityDescription = _MockSensorEntityDescription
 
+
+class _MockBinarySensorEntity:
+    @property
+    def unique_id(self):
+        """Mirror HA: Entity.unique_id is backed by _attr_unique_id."""
+        return getattr(self, "_attr_unique_id", None)
+
+
+_binary_sensor_mod = MagicMock()
+_binary_sensor_mod.BinarySensorEntity = _MockBinarySensorEntity
+
 _weather_mod = MagicMock()
 _weather_mod.Forecast = _MockForecast
 _weather_mod.WeatherEntity = _MockWeatherEntity
@@ -367,6 +378,7 @@ sys.modules.update(
         "homeassistant": _ha_mod,
         "homeassistant.components": MagicMock(),
         "homeassistant.components.sensor": _sensor_mod,
+        "homeassistant.components.binary_sensor": _binary_sensor_mod,
         "homeassistant.components.weather": _weather_mod,
         "homeassistant.components.weather.const": _weather_const_mod,
         "homeassistant.config_entries": _config_entries_mod,

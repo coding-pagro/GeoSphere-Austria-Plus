@@ -47,6 +47,7 @@ from .const import (
     CONF_ENABLE_OPEN_METEO,
     CONF_ENABLE_LOCATION_CURRENT,
     CONF_ENABLE_PRECIPITATION_LOCATION,
+    CONF_ENABLE_RAIN_NOWCAST,
     CONF_OPEN_METEO_FORECAST_DAYS,
     CONF_FORECAST_ALIGNMENT,
     CONF_REFERENCE_SENSOR,
@@ -248,7 +249,12 @@ def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str
     }
     # Die Ersteinrichtung fragt die INCA-Schalter nicht ab (die Station wird im
     # selben Formular gewählt). Ohne Schlüssel gilt der stationsabhängige Standardwert.
-    data.update({key: bool(user_input[key]) for key in _INCA_SWITCHES if key in user_input})
+    # Der Regen-Nowcast fehlt dort ebenso; ohne Schlüssel ist er an.
+    data.update({
+        key: bool(user_input[key])
+        for key in (*_INCA_SWITCHES, CONF_ENABLE_RAIN_NOWCAST)
+        if key in user_input
+    })
     return data
 
 
@@ -292,6 +298,7 @@ def _defaults_without_inca(data: dict[str, Any]) -> dict[str, Any]:
         "reference_sensor": data[CONF_REFERENCE_SENSOR],
         "enable_precipitation_location": False,
         "enable_location_current": False,
+        "enable_rain_nowcast": data.get(CONF_ENABLE_RAIN_NOWCAST, True),
     }
 
 
@@ -392,6 +399,10 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
             current_alignment, current_reference,
             enable_precipitation_location=current_precipitation_location,
             enable_location_current=current_location_current,
+            enable_rain_nowcast=self.config_entry.options.get(
+                CONF_ENABLE_RAIN_NOWCAST,
+                self.config_entry.data.get(CONF_ENABLE_RAIN_NOWCAST, True),
+            ),
         )
         return self.async_show_form(step_id="init", data_schema=schema)
 
@@ -410,6 +421,7 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
         reference_sensor: str | None = None,
         enable_precipitation_location: bool = False,
         enable_location_current: bool = False,
+        enable_rain_nowcast: bool = True,
     ) -> vol.Schema:
         station_field: Any
         if self._stations:
@@ -457,6 +469,9 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
             ): BooleanSelector(),
             vol.Optional(
                 CONF_ENABLE_LOCATION_CURRENT, default=enable_location_current
+            ): BooleanSelector(),
+            vol.Optional(
+                CONF_ENABLE_RAIN_NOWCAST, default=enable_rain_nowcast
             ): BooleanSelector(),
             vol.Optional(CONF_ENABLE_OPEN_METEO, default=enable_open_meteo): BooleanSelector(),
             vol.Optional(
@@ -597,6 +612,7 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 _current(CONF_ENABLE_LOCATION_CURRENT, None),
                 current_station or None,
             ),
+            enable_rain_nowcast=_current(CONF_ENABLE_RAIN_NOWCAST, True),
         )
 
     def _build_schema(self) -> vol.Schema:
@@ -625,18 +641,20 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         reference_sensor: str | None = None,
         enable_precipitation_location: bool | None = None,
         enable_location_current: bool | None = None,
+        enable_rain_nowcast: bool | None = None,
     ) -> vol.Schema:
         """Gemeinsame Schema-Konstruktion für user- und reconfigure-Step.
 
-        None bei einem INCA-Schalter (Ersteinrichtung) lässt ihn weg: Sein
-        Standardwert hängt von der Station ab, die erst in diesem Formular
-        gewählt wird.
+        None (Ersteinrichtung) lässt einen Schalter weg. Bei den INCA-Schaltern
+        hängt der Standardwert von der Station ab, die erst in diesem Formular
+        gewählt wird; der Regen-Nowcast ist ohne Auswahl an.
         """
-        inca_fields: dict[Any, Any] = {
+        location_fields: dict[Any, Any] = {
             vol.Optional(key, default=enabled): BooleanSelector()
             for key, enabled in (
                 (CONF_ENABLE_PRECIPITATION_LOCATION, enable_precipitation_location),
                 (CONF_ENABLE_LOCATION_CURRENT, enable_location_current),
+                (CONF_ENABLE_RAIN_NOWCAST, enable_rain_nowcast),
             )
             if enabled is not None
         }
@@ -681,7 +699,7 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             ),
             vol.Optional(CONF_ENABLE_WARNINGS, default=enable_warnings): BooleanSelector(),
             vol.Optional(CONF_ENABLE_AIR_QUALITY, default=enable_air_quality): BooleanSelector(),
-            **inca_fields,
+            **location_fields,
             vol.Optional(CONF_ENABLE_OPEN_METEO, default=enable_open_meteo): BooleanSelector(),
             vol.Optional(
                 CONF_OPEN_METEO_FORECAST_DAYS, default=open_meteo_forecast_days
