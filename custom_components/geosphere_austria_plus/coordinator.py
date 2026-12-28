@@ -816,6 +816,7 @@ class GeoSphereRainNowcastCoordinator(
     # fehlgeschlagene Abrufe und wird nie kleiner.
     reference_time: datetime | None = None
     _stale_logged: bool = False
+    _cancel_quarter_listener: CALLBACK_TYPE | None = None
 
     def __init__(self, hass: HomeAssistant, lat: float, lon: float) -> None:
         self.lat = lat
@@ -850,6 +851,29 @@ class GeoSphereRainNowcastCoordinator(
     def outlook(self) -> RainOutlook:
         """Ergebnisse zum jetzigen Zeitpunkt."""
         return rain_outlook(self.data or [], dt_util.utcnow())
+
+    def start_quarter_listener(self) -> None:
+        """Entitäten zu jeder Viertelstunde neu berechnen (ohne Abruf, idempotent).
+
+        Dann beginnt ein neuer Schritt, und ein Lauf kann seine Altersgrenze
+        erreichen. Der Abruf selbst läuft in einem eigenen Takt.
+        """
+        if self._cancel_quarter_listener is not None:
+            return
+
+        @callback
+        def _on_quarter(_now: datetime) -> None:
+            self.async_update_listeners()
+
+        self._cancel_quarter_listener = async_track_time_change(
+            self.hass, _on_quarter, minute=[0, 15, 30, 45], second=0
+        )
+
+    def cancel_quarter_listener(self) -> None:
+        """Viertelstunden-Timer beim Unload abmelden (idempotent)."""
+        if self._cancel_quarter_listener is not None:
+            self._cancel_quarter_listener()
+            self._cancel_quarter_listener = None
 
     async def _async_update_data(self) -> list[RainStep]:
         try:

@@ -4,8 +4,8 @@ Detailed reference for `coordinator.py`, `__init__.py`, and daily precipitation 
 
 ## Data Flow
 
-1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings, air quality and the Open-Meteo tail in `config_flow.py`.
-2. `__init__.py` creates up to eight coordinator kinds (`current`, `precipitation_today`, `precipitation_today_location`, `location_current`, `forecast×N`, `warnings`, `air_quality`, `open_meteo`) and registers the weather entity plus sensors.
+1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings, air quality, the rain nowcast and the Open-Meteo tail in `config_flow.py`.
+2. `__init__.py` creates up to nine coordinator kinds (`current`, `precipitation_today`, `precipitation_today_location`, `location_current`, `rain_nowcast`, `forecast×N`, `warnings`, `air_quality`, `open_meteo`) and registers the weather entity plus sensors.
 3. **`GeoSphereCurrentCoordinator`** (`coordinator.py`) — fetches real-time TAWES station data every **10 minutes**. Optional; only created if a station is configured.
 4. **`GeoSpherePrecipitationTodayCoordinator`** (`coordinator.py`) — fetches historical 10-minute TAWES `RR` readings since the **previous** local midnight every **10 minutes** (see delayed reset below) to compute daily precipitation totals (`state_class=TOTAL` + `last_reset`). Optional; only created if a station is configured. Marks stale readings (> 60 min) as unavailable.
 5. **`GeoSpherePrecipitationLocationCoordinator`** (`coordinator.py`, subclass of `GeoSpherePrecipitationTodayCoordinator`) — daily precipitation total at the configured coordinates from the INCA analysis (`inca-v2-1h-1km`, hourly `tp` = `INCA_PRECIPITATION_PARAM`; `inca-v1-1h-1km` with `RR` until GeoSphere shuts it down at the end of December 2026), polled every **15 minutes**.
@@ -57,6 +57,20 @@ A value covers the interval **ending** at its timestamp and is published after i
 - `LocationAnalysisTimeSensor.available` deliberately skips `CoordinatorEntity.available`: the timestamp explains missing values, so it stays available during stale and failed runs once any analysis has arrived.
 - The weather entity and the forecast alignment do not read this record.
 
+## Rain Nowcast (`#131`)
+
+`GeoSphereRainNowcastCoordinator` fetches `rr` of `nowcast-v1-15min-1km` at the configured coordinates every **15 minutes** (`get_rain_nowcast` in `api.py`), independent of the forecast models and of `GeoSphereForecastCoordinator`. That path turns a missing `rr` into `0.0`; here it stays `None`. Consumers are `RainNowcastSensor` (`sensor.py`) and `RainExpectedBinarySensor` (`binary_sensor.py`). The rules live in `rain_nowcast.py` (HA-free).
+
+- A step stamped `t` covers `(t - 15 min, t]`. GeoSphere does not document this. It is measured for the value at the run start only (238 TAWES stations, five runs on 2026-12-28: r = 0.97 for the 15 minutes before, 0.81 for the 15 minutes after) and assumed for the forecast steps.
+- `rain_outlook` evaluates a fixed UTC quarter-hour grid from the running step, which comes from the clock and not from the data. Gaps stay gaps, off-grid timestamps are ignored, contradicting duplicates count as missing. Amount and "rain expected" always look at four positions; positions past the last delivered step are missing.
+- The age limit (`RAIN_NOWCAST_MAX_CACHE_AGE`, 90 min, `>=`) counts from `reference_time`. `usable` is the single check for cache and entities. A listener on the coordinator (`start_quarter_listener`, no HTTP) updates the entities every quarter hour, so a run also expires between two fetches.
+- Order for an answer without API error:
+  1. `reference_time` more than 15 min ahead or off the quarter-hour grid → `GeoSphereApiError`, nothing is remembered. Otherwise one bad future run would block all following ones.
+  2. Older than the newest accepted run → discarded. The newer run stays valid until its own limit; `_last_good_time` is not renewed.
+  3. Otherwise accepted. At or past the limit it is stale: empty list, no accelerated retries, one warning per phase (as for the INCA current values).
+- Switch `enable_rain_nowcast`: options and reconfigure only, on without a stored value, with or without a station. It is not in `_INCA_SWITCHES`: no station-dependent default and no domain probe. Outside the dataset only the nowcast answer stops the polling (`IncaDomainMixin`, `_domain_label`).
+- The amount has no `state_class`: it is a forecast, not a measurement.
+
 ## Running Precipitation Total (`#116`)
 
 `GeoSpherePrecipitationTotalSensor` / `GeoSpherePrecipitationLocationTotalSensor` (`sensor.py`, `TOTAL_INCREASING`) sit on the same coordinator as the daily sensor. The booking logic is `PrecipitationTotal` in `precipitation_total.py` (HA-free).
@@ -71,7 +85,7 @@ A value covers the interval **ending** at its timestamp and is published after i
 
 ## Resilience Layer (`_RetryMixin`)
 
-All eight coordinator classes inherit `_RetryMixin`:
+All nine coordinator classes inherit `_RetryMixin`:
 
 - Caches the last-known-good response (`_last_good_data`) so sensors stay at their previous values instead of going `unavailable` on transient API errors.
 - Serves that cache only up to a per-source maximum age (`*_MAX_CACHE_AGE` in `const.py`, counted from `_last_good_time`):
@@ -79,6 +93,7 @@ All eight coordinator classes inherit `_RetryMixin`:
   - Warnings: **2 h**
   - Nowcast: **2 h**
   - INCA: **3 h** (current values: from the analysis timestamp)
+  - Rain nowcast: **90 min** (from the start of the model run)
   - Air quality: **6 h**
   - NWP / Ensemble: **6 h**
   - Open-Meteo: **24 h**
@@ -88,4 +103,4 @@ All eight coordinator classes inherit `_RetryMixin`:
   - The air-quality sensors return `None` once the series has no current step (index cache keyed by data object and hour).
 - On failure, schedules an accelerated retry on a Fibonacci backoff: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (capped at 30 min).
 - On success, cancels any pending retry and resets the backoff counter.
-- **Startup behavior:** Optional sources (TAWES, INCA, warnings, air quality, Open-Meteo) keep their coordinator when the first refresh at setup fails (`_async_refresh_optional` in `__init__.py`): their entities are created as unavailable and recover on the next regular poll. Dropping the coordinator instead would make the stale-entity cleanup remove those entities until the next reload. Only forecast coordinators abort setup (`ConfigEntryNotReady`, Home Assistant retries).
+- **Startup behavior:** Optional sources (TAWES, INCA, rain nowcast, warnings, air quality, Open-Meteo) keep their coordinator when the first refresh at setup fails (`_async_refresh_optional` in `__init__.py`): their entities are created as unavailable and recover on the next regular poll. Dropping the coordinator instead would make the stale-entity cleanup remove those entities until the next reload. Only forecast coordinators abort setup (`ConfigEntryNotReady`, Home Assistant retries).

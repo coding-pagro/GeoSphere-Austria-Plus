@@ -23,6 +23,7 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_ENABLE_OPEN_METEO,
     CONF_ENABLE_LOCATION_CURRENT,
     CONF_ENABLE_PRECIPITATION_LOCATION,
+    CONF_ENABLE_RAIN_NOWCAST,
 )
 
 _INCA_KEYS = (CONF_ENABLE_PRECIPITATION_LOCATION, CONF_ENABLE_LOCATION_CURRENT)
@@ -469,13 +470,16 @@ class TestIncaProbe:
         inca.assert_awaited_once()
 
     @pytest.mark.parametrize("step", ["options", "reconfigure"])
-    @pytest.mark.parametrize("station", ["", "11035"])
-    async def test_outside_preserves_edits_until_confirmation(self, step, station, inca, monkeypatch):
+    @pytest.mark.parametrize(("station", "rain"), [("", True), ("11035", False)])
+    async def test_outside_preserves_edits_until_confirmation(
+        self, step, station, rain, inca, monkeypatch
+    ):
         old = {CONF_ENABLE_PRECIPITATION_LOCATION: True, CONF_LATITUDE: 48.21, "extra": 7}
         edits = {
             **_BASE_USER_INPUT, CONF_NAME: "Neu", CONF_LATITUDE: 52.0, CONF_LONGITUDE: 10.0,
             CONF_STATION_ID: station, CONF_FORECAST_MODELS: [],
             CONF_ENABLE_PRECIPITATION_LOCATION: True, CONF_ENABLE_LOCATION_CURRENT: True,
+            CONF_ENABLE_RAIN_NOWCAST: rain,
             CONF_ENABLE_WARNINGS: False, CONF_ENABLE_AIR_QUALITY: False,
             CONF_ENABLE_OPEN_METEO: True, "open_meteo_forecast_days": 9,
             "forecast_alignment": True, "reference_sensor": "sensor.outside",
@@ -564,7 +568,8 @@ class TestLocationCurrentSwitch:
 
     def test_initial_setup_has_no_switch(self, monkeypatch):
         flow = _make_real_flow()
-        assert not set(_INCA_KEYS) & set(self._defaults(flow._build_schema, monkeypatch))
+        shown = self._defaults(flow._build_schema, monkeypatch)
+        assert not {*_INCA_KEYS, CONF_ENABLE_RAIN_NOWCAST} & set(shown)
 
     @pytest.mark.parametrize(("data", "options", "expected"), [
         ({}, {}, True),
@@ -596,6 +601,47 @@ class TestLocationCurrentSwitch:
     async def test_options_store_the_effective_value(self, extra, expected):
         result = await _call(_FakeOptionsFlow(), {**_BASE_USER_INPUT, **extra})
         assert result["data"][CONF_ENABLE_LOCATION_CURRENT] is expected
+
+
+class TestRainNowcastSwitch:
+    """Schalter für den Regen-Nowcast (#131): ohne Auswahl an, unabhängig von der Station."""
+
+    @pytest.mark.parametrize(("data", "options", "expected"), [
+        ({}, {}, True),
+        ({CONF_STATION_ID: "11035"}, {}, True),
+        ({CONF_ENABLE_RAIN_NOWCAST: False}, {}, False),
+        ({CONF_ENABLE_RAIN_NOWCAST: True}, {CONF_ENABLE_RAIN_NOWCAST: False}, False),
+    ])
+    async def test_forms_show_the_effective_value(self, data, options, expected, monkeypatch):
+        defaults = TestLocationCurrentSwitch._defaults
+        flow = _make_real_flow()
+        entry = MagicMock(title="Wien", data=data, options=options)
+        shown = defaults(lambda: flow._build_schema_with_defaults(entry), monkeypatch)
+        assert shown[CONF_ENABLE_RAIN_NOWCAST] is expected
+
+        fake = _FakeOptionsFlow(options=options, data=data)
+        fake._build_schema = GeoSphereOptionsFlowHandler._build_schema.__get__(fake)
+        form = {}
+        config_flow.vol.Optional.side_effect = (
+            lambda key, **kwargs: form.setdefault(key, kwargs.get("default")) and key
+        )
+        await _call(fake, None)
+        assert form[CONF_ENABLE_RAIN_NOWCAST] is expected
+
+    @pytest.mark.parametrize("step", ["user", "options", "reconfigure"])
+    @pytest.mark.parametrize("value", [None, True, False])
+    async def test_only_a_submitted_value_is_stored(self, step, value, inca):
+        fake = _FakeOptionsFlow() if step == "options" else _FakeReconfigureFlow(stations=[])
+        extra = {} if value is None else {CONF_ENABLE_RAIN_NOWCAST: value}
+        result = await _submit(step, fake, {**_BASE_USER_INPUT, **extra})
+        saved = fake._update_args if step == "reconfigure" else result
+        assert saved["data"].get(CONF_ENABLE_RAIN_NOWCAST) is value
+
+    async def test_setup_outside_inca_leaves_the_nowcast_alone(self, inca):
+        """Über das Nowcast-Gebiet entscheidet nur die Nowcast-Antwort."""
+        inca.side_effect = config_flow.GeoSphereOutOfDomainError("outside")
+        result = await _call_user(_FakeConfigFlow(stations=[]), _BASE_USER_INPUT)
+        assert CONF_ENABLE_RAIN_NOWCAST not in result["data"]
 
 
 class TestReconfigureFlow:

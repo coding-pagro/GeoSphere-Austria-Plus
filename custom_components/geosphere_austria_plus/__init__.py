@@ -24,10 +24,12 @@ from .const import (
     CONF_ENABLE_OPEN_METEO,
     CONF_ENABLE_LOCATION_CURRENT,
     CONF_ENABLE_PRECIPITATION_LOCATION,
+    CONF_ENABLE_RAIN_NOWCAST,
     DATA_CURRENT,
     DATA_LOCATION_CURRENT,
     DATA_PRECIPITATION_LOCATION,
     DATA_PRECIPITATION_TODAY,
+    DATA_RAIN_NOWCAST,
     CONF_FORECAST_ALIGNMENT,
     DATA_FORECASTS,
     DATA_WARNINGS,
@@ -43,6 +45,7 @@ from .coordinator import (
     GeoSphereLocationCurrentCoordinator,
     GeoSpherePrecipitationLocationCoordinator,
     GeoSpherePrecipitationTodayCoordinator,
+    GeoSphereRainNowcastCoordinator,
     GeoSphereForecastCoordinator,
     GeoSphereWarningsCoordinator,
     GeoSphereAirQualityCoordinator,
@@ -51,7 +54,7 @@ from .coordinator import (
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.WEATHER, Platform.SENSOR]
+PLATFORMS = [Platform.WEATHER, Platform.SENSOR, Platform.BINARY_SENSOR]
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -196,6 +199,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry.data.get(CONF_ENABLE_OPEN_METEO, False),
     )
 
+    enable_rain_nowcast: bool = entry.options.get(
+        CONF_ENABLE_RAIN_NOWCAST,
+        entry.data.get(CONF_ENABLE_RAIN_NOWCAST, True),
+    )
+
     # Experimentelle Angleichung der Temperaturvorhersage (#92), Default = aus
     enable_alignment: bool = entry.options.get(
         CONF_FORECAST_ALIGNMENT,
@@ -241,6 +249,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         location_coordinator = GeoSphereLocationCurrentCoordinator(hass, lat, lon)
         await _async_refresh_optional(location_coordinator, "INCA-Istwerte")
         coordinators[DATA_LOCATION_CURRENT] = location_coordinator
+
+    # Regen-Nowcast an den Koordinaten (#131), unabhängig von den Vorhersagemodellen
+    if enable_rain_nowcast:
+        rain_coordinator = GeoSphereRainNowcastCoordinator(hass, lat, lon)
+        await _async_refresh_optional(rain_coordinator, "Regen-Nowcast")
+        coordinators[DATA_RAIN_NOWCAST] = rain_coordinator
 
     # Für die Angleichung an TAWES braucht jeder Vorhersage-Koordinator auch
     # die Modellreihe am Stationspunkt.
@@ -301,6 +315,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             precip_coord: GeoSpherePrecipitationTodayCoordinator = coordinators[key]
             precip_coord.start_reset_listener()
             entry.async_on_unload(precip_coord.cancel_reset_listener)
+
+    if DATA_RAIN_NOWCAST in coordinators:
+        rain_coord: GeoSphereRainNowcastCoordinator = coordinators[DATA_RAIN_NOWCAST]
+        rain_coord.start_quarter_listener()
+        entry.async_on_unload(rain_coord.cancel_quarter_listener)
 
     # Veraltete Entities entfernen (z.B. nach Modell-Deaktivierung oder Station-Entfernung).
     # Bei 0 aktiven Entities wird der Set leer → alle veralteten Entities werden entfernt.
@@ -364,11 +383,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         coordinators = hass.data[DOMAIN].pop(entry.entry_id, {})
-        # Geplante Retry-Timer/Tasks sowie Rücksetz-Timer aller Coordinatoren abbrechen,
+        # Geplante Retry-Timer/Tasks sowie eigene Timer aller Coordinatoren abbrechen,
         # damit kein Refresh oder Callback auf einem zerstörten Coordinator läuft.
         for coord in _iter_coordinators(coordinators):
             coord._cancel_pending_retry()
-            cancel_reset = getattr(coord, "cancel_reset_listener", None)
-            if callable(cancel_reset):
-                cancel_reset()
+            for name in ("cancel_reset_listener", "cancel_quarter_listener"):
+                cancel = getattr(coord, name, None)
+                if callable(cancel):
+                    cancel()
     return unload_ok

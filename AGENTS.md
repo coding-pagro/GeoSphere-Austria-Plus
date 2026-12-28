@@ -27,12 +27,13 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 
 | Path | Responsibility |
 |------|---------------|
-| `__init__.py` | Sets up up to 8 coordinator kinds, registers weather/sensor entities, handles v1 → v2 config migration, reset/alignment listeners. |
+| `__init__.py` | Sets up up to 9 coordinator kinds, registers weather/sensor/binary_sensor entities, handles v1 → v2 config migration, reset/quarter-hour/alignment listeners. |
 | `api.py` | Async aiohttp client for GeoSphere DataHub + warnings; NWP/Ensemble/Nowcast parameter normalisation and 400-error parameter fallback. |
 | `open_meteo_api.py` | Optional Open-Meteo fallback/tail forecast client. |
-| `coordinator.py` | Eight `DataUpdateCoordinator` subclasses + `_RetryMixin` (cache, max cache age, Fibonacci backoff). |
+| `coordinator.py` | Nine `DataUpdateCoordinator` subclasses + `_RetryMixin` (cache, max cache age, Fibonacci backoff). |
 | `weather.py` | `GeoSphereWeatherEntity`: current condition logic, hourly/daily forecasts, typed forecast extras (`solar_irradiance`, `snow_altitude`, `cape`). |
 | `sensor.py` | 13 TAWES sensors (gust = `FFX`, snow depth = `SCHNEE` — `FX`/`SH` do not exist), INCA current values at the location, daily precipitation (TAWES & INCA), air quality + AQI, warnings. |
+| `binary_sensor.py` | "Rain expected" from the rain nowcast (`#131`). |
 | `config_flow.py` | Config, options, and reconfigure UI flows; station validation. |
 | `const.py` | Endpoints, model parameter maps, AQI breakpoints, condition thresholds, cache ages, polling intervals. |
 | `precipitation_phase.py` | Pure (HA-free) wet-bulb temperature and snow/sleet/rain thresholds. |
@@ -63,6 +64,7 @@ Outside the integration, at the repository root:
 - `test_precipitation_location.py` — INCA daily total at the coordinates: request/summing, freshness, sensor, switch default, config/options schemas.
 - `test_location_current.py` — INCA current values at the coordinates (#113): request/conversion, coordinator states, sensors, diagnostics.
 - `test_rain_nowcast.py` — rain nowcast rules (#131): grid, gaps, start, end, amount, rain expected.
+- `test_rain_nowcast_coordinator.py`, `test_rain_nowcast_entities.py` — rain nowcast (#131): request/parsing, run age, older runs; entity states, diagnostics.
 - `test_wind.py` — wind speed and direction from u/v.
 - `test_forecast_alignment.py` — alignment helpers, reference selection, decay, throttled push, station-point forecast, options, diagnostics.
 - `test_daily_window.py` — 6–21 h local-solar window.
@@ -82,7 +84,7 @@ Outside the integration, at the repository root:
 
 - **Translations sync:** `strings.json` (English source, HA convention), `translations/en.json`, and `translations/de.json` must all stay in sync whenever config/options fields, sensor translation keys, or error keys change.
 - **`_RetryMixin` MRO trap:** `tests/conftest.py` provides a stand-in `DataUpdateCoordinator`. Any type-only stub on a mixin **must** live under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` shadows `DataUpdateCoordinator` (`TestAsyncRefreshReachesBase` guards this).
-- **Optional sources at setup:** Never drop optional coordinators (TAWES, INCA, warnings, air quality, Open-Meteo) when their first refresh fails (`_async_refresh_optional` in `__init__.py`); entities must be created unavailable so stale-entity cleanup does not delete them. Only forecast coordinators abort setup (`ConfigEntryNotReady`).
+- **Optional sources at setup:** Never drop optional coordinators (TAWES, INCA, rain nowcast, warnings, air quality, Open-Meteo) when their first refresh fails (`_async_refresh_optional` in `__init__.py`); entities must be created unavailable so stale-entity cleanup does not delete them. Only forecast coordinators abort setup (`ConfigEntryNotReady`).
 - **Stale cache handling:** When cache age expires, `coordinator.data` still holds the old payload. Always read coordinator data through `_valid_data` (checks `last_update_success`) in `weather.py`.
 - **Coordinator subclasses tested without `__init__`:** Anything read by shared update paths (e.g., `GeoSpherePrecipitationLocationCoordinator`) must remain a class attribute or method, not `__init__`-only instance state.
 
@@ -90,7 +92,7 @@ Outside the integration, at the repository root:
 
 Do **not** preload these for unrelated tasks; read the relevant file only when working in that subsystem:
 
-- `docs/architecture/coordinators_and_resilience.md` — Coordinator data flow, `_RetryMixin` cache ages & Fibonacci backoff, daily precipitation delayed reset (`#101`), INCA location precipitation, and INCA current values (`#113`).
+- `docs/architecture/coordinators_and_resilience.md` — Coordinator data flow, `_RetryMixin` cache ages & Fibonacci backoff, daily precipitation delayed reset (`#101`), INCA location precipitation, INCA current values (`#113`), and rain nowcast (`#131`).
 - `docs/architecture/api_and_models.md` — API endpoints, INCA current-value mapping, NWP/Ensemble/Nowcast parameter normalisation & v1→v2 migration, weather condition derivation, and typed forecast attributes.
 - `docs/architecture/forecast_alignment.md` — Experimental temperature alignment (`#92`), reference selection, decay weighting, station-point forecasts, and throttled pushes.
 
