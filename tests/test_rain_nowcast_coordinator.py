@@ -160,6 +160,19 @@ class TestApi:
             with pytest.raises(GeoSphereApiError, match="unplausible Laufzeit"):
                 await _fetch(payload)
 
+    @pytest.mark.parametrize(("now", "ok"), [
+        (at(14, 45), True),
+        (at(14, 45) - timedelta(microseconds=1), False),
+    ])
+    def test_future_limit(self, now, ok):
+        """Genau 15 min voraus ist noch erlaubt."""
+        payload = _changed(reference_time="2026-12-28T15:00+00:00")
+        if ok:
+            assert GeoSphereApi._parse_rain_nowcast(payload, now)["reference_time"] == at(15)
+        else:
+            with pytest.raises(ValueError, match="unplausible Laufzeit"):
+                GeoSphereApi._parse_rain_nowcast(payload, now)
+
     async def test_outside_domain(self):
         detail = {"detail": "Requested point 52.5,13.4 is outside of dataset bounds!"}
         with pytest.raises(GeoSphereOutOfDomainError):
@@ -338,14 +351,59 @@ class TestOlderRun:
         await self._assert_newest_kept(coord, _run_of(at(11, 45)), at(12, 36))
         assert (coord._serving_cache, coord._retry_step) == (False, 0)
 
+    async def _assert_expired(self, coord, older, now):
+        assert await _update(coord, older, now) == []
+        assert not _usable(coord, now)
+        assert coord.reference_time == at(12)
+        assert coord._last_good_time == self.fetched
+        assert coord._last_good_data is None
+
     async def test_older_run_does_not_rescue_an_expired_one(self):
+        """Der Vergleichswert übersteht die veraltete Phase."""
         coord = await self._with_newest()
-        assert await _update(coord, _run_of(at(11, 45)), at(13, 30)) == []
-        assert not _usable(coord, at(13, 30))
-        # Auch nach der veralteten Phase zählt nur ein neuerer Lauf
-        assert await _update(coord, _run_of(at(11, 45)), at(13, 31)) == []
+        await self._assert_expired(coord, _run_of(at(11, 45)), at(13, 30))
+        await self._assert_expired(coord, _run_of(at(11, 45)), at(13, 31))
         fresh = _run_of(at(13, 15), 0.1)
         assert await _update(coord, fresh, at(13, 45)) == fresh["steps"]
+
+    async def test_run_accepted_as_stale_sets_the_mark(self):
+        coord = _make_coordinator()
+        for run, now in ((at(12), at(13, 30)), (at(11, 45), at(13, 31))):
+            assert await _update(coord, _run_of(run), now) == []
+            assert coord.reference_time == at(12)
+
+    async def test_same_run_with_new_values_is_accepted(self):
+        coord = await self._with_newest()
+        again = _run_of(at(12), 0.7)
+        assert await _update(coord, again, at(12, 35)) == again["steps"]
+
+    @staticmethod
+    async def _fetch_payload(coord, payload, now):
+        """Abruf über den echten Client und Parser."""
+        coord._api = GeoSphereApi(_session(payload))
+        with patch("homeassistant.util.dt.utcnow", return_value=now):
+            return await coord._async_update_data()
+
+    async def test_future_run_leaves_the_valid_run_alone(self):
+        """Mitten im Betrieb: Der Cache gilt weiter, ein neuerer Lauf kommt danach an."""
+        future = _changed(reference_time="2027-12-28T14:30+00:00")
+        coord = await self._with_newest()
+        for minute in (35, 50):  # auch in der schon laufenden Fehlerphase
+            assert await self._fetch_payload(coord, future, at(12, minute)) == self.newest["steps"]
+            assert coord.reference_time == at(12)
+            assert coord._last_good_time == self.fetched
+            assert coord._serving_cache is True
+        assert len(await self._fetch_payload(coord, RESPONSE, NOW)) == 12
+        assert coord.reference_time == at(14, 30)
+
+    async def test_future_run_in_the_stale_phase(self):
+        future = _changed(reference_time="2027-12-28T14:30+00:00")
+        coord = await self._with_newest()
+        await self._assert_expired(coord, _run_of(at(11, 45)), at(13, 30))
+        with pytest.raises(_UpdateFailed):
+            await self._fetch_payload(coord, future, at(13, 45))
+        assert coord.reference_time == at(12)
+        assert len(await self._fetch_payload(coord, RESPONSE, NOW)) == 12
 
     async def test_future_run_does_not_block_the_next_correct_one(self):
         """Über den echten Client: Der unplausible Lauf setzt keinen Vergleichswert."""

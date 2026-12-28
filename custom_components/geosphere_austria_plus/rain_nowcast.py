@@ -44,15 +44,15 @@ def floor_to_step(moment: datetime) -> datetime:
 def rain_outlook(steps: Iterable[RainStep], now: datetime) -> RainOutlook:
     """Schritte ab dem laufenden auswerten."""
     first = floor_to_step(now) + STEP
-    grid = _grid(steps, first)
-    window = [grid[i] if i < len(grid) else None for i in range(WINDOW_STEPS)]
+    values = _values_by_step(steps)
+    window = [values.get(first + i * STEP) for i in range(WINDOW_STEPS)]
     known = [rr for rr in window if rr is not None]
     complete = len(known) == WINDOW_STEPS
 
     expected: bool | None = any(_is_wet(rr) for rr in known)
     if not expected and not complete:
         expected = None
-    start, end = _first_rain(grid, first)
+    start, end = _first_rain(values, first)
     return RainOutlook(
         start=start,
         end=end,
@@ -65,42 +65,39 @@ def _is_wet(rr: float) -> bool:
     return rr >= WET_THRESHOLD_MM
 
 
-def _grid(steps: Iterable[RainStep], first: datetime) -> list[float | None]:
-    """Werte lückenlos im Viertelstundenraster ab `first`.
+def _values_by_step(steps: Iterable[RainStep]) -> dict[datetime, float | None]:
+    """Werte je Schritt des Viertelstundenrasters.
 
-    Das Raster endet beim spätesten gelieferten Schritt. Eine Lücke bleibt eine
-    Lücke, spätere Schritte rücken nicht nach.
+    Ein fehlender Schritt fehlt auch hier, spätere rücken nicht nach. Bewusst
+    keine lückenlose Liste: Ein einzelner falscher Zeitstempel weit in der
+    Zukunft würde sie beliebig lang machen.
     """
     values: dict[datetime, float | None] = {}
     for timestamp, rr in steps:
-        if timestamp < first or floor_to_step(timestamp) != timestamp:
+        if floor_to_step(timestamp) != timestamp:
             continue
         # Widersprüchliche Werte für denselben Schritt gelten als fehlend
         values[timestamp] = rr if values.get(timestamp, rr) == rr else None
-    if not values:
-        return []
-    count = (max(values) - first) // STEP + 1
-    return [values.get(first + i * STEP) for i in range(count)]
+    return values
 
 
 def _first_rain(
-    grid: list[float | None], first: datetime
+    values: dict[datetime, float | None], first: datetime
 ) -> tuple[datetime | None, datetime | None]:
-    """Beginn und Ende der ersten Regenphase.
+    """Beginn und Ende der ersten Regenphase, gesucht bis zur ersten Lücke.
 
     Regnet es schon, ist der Beginn unbekannt. Beide Zeitpunkte sind der Anfang
     des jeweiligen Schritts, also sein Zeitstempel minus 15 Minuten.
     """
     start: datetime | None = None
     raining = False
-    for index, rr in enumerate(grid):
-        if rr is None:
-            return start, None
-        begins = first + (index - 1) * STEP
+    timestamp = first
+    while (rr := values.get(timestamp)) is not None:
         if _is_wet(rr):
-            if not raining and index > 0:
-                start = begins
+            if not raining and timestamp > first:
+                start = timestamp - STEP
             raining = True
         elif raining:
-            return start, begins
+            return start, timestamp - STEP
+        timestamp += STEP
     return start, None

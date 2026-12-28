@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from custom_components.geosphere_austria_plus import PLATFORMS
+from homeassistant.const import Platform
+
 from custom_components.geosphere_austria_plus.const import (
     CONF_FORECAST_MODEL,
     CONF_FORECAST_MODELS,
@@ -701,9 +702,10 @@ class TestRainNowcast:
         added = []
 
         async def forward(_entry, platforms):
-            assert set(platforms) == set(PLATFORMS)
-            for platform in (sensor, binary_sensor):
-                await platform.async_setup_entry(hass, entry, added.extend)
+            # Nur weitergeleitete Plattformen einrichten, wie Home Assistant
+            for name, platform in ((Platform.SENSOR, sensor), (Platform.BINARY_SENSOR, binary_sensor)):
+                if name in platforms:
+                    await platform.async_setup_entry(hass, entry, added.extend)
 
         hass.config_entries.async_forward_entry_setups = AsyncMock(side_effect=forward)
         fetch = AsyncMock(

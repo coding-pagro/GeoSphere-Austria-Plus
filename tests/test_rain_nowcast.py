@@ -1,6 +1,7 @@
 """Regeln des Regen-Nowcasts (#131): Raster, Beginn, Ende, Menge, „Regen erwartet“."""
 from __future__ import annotations
 
+import tracemalloc
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -124,6 +125,12 @@ class TestGaps:
         del series[1]
         assert rain_outlook(series, NOW) == RainOutlook(None, None, None, True)
 
+    def test_step_behind_the_window_does_not_move_up(self):
+        """Drei trockene Schritte und eine Lücke im Fenster, nass erst danach."""
+        series = steps(0.0, 0.0, 0.0, 0.0, 0.5)
+        del series[1]
+        assert rain_outlook(series, NOW) == RainOutlook(None, None, None, None)
+
     @pytest.mark.parametrize(("values", "expected"), [
         ((0.0, 0.0, 0.0), None), ((0.0, 0.5, 0.0), True), ((0.0,), None),
     ])
@@ -158,6 +165,18 @@ class TestTimestamps:
         extra = [RainStep(at(14, 20), 9.0), RainStep(at(15, 7), 9.0)]
         assert rain_outlook(series + extra, NOW) == RainOutlook(None, None, 0.0, False)
         assert rain_outlook(extra, NOW) == RainOutlook(None, None, None, None)
+
+    def test_single_timestamp_in_the_far_future(self):
+        """Er kostet weder Zeit noch Speicher und ändert nichts."""
+        series = [*steps(0.0, 0.5, 0.0, 0.0), RainStep(at(14, 0).replace(year=2031), 9.0)]
+        tracemalloc.start()
+        try:
+            result = rain_outlook(series, NOW)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert result == rain_outlook(series[:-1], NOW)
+        assert peak < 100_000
 
     def test_other_time_zone(self):
         """Raster in UTC, auch wenn `jetzt` und die Schritte eine andere Zone haben."""

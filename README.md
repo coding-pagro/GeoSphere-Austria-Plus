@@ -336,7 +336,7 @@ Fällt TAWES länger als die Grenze aus, zeigt die Wetterentität die Werte und 
 
 Zusätzlich planen die Coordinatoren bei einem Fehler beschleunigte Wiederholversuche mit Fibonacci-Abständen: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (Maximum). Sie laufen auch nach Ablauf der Grenze weiter; der erste erfolgreiche Abruf macht die Entitäten wieder verfügbar. Sobald die API wieder antwortet, fällt der Backoff zurück auf das reguläre Polling-Intervall (10 min für TAWES, 60 min für Vorhersage).
 
-Die Diagnose zeigt je Coordinator das Alter der Daten (`data_age_seconds`), die Grenze (`max_cache_age_seconds`) und ob gerade der Cache ausgeliefert wird (`serving_cached_data`). Bei den Istwerten am Standort kommen Zeitstempel und Alter der letzten Analyse dazu (`analysis_time`, `analysis_age_seconds`), beim Regen-Nowcast Beginn und Alter des Modelllaufs (`reference_time`, `reference_age_seconds`).
+Die Diagnose zeigt je Coordinator das Alter der Daten (`data_age_seconds`), die Grenze (`max_cache_age_seconds`) und ob gerade wegen eines API-Fehlers der Cache ausgeliefert wird (`serving_cached_data`). Bei den Istwerten am Standort kommen Zeitstempel und Alter der letzten Analyse dazu (`analysis_time`, `analysis_age_seconds`), beim Regen-Nowcast Beginn und Alter des Modelllaufs (`reference_time`, `reference_age_seconds`).
 
 Die zeitliche Begrenzung der Rückfallwerte ist inspiriert von [GeoSphere Austria Next](https://github.com/slettmayer/ha-geosphere-next/blob/main/docs/tech/ARCHITECTURE.md) von [slettmayer](https://github.com/slettmayer), das Vorhersage, Ensemble und INCA-Niederschlag jeweils nur für eine begrenzte Zeit weiterverwendet. Die Umsetzung in Plus ist eigenständig.
 
