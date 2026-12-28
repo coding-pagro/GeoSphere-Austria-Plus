@@ -36,6 +36,7 @@ from .api import (
     describe_error,
 )
 from .const import (
+    DEFAULT_ENABLE_RAIN_NOWCAST,
     DOMAIN,
     CONF_NAME,
     CONF_STATION_ID,
@@ -249,7 +250,7 @@ def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str
     }
     # Die Ersteinrichtung fragt die INCA-Schalter nicht ab (die Station wird im
     # selben Formular gewählt). Ohne Schlüssel gilt der stationsabhängige Standardwert.
-    # Der Regen-Nowcast fehlt dort ebenso; ohne Schlüssel ist er an.
+    # Der Regen-Nowcast fehlt dort ebenso; ohne Schlüssel ist er aus.
     data.update({
         key: bool(user_input[key])
         for key in (*_INCA_SWITCHES, CONF_ENABLE_RAIN_NOWCAST)
@@ -298,7 +299,7 @@ def _defaults_without_inca(data: dict[str, Any]) -> dict[str, Any]:
         "reference_sensor": data[CONF_REFERENCE_SENSOR],
         "enable_precipitation_location": False,
         "enable_location_current": False,
-        "enable_rain_nowcast": data.get(CONF_ENABLE_RAIN_NOWCAST, True),
+        "enable_rain_nowcast": data.get(CONF_ENABLE_RAIN_NOWCAST, DEFAULT_ENABLE_RAIN_NOWCAST),
     }
 
 
@@ -401,7 +402,7 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
             enable_location_current=current_location_current,
             enable_rain_nowcast=self.config_entry.options.get(
                 CONF_ENABLE_RAIN_NOWCAST,
-                self.config_entry.data.get(CONF_ENABLE_RAIN_NOWCAST, True),
+                self.config_entry.data.get(CONF_ENABLE_RAIN_NOWCAST, DEFAULT_ENABLE_RAIN_NOWCAST),
             ),
         )
         return self.async_show_form(step_id="init", data_schema=schema)
@@ -421,7 +422,7 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
         reference_sensor: str | None = None,
         enable_precipitation_location: bool = False,
         enable_location_current: bool = False,
-        enable_rain_nowcast: bool = True,
+        enable_rain_nowcast: bool = DEFAULT_ENABLE_RAIN_NOWCAST,
     ) -> vol.Schema:
         station_field: Any
         if self._stations:
@@ -612,7 +613,7 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 _current(CONF_ENABLE_LOCATION_CURRENT, None),
                 current_station or None,
             ),
-            enable_rain_nowcast=_current(CONF_ENABLE_RAIN_NOWCAST, True),
+            enable_rain_nowcast=_current(CONF_ENABLE_RAIN_NOWCAST, DEFAULT_ENABLE_RAIN_NOWCAST),
         )
 
     def _build_schema(self) -> vol.Schema:

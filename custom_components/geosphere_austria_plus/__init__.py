@@ -13,6 +13,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
+    DEFAULT_ENABLE_RAIN_NOWCAST,
     DOMAIN,
     CONF_STATION_ID,
     CONF_FORECAST_MODEL,
@@ -201,7 +202,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     enable_rain_nowcast: bool = entry.options.get(
         CONF_ENABLE_RAIN_NOWCAST,
-        entry.data.get(CONF_ENABLE_RAIN_NOWCAST, True),
+        entry.data.get(CONF_ENABLE_RAIN_NOWCAST, DEFAULT_ENABLE_RAIN_NOWCAST),
     )
 
     # Experimentelle Angleichung der Temperaturvorhersage (#92), Default = aus

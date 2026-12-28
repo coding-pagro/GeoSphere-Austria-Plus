@@ -59,16 +59,31 @@ A value covers the interval **ending** at its timestamp and is published after i
 
 ## Rain Nowcast (`#131`)
 
+Experimental and off by default (`DEFAULT_ENABLE_RAIN_NOWCAST`): in autumn and winter it is hardly better than the hourly NWP forecast (see below). Convective summer rain is not measured yet; decide then whether to enable it by default or remove it.
+
 `GeoSphereRainNowcastCoordinator` fetches `rr` of `nowcast-v1-15min-1km` at the configured coordinates every **15 minutes** (`get_rain_nowcast` in `api.py`), independent of the forecast models and of `GeoSphereForecastCoordinator`. That path turns a missing `rr` into `0.0`; here it stays `None`. Consumers are `RainNowcastSensor` (`sensor.py`) and `RainExpectedBinarySensor` (`binary_sensor.py`). The rules live in `rain_nowcast.py` (HA-free).
 
 - A step stamped `t` covers `(t - 15 min, t]`. GeoSphere does not document this. It is measured for the value at the run start only (238 TAWES stations, five runs on 2026-12-28: r = 0.97 for the 15 minutes before, 0.81 for the 15 minutes after) and assumed for the forecast steps.
 - `rain_outlook` evaluates a fixed UTC quarter-hour grid from the running step, which comes from the clock and not from the data. It looks steps up by timestamp and never builds the whole grid: one wrong timestamp far in the future would make it arbitrarily long. Gaps stay gaps, off-grid timestamps are ignored, contradicting duplicates count as missing. Amount and "rain expected" always look at four positions; positions past the last delivered step are missing.
+- A step is wet from `WET_THRESHOLD_MM` = 0.02 mm. The nowcast often announces rain as traces only. Measured with the forecast log (25 stations, 2026-10-25 to 2026-12-27, no convective season), "rain expected" against TAWES `RR` >= 0.1 mm in the same 60 minutes. Cases overlap, runs at :00 and :30 only:
+
+| Threshold per step | Detected, dry before (30 min) | of these >= 0.5 mm | False alarms | Wrongly on in dry hours | Detected, all situations | False alarms, all |
+|---|---|---|---|---|---|---|
+| 0.01 mm | 72 % | 89 % | 64 % | 6.6 % | 92 % | 28 % |
+| **0.02 mm** | **58 %** | **80 %** | **58 %** | **4.3 %** | **88 %** | **22 %** |
+| 0.05 mm | 41 % | 59 % | 53 % | 2.4 % | 81 % | 17 % |
+| 0.10 mm | 26 % | 38 % | 47 % | 1.2 % | 71 % | 11 % |
+
+  The start time stays imprecise at any threshold: with 0.02 mm, rain followed within 3 h in 49 % of the announcements, and 24 % were right to within 30 minutes.
+
+  Compared with NWP `tp` >= 0.1 mm for the same hour (runs at :00 only, dry before): nowcast 55 % detected and 57 % false alarms, NWP 52 % and 58 %. For the hour after that: 56 % / 76 % against 43 % / 71 %.
+- A phase starts at `WET_THRESHOLD_MM` and ends with the first step below `END_THRESHOLD_MM` = 0.1 mm. Measured while it rains, end = first 30 dry minutes within 2 h: this rule announces 61 % of the ends (41 % of its announcements within 30 minutes), 0.02 mm for both only 18 %, 0.1 mm for both 42 %.
 - The age limit (`RAIN_NOWCAST_MAX_CACHE_AGE`, 90 min, `>=`) counts from `reference_time`. `usable` is the single check for cache and entities. A listener on the coordinator (`start_quarter_listener`, no HTTP) updates the entities every quarter hour, so a run also expires between two fetches.
 - Order for an answer without API error:
   1. `reference_time` more than 15 min ahead or off the quarter-hour grid → `GeoSphereApiError`, nothing is remembered. Otherwise one bad future run would block all following ones.
   2. Older than the newest accepted run → discarded. The newer run stays valid until its own limit; `_last_good_time` is not renewed.
   3. Otherwise accepted. At or past the limit it is stale: empty list, no accelerated retries, one warning per phase (as for the INCA current values).
-- Switch `enable_rain_nowcast`: options and reconfigure only, on without a stored value, with or without a station. It is not in `_INCA_SWITCHES`: no station-dependent default and no domain probe. Outside the dataset only the nowcast answer stops the polling (`IncaDomainMixin`, `_domain_label`).
+- Switch `enable_rain_nowcast`: options and reconfigure only, off without a stored value, with or without a station. It is not in `_INCA_SWITCHES`: no station-dependent default and no domain probe. Outside the dataset only the nowcast answer stops the polling (`IncaDomainMixin`, `_domain_label`).
 - The amount has no `state_class`: it is a forecast, not a measurement.
 
 ## Running Precipitation Total (`#116`)
