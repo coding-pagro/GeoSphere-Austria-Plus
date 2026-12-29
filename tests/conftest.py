@@ -170,6 +170,7 @@ class _MockSensorDeviceClass:
 
 class _MockSensorStateClass:
     MEASUREMENT = "measurement"
+    MEASUREMENT_ANGLE = "measurement_angle"
     TOTAL = "total"
     TOTAL_INCREASING = "total_increasing"
 

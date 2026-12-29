@@ -484,7 +484,7 @@ class TestCoordinator:
         _reading(H11), DOWN, GeoSphereOutOfDomainError("outside"),
     ])
     async def test_late_parallel_result_is_dropped_after_out_of_domain(self, caplog, late):
-        """Ältere HA-Versionen (2024.11) sperren parallele Abrufe nicht."""
+        """HA 2025.4 sperrt parallele Abrufe nicht."""
         coord = _make_coordinator()
         await _run(coord, _reading(H11))
         started, release = asyncio.Event(), asyncio.Event()
@@ -554,7 +554,8 @@ class TestLocationSensors:
         assert description.param == param
         assert description.native_unit_of_measurement == unit
         assert description.device_class == device_class
-        assert description.state_class == "measurement"
+        angle = key == "wind_direction_location"
+        assert description.state_class == ("measurement_angle" if angle else "measurement")
         assert description.icon == icon
         assert description.entity_category is None
         assert description.entity_registry_enabled_default is enabled

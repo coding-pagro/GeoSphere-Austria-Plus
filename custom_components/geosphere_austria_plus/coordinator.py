@@ -691,7 +691,7 @@ class IncaDomainMixin:
                 self._outside_message, describe_error(err),
             )
             raise UpdateFailed(str(err)) from err
-        # Ältere HA-Versionen (2024.11) sperren parallele Abrufe nicht: Das
+        # HA 2025.4 (Mindestversion) sperrt parallele Abrufe nicht: Das
         # Ergebnis eines noch laufenden Abrufs gilt nach dem Ausschluss nicht mehr.
         if self._out_of_domain:
             raise UpdateFailed(self._outside_message)
@@ -1063,7 +1063,7 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
     async def _async_update_data(self) -> list[dict[str, Any]]:
         """Abrufe nacheinander ausführen.
 
-        HA 2024.11 sperrt parallele Abrufe nicht (Zeitplan und Retry). Eine
+        HA 2025.4 sperrt parallele Abrufe nicht (Zeitplan und Retry). Eine
         verspätete Antwort aus einem älteren Lauf ersetzte sonst neuere Stunden,
         auch in der gespeicherten Reihe.
         """
@@ -1260,7 +1260,7 @@ class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
 
         Geplant wird ab dem Zeitpunkt vor der Benachrichtigung. Eine Grenze, die
         währenddessen verstreicht, löst dadurch sofort danach aus. `finally`,
-        weil HA 2024.11 die Ausnahme eines Listeners durchreicht.
+        weil HA 2025.4 die Ausnahme eines Listeners durchreicht.
         """
         now = dt_util.utcnow().timestamp()
         self._evaluation_time = now

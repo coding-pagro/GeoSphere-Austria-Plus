@@ -1,5 +1,7 @@
 """Tests for CurrentValueSensor and GeoSpherePrecipitationTodaySensor."""
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
 
@@ -13,6 +15,7 @@ from custom_components.geosphere_austria_plus.const import (
 )
 from custom_components.geosphere_austria_plus.sensor import (
     GeoSpherePrecipitationTodaySensor,
+    LOCATION_SENSORS,
     SENSORS,
     CurrentValueSensor,
     async_setup_entry,
@@ -55,6 +58,24 @@ def _make_sensor(coordinator, description):
 class TestSensorDescriptions:
     def test_sensor_count(self):
         assert len(SENSORS) == 13
+
+    def test_only_wind_directions_are_averaged_as_angles(self):
+        """350° und 10° ergeben in der Statistik 0°, nicht 180°."""
+        descriptions = {d.key: d for d in (*SENSORS, *LOCATION_SENSORS)}
+        angles = {"wind_direction", "wind_direction_location"}
+        assert angles <= set(descriptions)
+        for key, desc in descriptions.items():
+            expected = "measurement_angle" if key in angles else "measurement"
+            assert desc.state_class == expected, key
+        # Home Assistant verlangt für Winkel die Einheit Grad.
+        assert {descriptions[key].native_unit_of_measurement for key in angles} == {"°"}
+
+    def test_minimum_version_knows_measurement_angle(self):
+        """Die state_class gibt es seit 2025.4; ältere Versionen laden die Sensoren nicht."""
+        root = Path(__file__).parent.parent
+        minimum = json.loads((root / "hacs.json").read_text(encoding="utf-8"))["homeassistant"]
+        assert tuple(int(part) for part in minimum.split(".")) >= (2025, 4, 0)
+        assert f"Home Assistant {minimum}" in (root / "README.md").read_text(encoding="utf-8")
 
     def test_all_have_param(self):
         for desc in SENSORS:

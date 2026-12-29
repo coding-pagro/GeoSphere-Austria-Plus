@@ -299,7 +299,7 @@ async def test_evaluation_time_follows_the_clock_outside_a_notification(coordina
 
 @pytest.mark.parametrize("trigger", ["update", "timer"])
 async def test_failing_listener_does_not_stop_the_timer(coordinator, timers, trigger):
-    """HA 2024.11 reicht die Ausnahme durch; die nächste Grenze bleibt geplant."""
+    """HA 2025.4 reicht die Ausnahme durch; die nächste Grenze bleibt geplant."""
     board = Board(coordinator)
     await _load(coordinator, _warning(2, T0 + HOUR, T0 + 2 * HOUR))
     coordinator.start_boundary_listener()
