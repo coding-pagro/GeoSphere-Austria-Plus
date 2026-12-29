@@ -15,8 +15,7 @@ import aiohttp
 
 # Eine weniger als erlaubt: Unterwegs können Anfragen näher zusammenrücken.
 REQUESTS_PER_SECOND = 4
-# Länger wartet kein Abruf auf seinen Platz. Er scheitert dann ohne Anfrage und wird
-# später wiederholt.
+# Läge der nächste Platz später, scheitert ein Abruf ohne Anfrage und wird später wiederholt.
 MAX_WAIT = 10.0
 _DEFAULT_DELAY = 1.0
 _MAX_DELAY = 3600.0
@@ -44,7 +43,10 @@ class RequestLimit:
         self._blocked_until = 0.0
 
     async def acquire(self) -> None:
-        """Warten, bis eine Anfrage erlaubt ist; wirft RequestLimitError ab MAX_WAIT."""
+        """Warten, bis eine Anfrage erlaubt ist, aber nicht planmäßig länger als MAX_WAIT.
+
+        Ist nach einem verspäteten Aufwachen ein Platz frei, wird er trotzdem genutzt.
+        """
         deadline = monotonic() + MAX_WAIT
         while (ready := self._ready_at()) > (now := monotonic()):
             if ready > deadline:

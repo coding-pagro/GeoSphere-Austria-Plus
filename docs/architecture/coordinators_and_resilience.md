@@ -157,7 +157,7 @@ The DataHub allows [5 requests per second and 240 per hour](https://dataset.api.
 
 - `GeoSphereApi._get` takes a slot from the one `DATAHUB_LIMIT` before every DataHub request, at most 4 in any second. Only requests that are really released count, so a stalled event loop causes no burst and a cancelled request leaves no gap. Weather warnings and Open-Meteo use other servers and are not counted.
 - **HTTP 429** holds all DataHub requests for `Retry-After` or `RateLimit-Reset` seconds (documented is only the latter; 1 s without either, at most 1 h). The rejected request is repeated once.
-- **Longer blocks:** No request waits more than 10 s for its slot, however often the block is extended. If the next slot is later than that, it fails without being sent (`RequestLimitError`). The coordinator then serves its cache and retries as in any outage.
+- **Longer blocks:** If the next slot is more than 10 s after a request began to wait, it fails without being sent (`RequestLimitError`), however often the block is extended. A slot that is free on a late wake-up is still used. The coordinator then serves its cache and retries as in any outage.
 - The hourly limit is not counted in advance. One entry with every option needs about 35 requests per hour.
 
 ## Log Privacy (`#162`)

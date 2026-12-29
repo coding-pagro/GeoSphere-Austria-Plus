@@ -204,7 +204,7 @@ async def test_cancelled_requests_leave_no_gap(clock):
     results = await asyncio.gather(*tasks, return_exceptions=True)
     assert sum(isinstance(r, asyncio.CancelledError) for r in results) == 36
     clock.waiting.clear()
-    await clock.run(limit.acquire())
+    assert await clock.run(limit.acquire()) == [None]
     assert clock.now == 1001.0
 
 
