@@ -20,7 +20,10 @@ rules:
       Keine Entities, die HA-Events während setup abonnieren.
   entity-unique-id: done
   has-entity-name: done
-  runtime-data: done
+  runtime-data:
+    status: todo
+    comment: |
+      Die Koordinatoren liegen noch in hass.data, Umbau geplant für v3.6.0.
   test-before-configure: done
   test-before-setup: done
   unique-config-entry: done
