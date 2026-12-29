@@ -523,7 +523,8 @@ class TestIncaProbe:
         inca.side_effect = config_flow.GeoSphereOutOfDomainError("outside")
         step = GeoSphereAustriaPlusConfigFlow.async_step_reconfigure
         assert (await step(fake, _BASE_USER_INPUT))["type"] == "form"
-        fake.async_set_unique_id = AsyncMock(return_value=MagicMock(entry_id="other"))
+        other = MagicMock(entry_id="other", unique_id="49.0_16.37", data={}, options={})
+        fake.hass.config_entries.async_entries.return_value = [fake._entry, other]
         await step(fake, {
             **_BASE_USER_INPUT, CONF_LATITUDE: 49, **dict.fromkeys(_INCA_KEYS, False),
         })
@@ -714,8 +715,9 @@ class TestReconfigureFlow:
     @pytest.mark.parametrize("other", [True, False])
     async def test_reconfigure_only_aborts_for_another_entry(self, other, inca):
         fake = _FakeReconfigureFlow(stations=[])
-        match = MagicMock(entry_id="other") if other else fake._entry
-        fake.async_set_unique_id = AsyncMock(return_value=match)
+        match = MagicMock(entry_id="other", data={}, options={}) if other else fake._entry
+        match.unique_id = "48.21_16.37"
+        fake.hass.config_entries.async_entries.return_value = [match]
         await GeoSphereAustriaPlusConfigFlow.async_step_reconfigure(fake, _BASE_USER_INPUT)
         if other:
             fake.async_abort.assert_called_once_with(reason="reconfigure_unique_id_mismatch")

@@ -9,7 +9,6 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
-import aiohttp
 from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import (
@@ -21,6 +20,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import (
+    RESPONSE_ERRORS,
     GeoSphereApi,
     GeoSphereApiError,
     GeoSphereOutOfDomainError,
@@ -61,6 +61,17 @@ _LOGGER = logging.getLogger(__name__)
 
 # Fibonacci-artige Retry-Abstände in Minuten (letzter Wert = Maximum)
 _RETRY_INTERVALS = (1, 2, 3, 5, 8, 13, 21, 30)
+
+
+def rounded_location(lat: float, lon: float) -> tuple[float, float]:
+    """Koordinaten für Log und Diagnose, auf 2 Nachkommastellen (rund 1 km)."""
+    # + 0.0 macht aus -0.0 eine 0.0
+    return round(lat, 2) + 0.0, round(lon, 2) + 0.0
+
+
+def _location_name(source: str, lat: float, lon: float) -> str:
+    """Name eines Coordinators; Home Assistant schreibt ihn in jede Fehlermeldung."""
+    return "_".join((DOMAIN, source, *map(str, rounded_location(lat, lon))))
 
 
 def _monotonic() -> float:
@@ -164,7 +175,8 @@ class _RetryMixin:
     Der Cache überbrückt Fehler nur bis zum Höchstalter max_cache_age (ab dem
     letzten erfolgreichen Abruf). Danach liefert _retry_on_failure None, der
     Aufrufer wirft UpdateFailed und die Entitäten werden „nicht verfügbar".
-    Die beschleunigten Retries laufen weiter.
+    Die beschleunigten Retries laufen weiter. Sie beginnen auch ohne Cache, also
+    schon nach dem ersten gescheiterten Abruf.
     """
 
     # Type-only stubs for attributes / methods provided by DataUpdateCoordinator
@@ -176,6 +188,8 @@ class _RetryMixin:
     _max_cache_age: timedelta
     _serving_cache: bool
     _expiry_logged: bool
+    # Klassenattribut, weil Tests Koordinatoren ohne __init__ bauen
+    _retries_stopped: bool = False
 
     if TYPE_CHECKING:
         # Nur für mypy: Zur Laufzeit stünde die Methode in der MRO vor
@@ -192,11 +206,7 @@ class _RetryMixin:
         self._pending_retry_task: asyncio.Task[Any] | None = None
 
     def _cancel_pending_retry(self) -> None:
-        """Geplanten Retry-Timer **und** bereits gestarteten Refresh-Task abbrechen.
-
-        Wird bei Coordinator-Shutdown aufgerufen (siehe __init__.async_unload_entry),
-        damit kein Refresh auf einem zerstörten Coordinator läuft.
-        """
+        """Geplanten Retry-Timer **und** bereits gestarteten Refresh-Task abbrechen."""
         if self._cancel_retry is not None:
             self._cancel_retry()
             self._cancel_retry = None
@@ -207,6 +217,15 @@ class _RetryMixin:
         if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
         self._pending_retry_task = None
+
+    def stop_retries(self) -> None:
+        """Retries abbrechen und keine neuen mehr planen (Entladen, Setup-Abbruch).
+
+        Endgültig: Ein regulärer Abruf kann beim Entladen noch laufen und erst
+        danach scheitern.
+        """
+        self._retries_stopped = True
+        self._cancel_pending_retry()
 
     def _reset_retry_state(self) -> None:
         """Fehlerphase beenden: geplante Retries abbrechen, Zähler und Merker zurück."""
@@ -241,22 +260,27 @@ class _RetryMixin:
         """
         self._cancel_pending_retry()
 
-        if self._last_good_data is None:
-            self._serving_cache = False
-            return None
-
+        # Das Alter allein genügt nicht: INCA-Istwerte und Regen-Nowcast messen es an
+        # der Modellzeit, die ein Verwerfen des Caches übersteht.
+        has_cache = self._last_good_data is not None
         expired = self._cache_expired()
-        self._serving_cache = not expired
-        cached = None if expired else self._last_good_data
+        self._serving_cache = has_cache and not expired
+        cached = self._last_good_data if self._serving_cache else None
 
-        # Während HA-Shutdown keinen Retry mehr planen — sonst läuft der Refresh
-        # auf einem zerstörten Coordinator.
-        if self.hass.state == CoreState.stopping:
+        # Nach dem Entladen und während HA-Shutdown keinen Retry mehr planen —
+        # sonst läuft der Refresh auf einem zerstörten Coordinator.
+        if self._retries_stopped or self.hass.state == CoreState.stopping:
             return cached
 
         delay = _RETRY_INTERVALS[self._retry_step]
         self._retry_step = min(self._retry_step + 1, len(_RETRY_INTERVALS) - 1)
-        if expired:
+        if not has_cache:
+            # Nur Debug: Den Fehler selbst meldet schon Home Assistant.
+            _LOGGER.debug(
+                "%s nicht erreichbar, noch keine Daten zum Überbrücken (Retry in %d min): %s",
+                label, delay, describe_error(err),
+            )
+        elif expired:
             log = _LOGGER.debug if self._expiry_logged else _LOGGER.warning
             self._expiry_logged = True
             log(
@@ -272,12 +296,20 @@ class _RetryMixin:
             )
 
         # @callback ist Pflicht: ohne Markierung führt HA den Timer-Callback im
-        # Executor-Thread aus, und async_create_task wirft dort RuntimeError (#53).
+        # Executor-Thread aus, und das Anlegen des Tasks wirft dort RuntimeError (#53).
         @callback
         def _trigger_retry(_now: Any) -> None:
-            """Timer-Callback: Refresh als trackbaren Task starten."""
+            """Timer-Callback: Refresh als trackbaren Task starten.
+
+            Als Hintergrund-Task: Ein Abruf kann mit zweiter Anfrage 2 Minuten
+            dauern und hielte sonst den Start von Home Assistant auf.
+            """
             self._cancel_retry = None
-            self._pending_retry_task = self.hass.async_create_task(self.async_refresh())
+            if self._retries_stopped:
+                return
+            self._pending_retry_task = self.hass.async_create_background_task(
+                self.async_refresh(), name=f"{DOMAIN} Retry {label}"
+            )
 
         self._cancel_retry = async_call_later(self.hass, delay * 60, _trigger_retry)
         return cached
@@ -656,7 +688,7 @@ class IncaDomainMixin:
                 self.async_update_listeners()
             _LOGGER.warning(
                 "%s, keine weiteren Abrufe bis zum Neuladen des Eintrags: %s",
-                self._outside_message, err,
+                self._outside_message, describe_error(err),
             )
             raise UpdateFailed(str(err)) from err
         # Ältere HA-Versionen (2024.11) sperren parallele Abrufe nicht: Das
@@ -697,7 +729,7 @@ class GeoSpherePrecipitationLocationCoordinator(
             self,
             hass,
             _LOGGER,
-            name=f"{DOMAIN}_precipitation_location_{lat}_{lon}",
+            name=_location_name("precipitation_location", lat, lon),
             update_interval=timedelta(minutes=INCA_UPDATE_INTERVAL),
         )
         self._retry_init(INCA_MAX_CACHE_AGE)
@@ -716,7 +748,7 @@ class GeoSpherePrecipitationLocationCoordinator(
         _LOGGER.info(
             "INCA-Analyse liefert für %s, %s keinen Niederschlag (%s) — "
             "Sensor 'Niederschlag heute (Standort)' bleibt nicht verfügbar",
-            self.lat, self.lon, INCA_PRECIPITATION_PARAM,
+            *rounded_location(self.lat, self.lon), INCA_PRECIPITATION_PARAM,
         )
 
 
@@ -750,7 +782,7 @@ class GeoSphereLocationCurrentCoordinator(
         super().__init__(
             hass,
             _LOGGER,
-            name=f"{DOMAIN}_location_current_{lat}_{lon}",
+            name=_location_name("location_current", lat, lon),
             update_interval=timedelta(minutes=INCA_UPDATE_INTERVAL),
         )
         self._retry_init(INCA_MAX_CACHE_AGE)
@@ -793,11 +825,11 @@ class GeoSphereLocationCurrentCoordinator(
                 self._stale_logged = True
                 _LOGGER.warning(
                     "INCA-Istwerte für %s, %s nicht verfügbar: %s",
-                    self.lat, self.lon, stale_reason,
+                    *rounded_location(self.lat, self.lon), stale_reason,
                 )
             # Die API ist erreichbar, brauchbare Daten kamen aber nicht: Die
             # Fehlerphase endet, der Zeitpunkt der letzten guten Daten bleibt.
-            # Ohne Cache plant _retry_on_failure danach keine schnellen Retries.
+            # Schnelle Retries gibt es erst wieder nach einem gescheiterten Abruf.
             self._reset_retry_state()
             self._last_good_data = None
             return {}
@@ -834,7 +866,7 @@ class GeoSphereRainNowcastCoordinator(
         super().__init__(
             hass,
             _LOGGER,
-            name=f"{DOMAIN}_rain_nowcast_{lat}_{lon}",
+            name=_location_name("rain_nowcast", lat, lon),
             update_interval=timedelta(minutes=RAIN_NOWCAST_UPDATE_INTERVAL),
         )
         self._retry_init(RAIN_NOWCAST_MAX_CACHE_AGE)
@@ -912,7 +944,7 @@ class GeoSphereRainNowcastCoordinator(
                 _LOGGER.warning(
                     "Regen-Nowcast für %s, %s nicht verfügbar: Lauf von %s ist "
                     "mindestens %d min alt",
-                    self.lat, self.lon, self.reference_time,
+                    *rounded_location(self.lat, self.lon), self.reference_time,
                     int(self._max_cache_age.total_seconds() // 60),
                 )
             # Wie bei INCA: Die API ist erreichbar, liefert aber nichts Brauchbares.
@@ -984,7 +1016,7 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         super().__init__(
             hass,
             _LOGGER,
-            name=f"{DOMAIN}_forecast_{model}_{lat}_{lon}",
+            name=_location_name(f"forecast_{model}", lat, lon),
             update_interval=timedelta(
                 minutes=NOWCAST_UPDATE_INTERVAL if is_nowcast else FORECAST_UPDATE_INTERVAL
             ),
@@ -1110,7 +1142,7 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             # auch nicht bei einer unerwarteten Antwortform.
             _LOGGER.debug(
                 "Vorhersage am Stationspunkt (%s) nicht abrufbar: %s",
-                self.model, err,
+                self.model, describe_error(err),
             )
             return None
 
@@ -1170,6 +1202,8 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
                 await self._update_station_forecast(self.data)
         finally:
             self._station_retry_running = False
+        if self._retries_stopped:
+            return
         if not self._station_forecast_stale or (
             had_station and getattr(self, "_station_forecast", None) is None
         ):
@@ -1177,7 +1211,8 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
 
     def _station_retry_due(self) -> bool:
         return (
-            getattr(self, "_station_forecast_stale", False)
+            not self._retries_stopped
+            and getattr(self, "_station_forecast_stale", False)
             and self.last_update_success
             and self.data is not None
         )
@@ -1203,7 +1238,7 @@ class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         super().__init__(
             hass,
             _LOGGER,
-            name=f"{DOMAIN}_warnings_{lat}_{lon}",
+            name=_location_name("warnings", lat, lon),
             update_interval=timedelta(minutes=WARNINGS_UPDATE_INTERVAL),
         )
         self._retry_init(WARNINGS_MAX_CACHE_AGE)
@@ -1318,7 +1353,7 @@ class GeoSphereAirQualityCoordinator(_RetryMixin, DataUpdateCoordinator[dict[str
         super().__init__(
             hass,
             _LOGGER,
-            name=f"{DOMAIN}_air_quality_{lat}_{lon}",
+            name=_location_name("air_quality", lat, lon),
             update_interval=timedelta(minutes=AIR_QUALITY_UPDATE_INTERVAL),
         )
         self._retry_init(AIR_QUALITY_MAX_CACHE_AGE)
@@ -1350,7 +1385,7 @@ class GeoSphereOpenMeteoDailyCoordinator(_RetryMixin, DataUpdateCoordinator[list
         super().__init__(
             hass,
             _LOGGER,
-            name=f"{DOMAIN}_open_meteo_{lat}_{lon}",
+            name=_location_name("open_meteo", lat, lon),
             update_interval=timedelta(minutes=OPEN_METEO_UPDATE_INTERVAL),
         )
         self._retry_init(OPEN_METEO_MAX_CACHE_AGE)
@@ -1360,8 +1395,7 @@ class GeoSphereOpenMeteoDailyCoordinator(_RetryMixin, DataUpdateCoordinator[list
             data = await fetch_open_meteo_daily(self._session, self.lat, self.lon)
             self._retry_on_success(data)
             return data
-        # TimeoutError (ClientTimeout total) ist kein aiohttp.ClientError.
-        except (aiohttp.ClientError, TimeoutError, ValueError, KeyError) as err:
+        except RESPONSE_ERRORS as err:
             cached = self._retry_on_failure("Open-Meteo", err)
             if cached is not None:
                 return cast("list[dict[str, Any]]", cached)
@@ -1369,4 +1403,4 @@ class GeoSphereOpenMeteoDailyCoordinator(_RetryMixin, DataUpdateCoordinator[list
                 translation_domain=DOMAIN,
                 translation_key="open_meteo_api_error",
                 translation_placeholders={"error": describe_error(err)},
-            ) from err
+            ) from None  # Die Ausnahme von aiohttp nennt die volle Adresse.

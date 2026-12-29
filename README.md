@@ -200,7 +200,7 @@ GeoSphere warnt bis zu vier Tage voraus. Drei Sensoren zeigen deshalb die höchs
 
 - **In Automationen** gilt die Zahl dahinter: 0 = keine, 1 = gelb, 2 = orange, 3 = rot. „Ab Orange“ ist ein numerischer Auslöser mit „über 1“.
 - **In Vorlagen** muss der Zustand erst in eine Zahl umgewandelt werden: `{{ states('sensor.geosphere_current_warning_level') | int(0) > 1 }}`. Ein nicht verfügbarer Sensor zählt dabei als 0, also wie „Keine Warnung“.
-- **Attribute:** Jeder Sensor listet seine Warnungen mit Typ, Stufe, Zeitraum, Auswirkungen und Empfehlungen auf.
+- **Attribute:** Jeder Sensor listet seine Warnungen mit Typ, Stufe, Zeitraum, Auswirkungen und Empfehlungen auf. Die Liste zeigt nur den aktuellen Stand und wird nicht im Verlauf gespeichert.
 - **Genauer Wechsel:** Die Sensoren schalten zum Beginn und zum Ende einer Warnung um, nicht erst beim nächsten Abruf. Das gilt auch, wenn die Warnungs-API kurz ausfällt.
 - **Fehlende Zeiten:** Eine Warnung ohne Beginn gilt als laufend, eine ohne Ende bleibt gültig, solange GeoSphere sie liefert.
 
@@ -208,7 +208,7 @@ Unterstützte Warntypen: Sturm, Regen, Schnee, Glatteis, Gewitter, Hitze, Kälte
 
 ### Luftqualitätssensoren
 
-Vier stündliche Schadstoffsensoren (NO₂, O₃, PM10, PM2.5 in µg/m³) sowie ein aggregierter **EU-Luftqualitätsindex (AQI, Stufe 1–6)** aus dem GeoSphere Chemie-Modell (`chem-v2-1h-3km`). Jeder Sensor enthält zusätzlich eine 24-Stunden-Vorhersage als Attribut.
+Vier stündliche Schadstoffsensoren (NO₂, O₃, PM10, PM2.5 in µg/m³) sowie ein aggregierter **EU-Luftqualitätsindex (AQI, Stufe 1–6)** aus dem GeoSphere Chemie-Modell (`chem-v2-1h-3km`). Jeder Schadstoffsensor enthält zusätzlich eine 24-Stunden-Vorhersage als Attribut. Sie zeigt nur den aktuellen Stand und wird nicht im Verlauf gespeichert.
 
 | Stufe | Bedeutung (EEA) | NO₂ | O₃ | PM10 | PM2.5 |
 |---|---|---|---|---|---|
@@ -219,7 +219,7 @@ Vier stündliche Schadstoffsensoren (NO₂, O₃, PM10, PM2.5 in µg/m³) sowie 
 | 5 | Sehr schlecht (*very poor*) | 101–150 | 161–180 | 196–270 | 91–140 |
 | 6 | Extrem schlecht (*extremely poor*) | > 150 | > 180 | > 270 | > 140 |
 
-Werte in µg/m³, auf ganze Zahlen gerundet. Der Index ist die schlechteste Stufe der vier Schadstoffe. Die Stufen entsprechen dem überarbeiteten [Europäischen Luftqualitätsindex](https://airindex.eea.europa.eu/AQI/index.html) der EEA; SO₂ fehlt, weil das GeoSphere-Modell es nicht liefert. Bis Version 3.4.0 galten die alten Grenzwerte: Bei gleicher Luft kann die Stufe jetzt höher oder niedriger ausfallen. Automationen mit fester AQI-Schwelle bitte prüfen.
+Werte in µg/m³, auf ganze Zahlen gerundet. Der Index ist die schlechteste Stufe der vier Schadstoffe. Liefert GeoSphere für einen Schadstoff keinen Wert, zählt er nicht mit und seine Stufe fehlt in den Attributen; der Index kann dann zu günstig sein. Die Stufen entsprechen dem überarbeiteten [Europäischen Luftqualitätsindex](https://airindex.eea.europa.eu/AQI/index.html) der EEA; SO₂ fehlt, weil das GeoSphere-Modell es nicht liefert. Bis Version 3.4.0 galten die alten Grenzwerte: Bei gleicher Luft kann die Stufe jetzt höher oder niedriger ausfallen. Automationen mit fester AQI-Schwelle bitte prüfen.
 
 ### Unterstützte Vorhersagemodelle
 
@@ -435,7 +435,7 @@ Die Diagnose zeigt je Coordinator das Alter der Daten (`data_age_seconds`), die 
 
 Die zeitliche Begrenzung der Rückfallwerte ist inspiriert von [GeoSphere Austria Next](https://github.com/slettmayer/ha-geosphere-next/blob/main/docs/tech/ARCHITECTURE.md) von [slettmayer](https://github.com/slettmayer), das Vorhersage, Ensemble und INCA-Niederschlag jeweils nur für eine begrenzte Zeit weiterverwendet. Die Umsetzung in Plus ist eigenständig.
 
-Schlägt schon der erste Abruf nach dem Start fehl, gibt es noch keine Daten zum Überbrücken. Die betroffenen Sensoren (TAWES, Warnungen, Luftqualität) sind dann *„nicht verfügbar"* und liefern Werte, sobald der nächste reguläre Abruf gelingt. Scheitert der erste Abruf der Vorhersage, wiederholt Home Assistant die Einrichtung von selbst.
+Schlägt schon der erste Abruf nach dem Start fehl, gibt es noch keine Daten zum Überbrücken. Die betroffenen Sensoren (TAWES, Warnungen, Luftqualität) sind dann *„nicht verfügbar"* und liefern Werte, sobald einer der beschleunigten Wiederholversuche gelingt, der erste nach 1 Minute. Scheitert der erste Abruf der Vorhersage, wiederholt Home Assistant die Einrichtung von selbst.
 
 ---
 

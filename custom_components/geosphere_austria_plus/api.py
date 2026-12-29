@@ -1,7 +1,6 @@
 """GeoSphere Austria DataHub API Client."""
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import re
@@ -45,8 +44,91 @@ _LOGGER = logging.getLogger(__name__)
 TIMEOUT = aiohttp.ClientTimeout(total=60)
 
 
+# Was eine nicht erreichbare API oder eine fehlgeformte Antwort auslösen kann
+RESPONSE_ERRORS = (
+    aiohttp.ClientError,
+    OSError,  # auch TimeoutError; fromtimestamp bei manchen ungültigen Zeiten
+    ValueError,
+    TypeError,
+    AttributeError,
+    LookupError,
+    OverflowError,
+)
+
+# Die Texte stammen auch von der API und können lang sein. Possessive Mengen (++)
+# halten die Laufzeit linear.
+_URL = re.compile(r"""https?://[^\s'"<>)\]]++""")
+# Kodierte Zeichen, die in oder zwischen Zahlen stehen: Leerzeichen + , - . ;
+_ENCODED = re.compile(r"%(20|2[BbCcDdEe]|3[Bb])")
+_PRECISE_NUMBER = re.compile(
+    # Uhrzeit: Nur Sekundenbruchteile und Zahlen hinter einem Komma werden gekürzt.
+    r"(?P<time>\d{1,2}:\d{2}:\d{2}(?!\d|[eE]-\d)(?:\.\d++|(?:,[+-]?\d++(?!\.\d|[eE]-\d))+)?)"
+    # Dezimalzahl, auch mit Exponent; keine IP-Adressen und dreiteiligen Versionen
+    r"|(?<![\d.])[+-]?\d++\.(?P<decimals>\d++)(?P<exponent>[eE][+-]?\d++)?(?!\.?\d)"
+    # Dezimalkomma, auch mehrere Zahlen hintereinander; keine Listen von Stationsnummern
+    r"|(?<![\d.])(?P<comma>\d{1,3}(?:,[+-]?\d++(?!\.\d|[eE]-\d))+)"
+    # Ganzzahl mit negativem Exponenten; keine Kennungen
+    r"|(?<![\w.-])[+-]?\d++[eE]-\d++(?![\w.]*\w|-)"
+)
+
+
+def _round_number(match: re.Match[str]) -> str:
+    text = match[0]
+    if match["time"] or match["comma"]:
+        # „48,207,16,374“: Wo eine Zahl endet, ist nicht zu erkennen. Daher jede
+        # Zifferngruppe hinter einem Komma kürzen, egal wozu sie gehört.
+        return re.sub(r"([.,][+-]?\d\d)\d+", r"\1", text)
+    if match["decimals"] and len(match["decimals"]) <= 2 and not match["exponent"]:
+        return text
+    value = float(text)
+    # + 0.0 macht aus -0.0 eine 0.0
+    return str(round(value, 2) + 0.0) if math.isfinite(value) else text
+
+
+def redact_location(text: str) -> str:
+    """Genaue Koordinaten aus einem Text für Log und Fehlermeldungen entfernen.
+
+    Adressen verlieren ihre Abfrage, Zahlen behalten höchstens 2 Nachkommastellen
+    (rund 1 km), wie in der Diagnose.
+    """
+    text = _URL.sub(lambda match: match[0].partition("?")[0], text)
+    text = _ENCODED.sub(lambda match: chr(int(match[1], 16)), text)
+    return _PRECISE_NUMBER.sub(_round_number, text)
+
+
+def _warning_time(value: Any) -> int | None:
+    """Beginn oder Ende einer Warnung; wirft, wenn es kein darstellbarer Zeitpunkt ist."""
+    if value is None:
+        return None
+    moment = int(value)
+    datetime.fromtimestamp(moment, timezone.utc)
+    return moment
+
+
+def _pollutant_series(values: Any) -> list[float | None]:
+    """Stundenwerte eines Schadstoffs; einzelne dürfen fehlen."""
+    if not isinstance(values, list) or not all(
+        value is None
+        or (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+        )
+        for value in values
+    ):
+        raise TypeError("Schadstoffwerte sind keine Zahlenreihe")
+    return values
+
+
 class GeoSphereApiError(Exception):
-    """Allgemeiner API-Fehler."""
+    """Allgemeiner API-Fehler. Die Meldung enthält keine genauen Koordinaten.
+
+    Mit ``from None`` auslösen: Home Assistant schreibt auf Debug-Stufe die ganze
+    Ausnahmekette, und die Ausnahmen von aiohttp nennen die volle Adresse.
+    """
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(redact_location(message))
 
 
 class GeoSphereOutOfDomainError(GeoSphereApiError):
@@ -64,9 +146,12 @@ def _check_inca_bounds(detail: Any) -> None:
 
 
 def describe_error(err: BaseException) -> str:
-    """Fehlertext für Meldungen; ein TimeoutError bringt selbst keinen mit."""
+    """Fehlertext für Meldungen, ohne genaue Koordinaten.
+
+    Ein TimeoutError bringt selbst keinen Text mit.
+    """
     if text := str(err):
-        return text
+        return redact_location(text)
     if isinstance(err, TimeoutError):
         return "Zeitüberschreitung"
     return type(err).__name__
@@ -181,14 +266,7 @@ class GeoSphereApi:
             async with self._session.get(url, timeout=TIMEOUT) as resp:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
-            raise GeoSphereApiError(
-                f"Fehler beim Abrufen der Stationsliste: {describe_error(err)}"
-            ) from err
-
-        stations = []
-        for station in data.get("stations", []):
-            stations.append(
+            return [
                 {
                     "id": str(station["id"]),
                     "name": station.get("name", str(station["id"])),
@@ -196,8 +274,12 @@ class GeoSphereApi:
                     "lon": station.get("lon"),
                     "altitude": station.get("altitude"),
                 }
-            )
-        return stations
+                for station in data.get("stations", [])
+            ]
+        except RESPONSE_ERRORS as err:
+            raise GeoSphereApiError(
+                f"Fehler beim Abrufen der Stationsliste: {describe_error(err)}"
+            ) from None
 
     # ------------------------------------------------------------------
     # Aktuelle Messwerte (TAWES)
@@ -224,7 +306,7 @@ class GeoSphereApi:
                         if missing and _attempt == 0:
                             _LOGGER.debug(
                                 "Station %s: Parameter %s nicht verfügbar, wird übersprungen",
-                                station_id, missing,
+                                station_id, redact_location(str(sorted(missing))),
                             )
                             params = ",".join(
                                 p for p in params.split(",") if p not in missing
@@ -235,11 +317,11 @@ class GeoSphereApi:
                         )
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
-            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+                return self._parse_station_geojson(data, station_id)
+            except RESPONSE_ERRORS as err:
                 raise GeoSphereApiError(
                     f"Fehler beim Abrufen aktueller Daten: {describe_error(err)}"
-                ) from err
-            return self._parse_station_geojson(data, station_id)
+                ) from None
 
         raise GeoSphereApiError(f"Fehler beim Abrufen aktueller Daten für Station {station_id}")
 
@@ -310,17 +392,10 @@ class GeoSphereApi:
             return self._parse_precipitation_history(
                 data, start_utc, end_utc, previous_start_utc
             )
-        except (
-            aiohttp.ClientError,
-            asyncio.TimeoutError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            KeyError,
-        ) as err:
+        except RESPONSE_ERRORS as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der Niederschlagssumme: {describe_error(err)}"
-            ) from err
+            ) from None
 
     async def get_precipitation_today_location(
         self,
@@ -389,17 +464,10 @@ class GeoSphereApi:
             ):
                 reading["total"] = 0.0
             return reading
-        except (
-            aiohttp.ClientError,
-            asyncio.TimeoutError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            KeyError,
-        ) as err:
+        except RESPONSE_ERRORS as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der INCA-Niederschlagssumme: {describe_error(err)}"
-            ) from err
+            ) from None
 
     async def get_current_location(
         self, lat: float, lon: float, now: datetime
@@ -431,18 +499,10 @@ class GeoSphereApi:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
             return self._parse_current_location(data, start_utc, end_utc)
-        except (
-            aiohttp.ClientError,
-            asyncio.TimeoutError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            LookupError,
-            OverflowError,
-        ) as err:
+        except RESPONSE_ERRORS as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der INCA-Istwerte: {describe_error(err)}"
-            ) from err
+            ) from None
 
     @staticmethod
     def _parse_current_location(
@@ -512,18 +572,10 @@ class GeoSphereApi:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
             return self._parse_rain_nowcast(data, now)
-        except (
-            aiohttp.ClientError,
-            asyncio.TimeoutError,
-            ValueError,
-            TypeError,
-            AttributeError,
-            LookupError,
-            OverflowError,
-        ) as err:
+        except RESPONSE_ERRORS as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen des Regen-Nowcasts: {describe_error(err)}"
-            ) from err
+            ) from None
 
     @staticmethod
     def _parse_rain_nowcast(data: Any, now: datetime) -> RainNowcastReading:
@@ -768,7 +820,7 @@ class GeoSphereApi:
                 _LOGGER.warning(
                     "GeoSphere-400-Detail enthält kein Parameter-Set in {…}-Notation "
                     "— Parameter-Removal-Retry kann nicht greifen. Detail: %s",
-                    detail,
+                    redact_location(detail),
                 )
             return set()
         return {p.strip().strip("'\"") for p in match.group(1).split(",")}
@@ -867,7 +919,7 @@ class GeoSphereApi:
                         if missing and _attempt == 0:
                             _LOGGER.debug(
                                 "Vorhersage: Parameter %s nicht verfügbar, wird übersprungen",
-                                missing,
+                                redact_location(str(sorted(missing))),
                             )
                             params = ",".join(
                                 p for p in params.split(",") if p not in missing
@@ -878,17 +930,17 @@ class GeoSphereApi:
                         )
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
-            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+                result = self._parse_forecast_geojson(data)
+                if "ensemble" in model:
+                    return self._normalize_v2_params(result, ENSEMBLE_PARAM_MAP)
+                if "nwp" in model:
+                    return self._normalize_v2_params(result, NWP_PARAM_MAP)
+                # Nowcast liefert rr bereits als Intervallrate → keine De-Akkumulation nötig
+                return self._normalize_nowcast_params(result)
+            except RESPONSE_ERRORS as err:
                 raise GeoSphereApiError(
                     f"Fehler beim Abrufen der Vorhersage: {describe_error(err)}"
-                ) from err
-            result = self._parse_forecast_geojson(data)
-            if "ensemble" in model:
-                return self._normalize_v2_params(result, ENSEMBLE_PARAM_MAP)
-            if "nwp" in model:
-                return self._normalize_v2_params(result, NWP_PARAM_MAP)
-            # Nowcast liefert rr bereits als Intervallrate → keine De-Akkumulation nötig
-            return self._normalize_nowcast_params(result)
+                ) from None
 
         raise GeoSphereApiError("Fehler beim Abrufen der Vorhersage")
 
@@ -955,28 +1007,25 @@ class GeoSphereApi:
                 resp.raise_for_status()
                 # content_type=None: API liefert teils abweichende MIME-Types
                 data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            raw_warnings = data.get("properties", {}).get("warnings", [])
+            result: list[dict[str, Any]] = []
+            for w in raw_warnings:
+                raw = w.get("rawinfo", {})
+                result.append({
+                    "id": w.get("warnid"),
+                    "type_id": w.get("warntypid"),
+                    "level": int(w.get("warnstufeid") or 0),
+                    "begin": _warning_time(raw.get("start")),
+                    "end": _warning_time(raw.get("end")),
+                    "text": w.get("text", ""),
+                    "effects": w.get("auswirkungen", ""),
+                    "recommendations": w.get("empfehlungen", ""),
+                })
+            return result
+        except RESPONSE_ERRORS as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der Warnungen: {describe_error(err)}"
-            ) from err
-
-        raw_warnings = data.get("properties", {}).get("warnings", [])
-        result: list[dict[str, Any]] = []
-        for w in raw_warnings:
-            raw = w.get("rawinfo", {})
-            begin_ts = raw.get("start")
-            end_ts = raw.get("end")
-            result.append({
-                "id": w.get("warnid"),
-                "type_id": w.get("warntypid"),
-                "level": int(w.get("warnstufeid") or 0),
-                "begin": int(begin_ts) if begin_ts is not None else None,
-                "end": int(end_ts) if end_ts is not None else None,
-                "text": w.get("text", ""),
-                "effects": w.get("auswirkungen", ""),
-                "recommendations": w.get("empfehlungen", ""),
-            })
-        return result
+            ) from None
 
     # ------------------------------------------------------------------
     # Schadstoffvorhersage (chem-v2-1h-3km)
@@ -999,20 +1048,22 @@ class GeoSphereApi:
             async with self._session.get(url, timeout=TIMEOUT) as resp:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+
+            timestamps: list[str] = data.get("timestamps", [])
+            features = data.get("features", [])
+            if not isinstance(timestamps, list) or not isinstance(features, list):
+                raise TypeError("timestamps oder features ist keine Liste")
+            if not features:
+                return {"timestamps": timestamps}
+
+            props = features[0].get("properties", {}).get("parameters", {})
+            result: dict[str, Any] = {"timestamps": timestamps}
+            for param, info in props.items():
+                result[param] = _pollutant_series(info.get("data", []))
+            return result
+        except RESPONSE_ERRORS as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der Schadstoffvorhersage: {describe_error(err)}"
-            ) from err
-
-        timestamps: list[str] = data.get("timestamps", [])
-        features = data.get("features", [])
-        if not features:
-            return {"timestamps": timestamps}
-
-        props = features[0].get("properties", {}).get("parameters", {})
-        result: dict[str, Any] = {"timestamps": timestamps}
-        for param, info in props.items():
-            result[param] = info.get("data", [])
-        return result
+            ) from None
 
 

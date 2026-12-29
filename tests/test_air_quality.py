@@ -334,6 +334,45 @@ class TestAirQualityIndexSensorNativeValue:
 # AirQualityIndexSensor – icon
 # ---------------------------------------------------------------------------
 
+class TestAirQualityIndexMissingValues:
+    """Ein Schadstoff ohne Wert für die laufende Stunde zählt nicht (#162)."""
+
+    ATTRIBUTES = {"no2surf": "no2_index", "o3surf": "o3_index",
+                  "pm10surf": "pm10_index", "pm25surf": "pm25_index"}
+
+    @pytest.mark.parametrize("missing", list(ATTRIBUTES))
+    def test_one_missing_value_is_left_out(self, missing):
+        data = _make_aq_data(no2=1.0, o3=1.0, pm10=1.0, pm25=1.0)
+        # Alle übrigen Stufe 1, dieser wäre ohne die Lücke der schlechteste
+        data[missing] = [None] + data[missing][1:]
+        sensor = _make_aqi_sensor(data)
+        assert sensor.native_value == 1
+        assert sensor.extra_state_attributes == {
+            attribute: 1 for param, attribute in self.ATTRIBUTES.items() if param != missing
+        }
+
+    def test_all_missing_is_unknown(self):
+        data = _make_aq_data()
+        for param in self.ATTRIBUTES:
+            data[param] = [None] + data[param][1:]
+        sensor = _make_aqi_sensor(data)
+        assert sensor.native_value is None
+        assert sensor.extra_state_attributes == {}
+
+
+class TestUnrecordedAttributes:
+    """Die 24-Stunden-Reihe steht am Zustand, aber nicht in der Datenbank (#162)."""
+
+    @pytest.mark.parametrize("description", AIR_QUALITY_SENSORS, ids=lambda d: d.key)
+    def test_forecast(self, description):
+        sensor = _make_aq_sensor(description.param, _make_aq_data())
+        assert sensor._unrecorded_attributes == {"forecast"}
+        assert sensor.extra_state_attributes["forecast"]
+
+    def test_index_records_its_levels(self):
+        assert not hasattr(AirQualityIndexSensor, "_unrecorded_attributes")
+
+
 class TestAirQualityIndexIconTranslations:
     """Icons werden via icons.json statt @property bereitgestellt (Gold-Regel)."""
 

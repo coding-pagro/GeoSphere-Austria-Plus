@@ -1316,6 +1316,63 @@ _DAY = datetime(2026, 12, 10, 23, tzinfo=timezone.utc)
 _NOW = _DAY + timedelta(hours=8)
 
 
+class TestMalformedAnswer:
+    """Eine fehlgeformte Antwort ist ein API-Fehler: Cache und Retry greifen (#162)."""
+
+    CALLS = {
+        "get_stations": (),
+        "get_current": ("11035",),
+        "get_precipitation_today": ("11035", _DAY, _NOW),
+        "get_precipitation_today_location": (48.2, 16.37, _DAY, _NOW),
+        "get_current_location": (48.2, 16.37, _NOW),
+        "get_rain_nowcast": (48.2, 16.37, _NOW),
+        "get_forecast": (48.2, 16.37, "nwp-v2-1h-1km"),
+        "get_warnings": (48.2, 16.37),
+        "get_air_quality": (48.2, 16.37),
+    }
+
+    async def _fetch(self, method, payload):
+        api = _make_api()
+        response = _make_mock_response(payload)
+        response.status = 200
+        api._session.get = MagicMock(return_value=response)
+        return await getattr(api, method)(*self.CALLS[method])
+
+    @pytest.mark.parametrize(("method", "payload"), [
+        *((method, payload) for method in CALLS for payload in (None, ["x"], "Wartung")),
+        ("get_stations", {"stations": [{"name": "ohne id"}]}),
+        ("get_forecast", {"features": [{"properties": {"parameters": []}}], "timestamps": ["x"]}),
+        ("get_warnings", {"properties": {"warnings": [{"warnstufeid": "gelb"}]}}),
+        ("get_warnings", {"properties": {"warnings": [{"warnstufeid": float("inf")}]}}),
+        ("get_warnings", {"properties": {"warnings": [{"rawinfo": {"end": 1000000000000}}]}}),
+        ("get_warnings", {"properties": {"warnings": [{"rawinfo": {"start": 10**30}}]}}),
+        ("get_warnings", {"properties": None}),
+        ("get_air_quality", {"features": ["x"]}),
+        ("get_air_quality", {"features": None}),
+        ("get_air_quality", {"timestamps": 1, "features": []}),
+        *(("get_air_quality", {"timestamps": [], "features": [
+            {"properties": {"parameters": {"no2surf": {"data": data}}}}
+        ]}) for data in (42, None, "42", ["x"], [True], [1, float("nan")], [float("inf")])),
+        ("get_rain_nowcast", {"reference_time": "0001-01-01T00:00+14:00"}),
+    ])
+    async def test_raises_api_error(self, method, payload):
+        with pytest.raises(GeoSphereApiError, match="Fehler beim Abrufen"):
+            await self._fetch(method, payload)
+
+    @pytest.mark.parametrize(("method", "payload", "expected"), [
+        ("get_stations", {"stations": []}, []),
+        ("get_forecast", {"features": []}, []),
+        ("get_warnings", {"properties": {"warnings": []}}, []),
+        ("get_warnings", {}, []),
+        ("get_air_quality", {"timestamps": [], "features": []}, {"timestamps": []}),
+        ("get_air_quality", {"timestamps": ["t"], "features": [
+            {"properties": {"parameters": {"no2surf": {"data": [None, 1, 2.5]}}}}
+        ]}, {"timestamps": ["t"], "no2surf": [None, 1, 2.5]}),
+    ])
+    async def test_empty_answer_stays_valid(self, method, payload, expected):
+        assert await self._fetch(method, payload) == expected
+
+
 class TestErrorText:
     @pytest.mark.parametrize(
         ("method", "args"),

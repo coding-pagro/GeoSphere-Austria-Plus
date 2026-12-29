@@ -72,6 +72,7 @@ def _make_coordinator_mock(raises=False):
     else:
         mock.async_config_entry_first_refresh = AsyncMock()
     mock.async_refresh = AsyncMock()
+    mock.async_shutdown = AsyncMock()
     mock.last_update_success = not raises
     return mock
 
@@ -981,7 +982,15 @@ class TestFirstRefreshFailure:
         await self._setup(hass, entry)
         current = hass.data[DOMAIN][entry.entry_id][DATA_CURRENT]
         current.async_add_listener.assert_called_once()
-        entry.async_on_unload.assert_any_call(current.async_add_listener.return_value)
+        remove = current.async_add_listener.return_value
+        remove.assert_not_called()
+
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+        from custom_components.geosphere_austria_plus import async_unload_entry
+        await async_unload_entry(hass, entry)
+        # Genau einmal: Home Assistant wirft beim zweiten Abmelden KeyError.
+        remove.assert_called_once_with()
+        assert remove not in [call.args[0] for call in entry.async_on_unload.call_args_list]
 
     async def test_no_station_retry_listener_without_alignment(self):
         entry = _make_entry(data={**_BASE_DATA, CONF_STATION_ID: "11035"})
@@ -1198,18 +1207,18 @@ class TestAsyncUnloadEntry:
         werden — sowohl Top-Level- als auch DATA_FORECASTS-Coordinatoren."""
         entry = _make_entry(data=_BASE_DATA)
         hass = _make_hass()
-        # Coordinator-Mocks, die _cancel_pending_retry haben
+        # Coordinator-Mocks, die stop_retries haben
         top_coord = MagicMock()
-        top_coord._cancel_pending_retry = MagicMock()
+        top_coord.stop_retries = MagicMock()
         nested_coord = MagicMock()
-        nested_coord._cancel_pending_retry = MagicMock()
+        nested_coord.stop_retries = MagicMock()
         location_coord = MagicMock()
 
         coordinators = {
             DATA_CURRENT: top_coord,
             DATA_LOCATION_CURRENT: location_coord,
             DATA_FORECASTS: {"nwp-v2-1h-1km": nested_coord},
-            "_active_unique_ids": set(),  # Strings/Sets ohne _cancel_pending_retry
+            "_active_unique_ids": set(),  # Strings/Sets ohne stop_retries
         }
         hass.data = {DOMAIN: {entry.entry_id: coordinators}}
         hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
@@ -1217,15 +1226,15 @@ class TestAsyncUnloadEntry:
         from custom_components.geosphere_austria_plus import async_unload_entry
         await async_unload_entry(hass, entry)
 
-        top_coord._cancel_pending_retry.assert_called_once()
-        nested_coord._cancel_pending_retry.assert_called_once()
-        location_coord._cancel_pending_retry.assert_called_once()
+        top_coord.stop_retries.assert_called_once()
+        nested_coord.stop_retries.assert_called_once()
+        location_coord.stop_retries.assert_called_once()
 
     async def test_unload_cancels_reset_listener(self):
         entry = _make_entry(data=_BASE_DATA)
         hass = _make_hass()
         precip_coord = MagicMock()
-        precip_coord._cancel_pending_retry = MagicMock()
+        precip_coord.stop_retries = MagicMock()
         precip_coord.cancel_reset_listener = MagicMock()
 
         hass.data = {DOMAIN: {entry.entry_id: {DATA_PRECIPITATION_TODAY: precip_coord}}}
@@ -1234,7 +1243,7 @@ class TestAsyncUnloadEntry:
         from custom_components.geosphere_austria_plus import async_unload_entry
         await async_unload_entry(hass, entry)
 
-        precip_coord._cancel_pending_retry.assert_called_once()
+        precip_coord.stop_retries.assert_called_once()
         precip_coord.cancel_reset_listener.assert_called_once()
 
 
@@ -1446,10 +1455,7 @@ class TestForecastHistory:
         assert histories[0] is histories[1]
         assert histories[0] is hass.data[DOMAIN][entry.entry_id][DATA_FORECAST_HISTORY]
         assert list(histories[0]._hours) == ["nwp-v2-1h-1km"]
-        # Auch nach einem Fehler weiter hinten in der Einrichtung wird geschlossen
-        assert histories[0].async_close in [
-            call.args[0] for call in entry.async_on_unload.call_args_list
-        ]
+        assert histories[0]._closed is False
 
     async def test_only_nowcast_removes_the_file(self):
         Store.files[self.KEY] = json.dumps({

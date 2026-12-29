@@ -53,6 +53,7 @@
   },
   "options": {
     "error": {
+      "already_configured": "Dieser Ort gehört schon zu einem anderen Eintrag. Zeigt dieser inzwischen einen anderen Ort, öffne und speichere einmal dessen Optionen.",
       "inca_out_of_domain": "Der Standort liegt außerhalb des INCA-Gebiets. Tagesniederschlag und Istwerte am Standort wurden deaktiviert. Bitte bestätige die Änderungen."
     },
     "step": {
@@ -150,7 +151,7 @@
       }
     },
     "abort": {
-      "already_configured": "Ein Standort mit diesen Koordinaten ist bereits eingerichtet.",
+      "already_configured": "Ein Standort mit diesen Koordinaten ist bereits eingerichtet. Zeigt der andere Eintrag inzwischen einen anderen Ort, öffne und speichere einmal dessen Optionen.",
       "reconfigure_unique_id_mismatch": "Die neuen Koordinaten kollidieren mit einem anderen eingerichteten Standort.",
       "reconfigure_successful": "Konfiguration erfolgreich aktualisiert."
     }

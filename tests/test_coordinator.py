@@ -267,7 +267,7 @@ class TestRetryLifecycle:
         coord._api.get_current = AsyncMock(side_effect=GeoSphereApiError("timeout"))
 
         fake_task = MagicMock()
-        coord.hass.async_create_task = MagicMock(return_value=fake_task)
+        coord.hass.async_create_background_task = MagicMock(return_value=fake_task)
         # async_call_later soll den Callback nicht sofort feuern; wir simulieren
         # das manuell unten.
         captured_cb = {}
@@ -281,14 +281,16 @@ class TestRetryLifecycle:
         # Simuliere Timer-Firing:
         captured_cb["cb"](None)
 
-        coord.hass.async_create_task.assert_called_once()
+        # Als Hintergrund-Task, damit ein langsamer Abruf den HA-Start nicht aufhält
+        coord.hass.async_create_background_task.assert_called_once()
+        coord.hass.async_create_task.assert_not_called()
         assert coord._pending_retry_task is fake_task
         assert coord._cancel_retry is None  # Timer-Handle wurde geleert
 
     @pytest.mark.asyncio
     async def test_retry_callback_runs_in_event_loop(self):
         """Regression #53: Ohne @callback führt HA den Timer-Callback im
-        Executor-Thread aus → async_create_task wirft RuntimeError."""
+        Executor-Thread aus → das Anlegen des Tasks wirft RuntimeError."""
         coord = _make_coordinator(GeoSphereCurrentCoordinator, station_id="11035")
         coord._last_good_data = {"TL": 18.5}
         coord._api.get_current = AsyncMock(side_effect=GeoSphereApiError("timeout"))
@@ -637,7 +639,7 @@ class TestAsyncRefreshReachesBase:
         coord._api.get_current = AsyncMock(
             side_effect=[GeoSphereApiError("timeout"), {"TL": 21.0}]
         )
-        coord.hass.async_create_task = asyncio.ensure_future
+        coord.hass.async_create_background_task = lambda coro, name: asyncio.create_task(coro)
         captured_cb = {}
 
         def _capture(delay, cb):

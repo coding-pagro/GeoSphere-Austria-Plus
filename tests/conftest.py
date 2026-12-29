@@ -108,6 +108,15 @@ class _MockDataUpdateCoordinator:
         if self.last_update_success or previous_update_success:
             self.async_update_listeners()
 
+    async def async_config_entry_first_refresh(self):
+        """Mirror HA: a failed first refresh aborts the setup."""
+        await self.async_refresh()
+        if not self.last_update_success:
+            raise sys.modules["homeassistant.exceptions"].ConfigEntryNotReady("first refresh")
+
+    async def async_shutdown(self):
+        self.shut_down = True
+
     def async_add_listener(self, func):
         self._listeners.append(func)
 
