@@ -24,6 +24,7 @@ from .api import (
     GeoSphereApi,
     GeoSphereApiError,
     GeoSphereOutOfDomainError,
+    GeoSphereUnreadableWarningError,
     PrecipitationTodayReading,
     describe_error,
 )
@@ -1372,6 +1373,14 @@ class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             self._retry_on_success(data)
             return data
         except GeoSphereApiError as err:
+            if isinstance(err, GeoSphereUnreadableWarningError):
+                # Es gibt eine Warnung. Ein Cache ohne gültige Warnung wäre eine
+                # falsche Entwarnung, dann lieber „nicht verfügbar“.
+                now = dt_util.utcnow().timestamp()
+                if not any(
+                    w["end"] is None or w["end"] > now for w in self._last_good_data or []
+                ):
+                    self._last_good_data = None
             cached = self._retry_on_failure("Warnungs-API", err)
             if cached is not None:
                 return cast("list[dict[str, Any]]", cached)

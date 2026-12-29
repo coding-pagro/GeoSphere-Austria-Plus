@@ -1346,7 +1346,11 @@ class TestMalformedAnswer:
         ("get_warnings", {"properties": {"warnings": [{"warnstufeid": float("inf")}]}}),
         ("get_warnings", {"properties": {"warnings": [{"rawinfo": {"end": 1000000000000}}]}}),
         ("get_warnings", {"properties": {"warnings": [{"rawinfo": {"start": 10**30}}]}}),
-        ("get_warnings", {"properties": None}),
+        # Ohne Warnungen liefert die API immer eine leere Liste (29.12.2026, 13 Orte).
+        *(("get_warnings", payload) for payload in (
+            {}, {"properties": None}, {"properties": {}}, {"properties": {"warnings": None}},
+            {"properties": {"warnings": {}}}, {"properties": {"warnings": ""}},
+        )),
         ("get_air_quality", {"features": ["x"]}),
         ("get_air_quality", {"features": None}),
         ("get_air_quality", {"timestamps": 1, "features": []}),
@@ -1363,7 +1367,6 @@ class TestMalformedAnswer:
         ("get_stations", {"stations": []}, []),
         ("get_forecast", {"features": []}, []),
         ("get_warnings", {"properties": {"warnings": []}}, []),
-        ("get_warnings", {}, []),
         ("get_air_quality", {"timestamps": [], "features": []}, {"timestamps": []}),
         ("get_air_quality", {"timestamps": ["t"], "features": [
             {"properties": {"parameters": {"no2surf": {"data": [None, 1, 2.5]}}}}
