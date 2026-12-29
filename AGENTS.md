@@ -38,6 +38,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 | `sensor.py` | 13 TAWES sensors (gust = `FFX`, snow depth = `SCHNEE` — `FX`/`SH` do not exist), INCA current values at the location, daily precipitation (TAWES & INCA), air quality + AQI, warnings (all, current, upcoming). |
 | `binary_sensor.py` | "Rain expected" from the rain nowcast (`#131`). |
 | `config_flow.py` | Config, options, and reconfigure UI flows; station validation. |
+| `request_limit.py` | HA-free limiter shared by all DataHub requests, waits after HTTP 429 (`#174`). |
 | `const.py` | Endpoints, model parameter maps, AQI breakpoints, condition thresholds, cache ages, polling intervals. |
 | `precipitation_phase.py` | Pure (HA-free) wet-bulb temperature and snow/sleet/rain thresholds. |
 | `precipitation_total.py` | Pure (HA-free) booking logic of the running precipitation total (`#116`). |
@@ -74,6 +75,7 @@ Outside the integration, at the repository root:
 - `test_daily_window.py` — local day boundaries incl. clock changes, 6–21 h local-solar window.
 - `test_daily_forecast.py` — daily values, complete days, day condition (#156); modules stay HA-free.
 - `test_forecast_history.py` — stored hours (#156): merging, discarding, writing/closing, coordinator requests.
+- `test_request_limit.py` — DataHub request limit across entries, waiting after 429 (#174).
 - `test_open_meteo_api.py` — Open-Meteo daily client (`fetch_open_meteo_daily`).
 - `test_sensor.py` — sensor descriptions, `native_value` extraction.
 - `test_air_quality.py` — AQI aggregation, EU-index breakpoints.
@@ -97,6 +99,7 @@ Outside the integration, at the repository root:
 - **Failed sources at setup:** Never drop a coordinator (TAWES, INCA, rain nowcast, forecast models, warnings, air quality, Open-Meteo) when its first refresh fails (`_async_refresh_optional` and, for forecasts, `async_first_refresh`); entities must be created unavailable so stale-entity cleanup does not delete them. Setup aborts (`ConfigEntryNotReady`) only if forecast models are selected and no source at all delivers data (`#167`).
 - **No exact coordinates in logs:** Raise `GeoSphereApiError` with `from None`, log exceptions through `describe_error()`, and log or name a location through `rounded_location()` (HA logs coordinator names and, on debug, whole exception chains).
 - **Setup cleanup:** Put a coordinator into `coordinators` before its first refresh; `async_setup_entry` stops everything in there when setup fails.
+- **DataHub requests go through `GeoSphereApi._get`:** It applies the limit shared by all entries. Never call `self._session.get` directly for `API_BASE`.
 - **Stale cache handling:** When cache age expires, `coordinator.data` still holds the old payload. Always read coordinator data through `_valid_data` (checks `last_update_success`) in `weather.py`.
 - **Coordinator subclasses tested without `__init__`:** Anything read by shared update paths (e.g., `GeoSpherePrecipitationLocationCoordinator`) must remain a class attribute or method, not `__init__`-only instance state.
 

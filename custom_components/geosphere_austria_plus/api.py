@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final, NotRequired, TypedDict
 from urllib.parse import quote
@@ -36,6 +38,7 @@ from .const import (
     CHEM_PARAMS,
 )
 from .rain_nowcast import STEP, RainStep, floor_to_step
+from .request_limit import DATAHUB_LIMIT
 from .wind import wind_direction_from_uv, wind_speed_from_uv
 
 _LOGGER = logging.getLogger(__name__)
@@ -286,6 +289,19 @@ class GeoSphereApi:
         self._session = session
         self._unreadable_logged = False
 
+    @asynccontextmanager
+    async def _get(self, url: str) -> AsyncIterator[aiohttp.ClientResponse]:
+        """Anfrage an den DataHub innerhalb seines Limits, nach 429 einmal wiederholt."""
+        for _attempt in range(2):
+            await DATAHUB_LIMIT.acquire()
+            async with self._session.get(url, timeout=TIMEOUT) as resp:
+                if resp.status == 429:
+                    DATAHUB_LIMIT.block(resp.headers)
+                    if _attempt == 0:
+                        continue
+                yield resp
+                return
+
     # ------------------------------------------------------------------
     # Stationsliste
     # ------------------------------------------------------------------
@@ -294,7 +310,7 @@ class GeoSphereApi:
         """Gibt alle verfügbaren TAWES-Stationen zurück."""
         url = f"{API_BASE}/station/current/{TAWES_RESOURCE}/metadata"
         try:
-            async with self._session.get(url, timeout=TIMEOUT) as resp:
+            async with self._get(url) as resp:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
             return [
@@ -329,7 +345,7 @@ class GeoSphereApi:
                 f"?parameters={params}&station_ids={quote(station_id, safe='')}&output_format=geojson"
             )
             try:
-                async with self._session.get(url, timeout=TIMEOUT) as resp:
+                async with self._get(url) as resp:
                     if resp.status == 400:
                         body = await resp.json(content_type=None)
                         detail = body.get("detail", "")
@@ -395,7 +411,7 @@ class GeoSphereApi:
             f"&output_format=geojson"
         )
         try:
-            async with self._session.get(url, timeout=TIMEOUT) as resp:
+            async with self._get(url) as resp:
                 if resp.status == 400:
                     body = await resp.json(content_type=None)
                     raw_detail = body.get("detail", "") if isinstance(body, dict) else ""
@@ -470,7 +486,7 @@ class GeoSphereApi:
             f"&output_format=geojson"
         )
         try:
-            async with self._session.get(url, timeout=TIMEOUT) as resp:
+            async with self._get(url) as resp:
                 if resp.status == 400:
                     body = await resp.json(content_type=None)
                     detail = body.get("detail", "") if isinstance(body, dict) else ""
@@ -519,7 +535,7 @@ class GeoSphereApi:
             f"&output_format=geojson"
         )
         try:
-            async with self._session.get(url, timeout=TIMEOUT) as resp:
+            async with self._get(url) as resp:
                 if resp.status == 400:
                     body = await resp.json(content_type=None)
                     detail = body.get("detail", "") if isinstance(body, dict) else ""
@@ -592,7 +608,7 @@ class GeoSphereApi:
             f"?parameters=rr&lat_lon={lat},{lon}&output_format=geojson"
         )
         try:
-            async with self._session.get(url, timeout=TIMEOUT) as resp:
+            async with self._get(url) as resp:
                 if resp.status == 400:
                     body = await resp.json(content_type=None)
                     detail = body.get("detail", "") if isinstance(body, dict) else ""
@@ -942,7 +958,7 @@ class GeoSphereApi:
                 f"?parameters={params}&lat_lon={lat},{lon}&output_format=geojson{start_query}"
             )
             try:
-                async with self._session.get(url, timeout=TIMEOUT) as resp:
+                async with self._get(url) as resp:
                     if resp.status == 400:
                         body = await resp.json(content_type=None)
                         detail = body.get("detail", "")
@@ -1080,7 +1096,7 @@ class GeoSphereApi:
             f"?parameters={CHEM_PARAMS}&lat_lon={lat},{lon}"
         )
         try:
-            async with self._session.get(url, timeout=TIMEOUT) as resp:
+            async with self._get(url) as resp:
                 resp.raise_for_status()
                 data = await resp.json(content_type=None)
 
