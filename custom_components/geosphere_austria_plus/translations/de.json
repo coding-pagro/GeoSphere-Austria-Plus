@@ -90,6 +90,7 @@
   },
   "config": {
     "error": {
+      "cannot_connect": "GeoSphere antwortet gerade nicht. Deine Eingaben bleiben erhalten, bitte versuche es in einigen Minuten erneut.",
       "inca_out_of_domain": "Der Standort liegt außerhalb des INCA-Gebiets. Tagesniederschlag und Istwerte am Standort wurden deaktiviert. Bitte bestätige die Änderungen."
     },
     "step": {

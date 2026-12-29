@@ -90,6 +90,7 @@
   },
   "config": {
     "error": {
+      "cannot_connect": "GeoSphere is not responding at the moment. Your input is kept, please try again in a few minutes.",
       "inca_out_of_domain": "This location is outside the INCA coverage area. Daily precipitation and current values at the location have been switched off. Please confirm your changes."
     },
     "step": {

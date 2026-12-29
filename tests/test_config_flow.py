@@ -891,8 +891,8 @@ class TestAsyncGetOptionsFlow:
 # ---------------------------------------------------------------------------
 
 class TestStationApiFallback:
-    """When GeoSphere's /station/all endpoint fails, all three flows must
-    fall back to an empty station list rather than crash setup."""
+    """When GeoSphere's /station/all endpoint fails, options and reconfigure
+    fall back to an empty station list, so existing entries stay editable."""
 
     async def test_options_flow_api_error_yields_empty_stations(self):
         from custom_components.geosphere_austria_plus.api import GeoSphereApiError
@@ -904,18 +904,6 @@ class TestStationApiFallback:
                 lambda session: MagicMock(get_stations=AsyncMock(side_effect=GeoSphereApiError("boom"))),
             )
             await _call(fake, user_input=None)
-        assert fake._stations == []
-
-    async def test_user_step_api_error_yields_empty_stations(self):
-        from custom_components.geosphere_austria_plus.api import GeoSphereApiError
-        fake = _FakeConfigFlow(stations=None)  # default
-        fake._stations = None  # ensure API path taken
-        with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(
-                "custom_components.geosphere_austria_plus.config_flow.GeoSphereApi",
-                lambda session: MagicMock(get_stations=AsyncMock(side_effect=GeoSphereApiError("boom"))),
-            )
-            await _call_user(fake, user_input=None)
         assert fake._stations == []
 
     async def test_reconfigure_api_error_yields_empty_stations(self):
@@ -932,6 +920,70 @@ class TestStationApiFallback:
             )
             await GeoSphereAustriaPlusConfigFlow.async_step_reconfigure(fake, None)
         assert fake._stations == []
+
+
+class TestConnectionBeforeSetup:
+    """Ohne Antwort von GeoSphere legt die Ersteinrichtung keinen Eintrag an."""
+
+    @pytest.fixture
+    def stations(self, monkeypatch):
+        fetch = AsyncMock(side_effect=GeoSphereApiError("HTTP 503"))
+        monkeypatch.setattr(GeoSphereApi, "get_stations", fetch)
+        return fetch
+
+    async def test_form_names_the_missing_connection(self, stations):
+        result = await _call_user(_FakeConfigFlow(), None)
+        assert result["type"] == "form"
+        assert result["errors"] == {"base": "cannot_connect"}
+
+    async def test_no_entry_without_connection(self, stations, inca):
+        fake = _FakeConfigFlow()
+        fake._schema_from_defaults = lambda **kwargs: kwargs
+        await _call_user(fake, None)
+        result = await _call_user(fake, _BASE_USER_INPUT)
+        assert result["type"] == "form"
+        assert result["errors"] == {"base": "cannot_connect"}
+        assert stations.await_count == 2
+        inca.assert_not_awaited()
+
+    async def test_entry_once_geosphere_answers_again(self, stations):
+        fake = _FakeConfigFlow()
+        await _call_user(fake, None)
+        stations.side_effect = None
+        stations.return_value = [_VALID_STATION]
+        result = await _call_user(fake, _BASE_USER_INPUT)
+        assert result["type"] == "create_entry"
+        assert fake._stations == [_VALID_STATION]
+
+    async def test_connection_is_tested_once_per_dialog(self, stations):
+        stations.side_effect = None
+        stations.return_value = []
+        fake = _FakeConfigFlow()
+        await _call_user(fake, None)
+        assert (await _call_user(fake, _BASE_USER_INPUT))["type"] == "create_entry"
+        stations.assert_awaited_once()
+
+    async def test_form_keeps_the_input(self, stations):
+        flow = _make_real_flow()
+        flow._stations = None
+        flow.async_set_unique_id = AsyncMock()
+        flow._abort_if_unique_id_configured = MagicMock()
+        flow.hass.config_entries.async_entries.return_value = []
+        flow.async_show_form = lambda **kwargs: kwargs
+        flow._schema_from_defaults = lambda *args, **kwargs: kwargs
+        edits = {
+            **_BASE_USER_INPUT, CONF_NAME: "Neu", CONF_LATITUDE: 47.07, CONF_LONGITUDE: 15.44,
+            CONF_STATION_ID: "11035", CONF_FORECAST_MODELS: [], CONF_ENABLE_WARNINGS: False,
+            CONF_ENABLE_OPEN_METEO: True,
+        }
+        shown = (await flow.async_step_user(edits))["data_schema"]
+        assert (shown["name"], shown["lat"], shown["lon"]) == ("Neu", 47.07, 15.44)
+        assert (shown["station"], shown["models"]) == ("11035", [])
+        assert (shown["enable_warnings"], shown["enable_open_meteo"]) == (False, True)
+        # Diese Schalter fragt die Ersteinrichtung nicht ab.
+        assert {shown[key] for key in (
+            "enable_precipitation_location", "enable_location_current", "enable_rain_nowcast",
+        )} == {None}
 
 
 # ---------------------------------------------------------------------------

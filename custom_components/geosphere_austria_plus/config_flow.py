@@ -572,8 +572,10 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             api = GeoSphereApi(async_get_clientsession(self.hass))
             try:
                 self._stations = await api.get_stations()
-            except GeoSphereApiError:
-                self._stations = []
+            except GeoSphereApiError as err:
+                # Bleibt None: Das Absenden versucht es erneut.
+                _LOGGER.debug("Keine Verbindung zu GeoSphere: %s", describe_error(err))
+        errors = {"base": "cannot_connect"} if self._stations is None else {}
 
         if user_input is not None:
             data = _parse_user_input(user_input, self.hass.config.location_name)
@@ -582,6 +584,18 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
             if _location_taken(self.hass, location_id):
                 return self.async_abort(reason="already_configured")
+            if errors:
+                # INCA-Schalter und Regen-Nowcast fragt die Ersteinrichtung nicht ab.
+                defaults: dict[str, Any] = _form_defaults(data) | {
+                    "enable_precipitation_location": None,
+                    "enable_location_current": None,
+                    "enable_rain_nowcast": None,
+                }
+                return self.async_show_form(
+                    step_id="user",
+                    data_schema=self._schema_from_defaults(**defaults),
+                    errors=errors,
+                )
             if await _outside_inca_domain(self.hass, data):
                 data.update(dict.fromkeys(_INCA_SWITCHES, False))
             # Ein anderer Flow kann während der INCA-Abfrage schneller gewesen sein.
@@ -592,6 +606,7 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="user",
             data_schema=self._build_schema(),
+            errors=errors,
         )
 
     async def async_step_reconfigure(
