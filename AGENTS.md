@@ -44,6 +44,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 | `rain_nowcast.py` | Pure (HA-free) rain start, end, 60-min amount and rain-expected rules from nowcast steps (`#131`). |
 | `daily_window.py` | Pure local calendar days (`Europe/Vienna`) and the 6–21 h local-solar window, shared by GeoSphere and Open-Meteo daily aggregation. |
 | `wind.py` | Pure (HA-free) wind speed and direction from u/v components. |
+| `runtime.py` | `GeoSphereRuntimeData` in `entry.runtime_data`: typed coordinators and shared state of an entry (`#174`). |
 | `forecast_alignment.py` | Pure (HA-free) experimental temperature alignment helpers (`#92`). |
 | `diagnostics.py`, `system_health.py` | HA diagnostics (incl. `alignment_diagnostics()`) and system health reporting. |
 
@@ -96,7 +97,7 @@ Outside the integration, at the repository root:
 - **`_RetryMixin` MRO trap:** `tests/conftest.py` provides a stand-in `DataUpdateCoordinator`. Any type-only stub on a mixin **must** live under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` shadows `DataUpdateCoordinator` (`TestAsyncRefreshReachesBase` guards this).
 - **Failed sources at setup:** Never drop a coordinator (TAWES, INCA, rain nowcast, forecast models, warnings, air quality, Open-Meteo) when its first refresh fails (`_async_refresh_optional` and, for forecasts, `async_first_refresh`); entities must be created unavailable so stale-entity cleanup does not delete them. Setup aborts (`ConfigEntryNotReady`) only if forecast models are selected and no source at all delivers data (`#167`).
 - **No exact coordinates in logs:** Raise `GeoSphereApiError` with `from None`, log exceptions through `describe_error()`, and log or name a location through `rounded_location()` (HA logs coordinator names and, on debug, whole exception chains).
-- **Setup cleanup:** Put a coordinator into `coordinators` before its first refresh; `async_setup_entry` stops everything in there when setup fails.
+- **Setup cleanup:** Put a coordinator into `GeoSphereRuntimeData` before its first refresh; `async_setup_entry` stops everything in there when setup fails.
 - **Stale cache handling:** When cache age expires, `coordinator.data` still holds the old payload. Always read coordinator data through `_valid_data` (checks `last_update_success`) in `weather.py`.
 - **Coordinator subclasses tested without `__init__`:** Anything read by shared update paths (e.g., `GeoSpherePrecipitationLocationCoordinator`) must remain a class attribute or method, not `__init__`-only instance state.
 

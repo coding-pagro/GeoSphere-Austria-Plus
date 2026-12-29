@@ -13,12 +13,12 @@ from custom_components.geosphere_austria_plus.api import GeoSphereApiError
 from custom_components.geosphere_austria_plus.binary_sensor import RainExpectedBinarySensor
 from custom_components.geosphere_austria_plus.const import (
     DATA_RAIN_NOWCAST,
-    DOMAIN,
     RAIN_NOWCAST_MAX_CACHE_AGE,
 )
 from custom_components.geosphere_austria_plus.coordinator import GeoSphereRainNowcastCoordinator
 from custom_components.geosphere_austria_plus.rain_nowcast import RainStep
 from custom_components.geosphere_austria_plus.sensor import RAIN_NOWCAST_SENSORS, RainNowcastSensor
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData
 
 ENTRY_ID = "e1"
 RUN = datetime(2026, 12, 28, 14, 0, tzinfo=timezone.utc)
@@ -134,8 +134,8 @@ async def test_diagnostics(fetched, monkeypatch):
 
     coord = await _coordinator(*([0.0] * 12 if fetched else []), now=after(20))
     hass = MagicMock()
-    hass.data = {DOMAIN: {ENTRY_ID: {DATA_RAIN_NOWCAST: coord}}}
     entry = MagicMock(entry_id=ENTRY_ID, data={}, options={})
+    entry.runtime_data = GeoSphereRuntimeData(rain_nowcast=coord)
     with patch("homeassistant.util.dt.utcnow", return_value=after(25)):
         result = await async_get_config_entry_diagnostics(hass, entry)
     snapshot = result["coordinators"][DATA_RAIN_NOWCAST]

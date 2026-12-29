@@ -23,7 +23,6 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     CONF_STATION_ID,
-    DATA_FORECAST_HISTORY,
     DATA_FORECASTS,
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
@@ -37,6 +36,7 @@ from custom_components.geosphere_austria_plus.const import (
     DEFAULT_FORECAST_MODEL,
 )
 from custom_components.geosphere_austria_plus.forecast_history import Store
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +128,7 @@ class TestWarningsCoordinatorConditional:
             await async_setup_entry(hass, entry)
 
         MockWarnings.assert_called_once()
-        assert DATA_WARNINGS in hass.data[DOMAIN][entry.entry_id]
+        assert getattr(entry.runtime_data, DATA_WARNINGS) is not None
 
     async def test_warnings_disabled_coordinator_not_created(self):
         entry = _make_entry(data={**_BASE_DATA, CONF_ENABLE_WARNINGS: False})
@@ -145,7 +145,7 @@ class TestWarningsCoordinatorConditional:
             await async_setup_entry(hass, entry)
 
         MockWarnings.assert_not_called()
-        assert DATA_WARNINGS not in hass.data[DOMAIN][entry.entry_id]
+        assert getattr(entry.runtime_data, DATA_WARNINGS) is None
 
     async def test_warnings_missing_key_defaults_to_enabled(self):
         """Rückwärtskompatibilität: fehlender Schlüssel → Warnungen aktiv."""
@@ -203,7 +203,7 @@ class TestAirQualityCoordinatorConditional:
             await async_setup_entry(hass, entry)
 
         MockAQ.assert_called_once()
-        assert DATA_AIR_QUALITY in hass.data[DOMAIN][entry.entry_id]
+        assert getattr(entry.runtime_data, DATA_AIR_QUALITY) is not None
 
     async def test_air_quality_disabled_coordinator_not_created(self):
         entry = _make_entry(data={**_BASE_DATA, CONF_ENABLE_AIR_QUALITY: False})
@@ -220,7 +220,7 @@ class TestAirQualityCoordinatorConditional:
             await async_setup_entry(hass, entry)
 
         MockAQ.assert_not_called()
-        assert DATA_AIR_QUALITY not in hass.data[DOMAIN][entry.entry_id]
+        assert getattr(entry.runtime_data, DATA_AIR_QUALITY) is None
 
     async def test_air_quality_missing_key_defaults_to_enabled(self):
         """Rückwärtskompatibilität: fehlender Schlüssel → Luftqualität aktiv."""
@@ -281,7 +281,7 @@ class TestForecastModelsConditional:
             await async_setup_entry(hass, entry)
 
         MockForecast.assert_not_called()
-        assert hass.data[DOMAIN][entry.entry_id][DATA_FORECASTS] == {}
+        assert getattr(entry.runtime_data, DATA_FORECASTS) == {}
 
     async def test_zero_models_via_options_overrides_data(self):
         """Options [] überschreibt data [nwp] → keine Forecast-Koordinatoren."""
@@ -347,11 +347,10 @@ class TestForecastModelsConditional:
         MockForecast.assert_not_called()
         MockWarnings.assert_not_called()
         MockAQ.assert_not_called()
-        coordinators = hass.data[DOMAIN][entry.entry_id]
-        assert DATA_FORECASTS in coordinators
-        assert coordinators[DATA_FORECASTS] == {}
-        assert DATA_WARNINGS not in coordinators
-        assert DATA_AIR_QUALITY not in coordinators
+        coordinators = entry.runtime_data
+        assert coordinators.forecasts == {}
+        assert getattr(coordinators, DATA_WARNINGS) is None
+        assert getattr(coordinators, DATA_AIR_QUALITY) is None
 
 
 class TestOpenMeteoCoordinatorConditional:
@@ -372,7 +371,7 @@ class TestOpenMeteoCoordinatorConditional:
             await async_setup_entry(hass, entry)
 
         MockOM.assert_called_once()
-        assert DATA_OPEN_METEO_DAILY in hass.data[DOMAIN][entry.entry_id]
+        assert getattr(entry.runtime_data, DATA_OPEN_METEO_DAILY) is not None
 
     async def test_open_meteo_disabled_coordinator_not_created(self):
         entry = _make_entry(data={**_BASE_DATA, CONF_ENABLE_OPEN_METEO: False})
@@ -390,7 +389,7 @@ class TestOpenMeteoCoordinatorConditional:
             await async_setup_entry(hass, entry)
 
         MockOM.assert_not_called()
-        assert DATA_OPEN_METEO_DAILY not in hass.data[DOMAIN][entry.entry_id]
+        assert getattr(entry.runtime_data, DATA_OPEN_METEO_DAILY) is None
 
     async def test_open_meteo_missing_key_defaults_to_disabled(self):
         """Missing key defaults to disabled (opt-in)."""
@@ -429,7 +428,7 @@ class TestOpenMeteoCoordinatorConditional:
             await async_setup_entry(hass, entry)
 
         # The coordinator is kept so the regular polling can recover later.
-        assert hass.data[DOMAIN][entry.entry_id][DATA_OPEN_METEO_DAILY] is om_instance
+        assert getattr(entry.runtime_data, DATA_OPEN_METEO_DAILY) is om_instance
 
     async def test_open_meteo_disabled_via_options_overrides_data(self):
         """Options override data: data=True, options=False → disabled."""
@@ -517,14 +516,14 @@ class TestPrecipitationLocationConditional:
 
         hass, mock_class, instance = await self._setup(entry)
 
-        coordinators = hass.data[DOMAIN][entry.entry_id]
+        coordinators = entry.runtime_data
         if created:
             mock_class.assert_called_once_with(hass, 48.21, 16.37)
             instance.async_refresh.assert_awaited_once()
-            assert coordinators[DATA_PRECIPITATION_LOCATION] is instance
+            assert getattr(coordinators, DATA_PRECIPITATION_LOCATION) is instance
         else:
             mock_class.assert_not_called()
-            assert DATA_PRECIPITATION_LOCATION not in coordinators
+            assert getattr(coordinators, DATA_PRECIPITATION_LOCATION) is None
 
     async def test_reset_timer_started_and_unload_registered(self):
         entry = _make_entry(data=_BASE_DATA)
@@ -544,7 +543,7 @@ class TestPrecipitationLocationConditional:
 
         hass, _, instance = await self._setup(entry)
 
-        station = hass.data[DOMAIN][entry.entry_id][DATA_PRECIPITATION_TODAY]
+        station = getattr(entry.runtime_data, DATA_PRECIPITATION_TODAY)
         station.start_reset_listener.assert_called_once()
         instance.start_reset_listener.assert_called_once()
 
@@ -575,7 +574,7 @@ class TestLocationCurrentConditional:
             mock_er.async_entries_for_config_entry.return_value = patches.get("registered", [])
             from custom_components.geosphere_austria_plus import async_setup_entry
             await async_setup_entry(hass, entry)
-        return hass.data[DOMAIN][entry.entry_id], mocks, mock_er.async_get.return_value
+        return entry.runtime_data, mocks, mock_er.async_get.return_value
 
     @pytest.mark.parametrize(
         ("data", "options", "created"),
@@ -594,7 +593,7 @@ class TestLocationCurrentConditional:
         entry = _make_entry(data={**_BASE_DATA, **self._QUIET, **data}, options=options)
         coordinators, mocks, _ = await self._setup(entry)
         mock_class = mocks["GeoSphereLocationCurrentCoordinator"]
-        assert (DATA_LOCATION_CURRENT in coordinators) is created
+        assert (getattr(coordinators, DATA_LOCATION_CURRENT) is not None) is created
         assert mock_class.call_count == int(created)
         if created:
             assert mock_class.call_args.args[1:] == (48.21, 16.37)
@@ -604,7 +603,7 @@ class TestLocationCurrentConditional:
     async def test_alignment_does_not_take_the_analysis_for_a_station(self):
         entry = _make_entry(data={**_BASE_DATA, **self._QUIET, "forecast_alignment": True})
         coordinators, mocks, _ = await self._setup(entry)
-        assert DATA_CURRENT not in coordinators
+        assert getattr(coordinators, DATA_CURRENT) is None
         assert mocks["GeoSphereForecastCoordinator"].call_args.kwargs["station_point"] is None
 
     async def test_outside_the_domain_each_coordinator_warns_once(self, caplog):
@@ -636,8 +635,8 @@ class TestLocationCurrentConditional:
         assert outside.await_count == 2
         assert ["außerhalb des INCA-Gebiets" in r.getMessage() for r in caplog.records] == [True, True]
         for key in (DATA_LOCATION_CURRENT, DATA_PRECIPITATION_LOCATION):
-            assert coordinators[key].update_interval is None
-            assert coordinators[key].last_update_success is False
+            assert getattr(coordinators, key).update_interval is None
+            assert getattr(coordinators, key).last_update_success is False
 
     @staticmethod
     def _registered(entry, keys):
@@ -765,7 +764,7 @@ class TestRainNowcast:
         """An: vier Entitäten am selben Gerät, keine wird aufgeräumt. Aus: alle vier entfernt."""
         entry = self._entry(data, options)
         hass, rain, registry, _, _ = await self._setup(entry, registered=self._registered(entry))
-        assert (DATA_RAIN_NOWCAST in hass.data[DOMAIN][entry.entry_id]) is created
+        assert (getattr(entry.runtime_data, DATA_RAIN_NOWCAST) is not None) is created
         assert len(rain) == (4 if created else 0)
         assert all(e._attr_device_info["identifiers"] == {(DOMAIN, entry.entry_id)} for e in rain)
         removed = {c.args[0] for c in registry.async_remove.call_args_list}
@@ -784,7 +783,7 @@ class TestRainNowcast:
     async def test_quarter_timer_only_updates_the_entities(self):
         entry = self._entry({CONF_ENABLE_RAIN_NOWCAST: True})
         hass, _, _, tracker, _ = await self._setup(entry)
-        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_RAIN_NOWCAST]
+        coordinator = getattr(entry.runtime_data, DATA_RAIN_NOWCAST)
         tracker.assert_called_once()
         assert tracker.call_args.kwargs == {"minute": [0, 15, 30, 45], "second": 0}
         fire = tracker.call_args.args[1]
@@ -803,7 +802,7 @@ class TestRainNowcast:
 
         entry = self._entry({CONF_ENABLE_RAIN_NOWCAST: True})
         hass, _, _, _, removers = await self._setup(entry)
-        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_RAIN_NOWCAST]
+        coordinator = getattr(entry.runtime_data, DATA_RAIN_NOWCAST)
         hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
 
         await async_unload_entry(hass, entry)
@@ -816,7 +815,7 @@ class TestRainNowcast:
     async def test_timer_start_is_idempotent_and_restartable(self):
         entry = self._entry({CONF_ENABLE_RAIN_NOWCAST: True})
         hass, _, _, _, removers = await self._setup(entry)
-        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_RAIN_NOWCAST]
+        coordinator = getattr(entry.runtime_data, DATA_RAIN_NOWCAST)
         with patch(f"{_PATCH_BASE}.coordinator.async_track_time_change") as tracker:
             coordinator.start_quarter_listener()
             tracker.assert_not_called()
@@ -899,7 +898,7 @@ class TestWarningBoundaryTimer:
         entry = _make_entry(data=_BASE_DATA)
         warning = self._announced()
         hass, _, _, log = await self._setup(entry, warnings=[warning])
-        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_WARNINGS]
+        coordinator = getattr(entry.runtime_data, DATA_WARNINGS)
 
         position = log.index(("on_unload", coordinator.cancel_boundary_listener))
         (index, timer), = [(i, e) for i, e in enumerate(log) if e[0] == "timer"]
@@ -914,7 +913,7 @@ class TestWarningBoundaryTimer:
 
         entry = _make_entry(data=_BASE_DATA)
         hass, _, _, log = await self._setup(entry, warnings=[self._announced()])
-        coordinator = hass.data[DOMAIN][entry.entry_id][DATA_WARNINGS]
+        coordinator = getattr(entry.runtime_data, DATA_WARNINGS)
         remove = next(e[2] for e in log if e[0] == "timer")
 
         assert await async_unload_entry(hass, entry) is True
@@ -957,7 +956,7 @@ class TestFirstRefreshFailure:
             failing, _ = await self._setup(hass, entry, failing_class=class_name)
 
         failing.async_refresh.assert_awaited_once()
-        assert hass.data[DOMAIN][entry.entry_id][data_key] is failing
+        assert getattr(entry.runtime_data, data_key) is failing
         assert "nicht verfügbar" in caplog.text
 
     async def test_successful_first_refresh_logs_no_warning(self, caplog):
@@ -976,7 +975,7 @@ class TestFirstRefreshFailure:
         )
         hass = _make_hass()
         await self._setup(hass, entry)
-        current = hass.data[DOMAIN][entry.entry_id][DATA_CURRENT]
+        current = getattr(entry.runtime_data, DATA_CURRENT)
         current.async_add_listener.assert_called_once()
         remove = current.async_add_listener.return_value
         remove.assert_not_called()
@@ -992,7 +991,7 @@ class TestFirstRefreshFailure:
         entry = _make_entry(data={**_BASE_DATA, CONF_STATION_ID: "11035"})
         hass = _make_hass()
         await self._setup(hass, entry)
-        current = hass.data[DOMAIN][entry.entry_id][DATA_CURRENT]
+        current = getattr(entry.runtime_data, DATA_CURRENT)
         current.async_add_listener.assert_not_called()
 
     async def test_real_open_meteo_coordinator_fetches_during_setup(self):
@@ -1026,7 +1025,7 @@ class TestFirstRefreshFailure:
             await async_setup_entry(hass, entry)
 
         fetch.assert_awaited_once()
-        assert hass.data[DOMAIN][entry.entry_id][DATA_OPEN_METEO_DAILY].data == days
+        assert getattr(entry.runtime_data, DATA_OPEN_METEO_DAILY).data == days
 
     async def _setup_with_failing(self, hass, **failing):
         """Eintrag mit Station einrichten; failing nennt die gescheiterten Quellen."""
@@ -1055,7 +1054,7 @@ class TestFirstRefreshFailure:
                 assert await async_setup_entry(hass, entry) is True
             finally:
                 self.mocks = mocks
-        return hass.data[DOMAIN][entry.entry_id]
+        return entry.runtime_data
 
     async def test_failed_forecast_does_not_abort_setup(self, caplog):
         """Station und Warnungen laufen auch ohne das Vorhersagemodell (#167)."""
@@ -1063,7 +1062,7 @@ class TestFirstRefreshFailure:
             coordinators = await self._setup_with_failing(_make_hass(), forecast=True)
 
         self.mocks["forecast"].async_first_refresh.assert_awaited_once_with()
-        assert coordinators["forecasts"] == {DEFAULT_FORECAST_MODEL: self.mocks["forecast"]}
+        assert coordinators.forecasts == {DEFAULT_FORECAST_MODEL: self.mocks["forecast"]}
         warnings = [m for m in caplog.messages if "nicht verfügbar" in m]
         assert len(warnings) == 1
         assert warnings[0].startswith(f"Vorhersage {DEFAULT_FORECAST_MODEL} beim Start")
@@ -1184,29 +1183,30 @@ class TestFirstRefreshFailure:
 
 
 class TestAsyncUnloadEntry:
-    async def test_unload_removes_entry_from_hass_data(self):
+    async def test_unload_reports_success(self):
         entry = _make_entry(data=_BASE_DATA)
         hass = _make_hass()
-        hass.data = {DOMAIN: {entry.entry_id: {"some": "data"}}}
+        entry.runtime_data = GeoSphereRuntimeData()
         hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
 
         from custom_components.geosphere_austria_plus import async_unload_entry
         result = await async_unload_entry(hass, entry)
 
         assert result is True
-        assert entry.entry_id not in hass.data[DOMAIN]
 
-    async def test_unload_keeps_entry_when_unload_fails(self):
+    async def test_coordinators_keep_running_when_unload_fails(self):
         entry = _make_entry(data=_BASE_DATA)
         hass = _make_hass()
-        hass.data = {DOMAIN: {entry.entry_id: {"some": "data"}}}
+        current = MagicMock()
+        entry.runtime_data = GeoSphereRuntimeData(current=current)
         hass.config_entries.async_unload_platforms = AsyncMock(return_value=False)
 
         from custom_components.geosphere_austria_plus import async_unload_entry
         result = await async_unload_entry(hass, entry)
 
         assert result is False
-        assert entry.entry_id in hass.data[DOMAIN]
+        assert entry.runtime_data.current is current
+        current.stop_retries.assert_not_called()
 
     async def test_unload_cancels_pending_retries_on_all_coordinators(self):
         """H2: Beim Unload müssen alle Coordinator-Retry-Timer/Tasks abgebrochen
@@ -1220,13 +1220,11 @@ class TestAsyncUnloadEntry:
         nested_coord.stop_retries = MagicMock()
         location_coord = MagicMock()
 
-        coordinators = {
-            DATA_CURRENT: top_coord,
-            DATA_LOCATION_CURRENT: location_coord,
-            DATA_FORECASTS: {"nwp-v2-1h-1km": nested_coord},
-            "_active_unique_ids": set(),  # Strings/Sets ohne stop_retries
-        }
-        hass.data = {DOMAIN: {entry.entry_id: coordinators}}
+        entry.runtime_data = GeoSphereRuntimeData(
+            current=top_coord,
+            location_current=location_coord,
+            forecasts={"nwp-v2-1h-1km": nested_coord},
+        )
         hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
 
         from custom_components.geosphere_austria_plus import async_unload_entry
@@ -1243,7 +1241,7 @@ class TestAsyncUnloadEntry:
         precip_coord.stop_retries = MagicMock()
         precip_coord.cancel_reset_listener = MagicMock()
 
-        hass.data = {DOMAIN: {entry.entry_id: {DATA_PRECIPITATION_TODAY: precip_coord}}}
+        entry.runtime_data = GeoSphereRuntimeData(precipitation_today=precip_coord)
         hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
 
         from custom_components.geosphere_austria_plus import async_unload_entry
@@ -1302,10 +1300,8 @@ class TestDeprecationIssue:
 
 
 class TestActiveUniqueIdsCleanup:
-    async def test_active_unique_ids_initialized_upfront(self):
-        """H3: _active_unique_ids muss vor async_forward_entry_setups
-        im coordinators-Dict existieren, damit Plattformen es nutzen können —
-        auch wenn eine Plattform mid-setup crashed."""
+    async def test_runtime_data_is_set_before_the_platforms(self):
+        """Die Plattformen lesen die Coordinatoren und melden ihre unique_ids dort an."""
         entry = _make_entry(data=_BASE_DATA)
         hass = _make_hass()
 
@@ -1313,7 +1309,8 @@ class TestActiveUniqueIdsCleanup:
 
         async def _capture_coordinators_state(_entry, _platforms):
             # Snapshot zum Zeitpunkt des Forward-Calls
-            captured["coords"] = dict(hass.data[DOMAIN][_entry.entry_id])
+            captured["data"] = _entry.runtime_data
+            captured["ids"] = set(_entry.runtime_data.active_unique_ids)
 
         hass.config_entries.async_forward_entry_setups = AsyncMock(
             side_effect=_capture_coordinators_state
@@ -1329,9 +1326,9 @@ class TestActiveUniqueIdsCleanup:
             from custom_components.geosphere_austria_plus import async_setup_entry
             await async_setup_entry(hass, entry)
 
-        # Beim forward_entry_setups-Aufruf MUSS der Key bereits vorhanden sein.
-        assert "_active_unique_ids" in captured["coords"]
-        assert isinstance(captured["coords"]["_active_unique_ids"], set)
+        assert isinstance(captured["data"], GeoSphereRuntimeData)
+        assert list(captured["data"].forecasts) == [DEFAULT_FORECAST_MODEL]
+        assert captured["ids"] == set()
 
 
 class TestAsyncMigrateEntry:
@@ -1459,7 +1456,7 @@ class TestForecastHistory:
         histories = [call.kwargs["history"] for call in forecast.call_args_list]
         assert len(histories) == 2
         assert histories[0] is histories[1]
-        assert histories[0] is hass.data[DOMAIN][entry.entry_id][DATA_FORECAST_HISTORY]
+        assert histories[0] is entry.runtime_data.forecast_history
         assert list(histories[0]._hours) == ["nwp-v2-1h-1km"]
         assert histories[0]._closed is False
 
@@ -1521,7 +1518,7 @@ class TestForecastHistory:
         )
 
         hass, entry, _ = await self._setup(["nwp-v2-1h-1km"])
-        history = hass.data[DOMAIN][entry.entry_id][DATA_FORECAST_HISTORY]
+        history = entry.runtime_data.forecast_history
         hours = [{"datetime": "2026-12-29T12:00:00+00:00"}]
         midnight = datetime(2026, 12, 28, 23, tzinfo=timezone.utc)
         await history.async_merge("nwp-v2-1h-1km", hours, midnight)

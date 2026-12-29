@@ -13,13 +13,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 import custom_components.geosphere_austria_plus as integration
 from custom_components.geosphere_austria_plus import coordinator as c
 from custom_components.geosphere_austria_plus.api import GeoSphereApi
-from custom_components.geosphere_austria_plus.const import (
-    DATA_AIR_QUALITY,
-    DATA_CURRENT,
-    DATA_FORECASTS,
-    DATA_WARNINGS,
-    DOMAIN,
-)
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData
 
 MODEL = "nwp-v2-1h-1km"
 SOURCES = [
@@ -143,7 +137,7 @@ async def test_failed_setup_leaves_nothing_behind(models, error):
     listeners_at_failure = []
 
     async def _forward(*_args):
-        listeners_at_failure.extend(hass.data[DOMAIN]["id"][DATA_CURRENT]._listeners)
+        listeners_at_failure.extend(entry.runtime_data.current._listeners)
         raise error
 
     hass.config_entries.async_forward_entry_setups = _forward
@@ -159,7 +153,8 @@ async def test_failed_setup_leaves_nothing_behind(models, error):
     assert len(created) == (5 if error is None else 4)
     assert timers.delays == [1] * len(created)
     assert timers.pending == {}
-    assert not hass.data.get(DOMAIN)
+    # Die Diagnose eines gescheiterten Eintrags zeigt keine gestoppten Coordinatoren.
+    assert "runtime_data" not in vars(entry)
     for coordinator in created:
         assert coordinator.shut_down
         assert coordinator._listeners == []
@@ -176,7 +171,7 @@ async def test_failed_setup_cleans_up_when_unloading_fails(unload, caplog):
     histories = []
 
     async def _forward(*_args):
-        histories.append(hass.data[DOMAIN]["id"]["forecast_history"])
+        histories.append(entry.runtime_data.forecast_history)
         raise asyncio.CancelledError
 
     hass.config_entries.async_forward_entry_setups = _forward
@@ -197,7 +192,7 @@ async def test_failing_shutdown_does_not_stop_the_cleanup():
     histories = []
 
     async def _forward(*_args):
-        histories.append(hass.data[DOMAIN]["id"]["forecast_history"])
+        histories.append(entry.runtime_data.forecast_history)
         created[0].async_shutdown = AsyncMock(side_effect=RuntimeError("shutdown"))
         raise asyncio.CancelledError
 
@@ -217,11 +212,11 @@ async def test_failing_cancel_does_not_stop_the_cleanup():
     histories = []
 
     async def _forward(*_args):
-        coordinators = hass.data[DOMAIN]["id"]
-        histories.append(coordinators["forecast_history"])
-        remove = coordinators[integration._CANCEL_STATION_RETRIER]
+        data = entry.runtime_data
+        histories.append(data.forecast_history)
+        remove = data.cancel_station_retrier
         station_retrier.side_effect = lambda: (remove(), 1 / 0)
-        coordinators[integration._CANCEL_STATION_RETRIER] = station_retrier
+        data.cancel_station_retrier = station_retrier
         raise asyncio.CancelledError
 
     hass.config_entries.async_forward_entry_setups = _forward
@@ -240,7 +235,7 @@ async def test_cancelled_cleanup_still_closes_the_history():
     histories = []
 
     async def _forward(*_args):
-        histories.append(hass.data[DOMAIN]["id"]["forecast_history"])
+        histories.append(entry.runtime_data.forecast_history)
         raise RuntimeError("Plattform")
 
     hass.config_entries.async_forward_entry_setups = _forward
@@ -271,7 +266,7 @@ async def test_regular_fetch_failing_after_unload_plans_nothing():
     warnings = c.GeoSphereWarningsCoordinator(hass, 48.2, 16.4)
     started, release = asyncio.Event(), asyncio.Event()
     warnings._api = GeoSphereApi(_blocked(started, release))
-    hass.data = {DOMAIN: {"id": {DATA_FORECASTS: {}, DATA_WARNINGS: warnings}}}
+    entry.runtime_data = GeoSphereRuntimeData(warnings=warnings)
     fetch = asyncio.create_task(warnings.async_refresh())
     await started.wait()
     assert await integration.async_unload_entry(hass, entry)
@@ -324,7 +319,7 @@ async def test_running_retry_is_cancelled():
     timers.fire()
     task = air._pending_retry_task
     await started.wait()
-    hass.data = {DOMAIN: {"id": {DATA_FORECASTS: {}, DATA_AIR_QUALITY: air}}}
+    entry.runtime_data = GeoSphereRuntimeData(air_quality=air)
     await integration.async_unload_entry(hass, entry)
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -405,8 +400,9 @@ async def test_unload_cancels_a_first_fetch_that_is_still_running(slow):
     forecast._api = slow
     await forecast.async_first_refresh()
     task = forecast._first_refresh_task
-    hass.data = {DOMAIN: {"id": {DATA_FORECASTS: {MODEL: forecast}}}}
-    await integration.async_unload_entry(hass, _entry([MODEL]))
+    entry = _entry([MODEL])
+    entry.runtime_data = GeoSphereRuntimeData(forecasts={MODEL: forecast})
+    await integration.async_unload_entry(hass, entry)
     with pytest.raises(asyncio.CancelledError):
         await task
     assert forecast.data is None
@@ -457,13 +453,13 @@ def _setup(hass, created, get_forecast, models, *, warnings_up=False, **data):
 async def test_slow_model_as_only_source_is_waited_for(slow):
     """Ein Abbruch nach der Wartezeit begänne den Abruf bei jedem Versuch von vorn (#167)."""
     hass, created = _hass(), []
-    _, setup = _setup(hass, created, slow.get_forecast, [NOWCAST])
+    entry, setup = _setup(hass, created, slow.get_forecast, [NOWCAST])
     await slow.started.wait()
     await asyncio.sleep(0.05)
     assert not setup.done()
     slow.release.set()
     assert await setup is True
-    assert hass.data[DOMAIN]["id"][DATA_FORECASTS][NOWCAST].data == slow.hours
+    assert entry.runtime_data.forecasts[NOWCAST].data == slow.hours
 
 
 async def test_first_answer_of_several_slow_models_is_enough(slow):
@@ -475,23 +471,23 @@ async def test_first_answer_of_several_slow_models_is_enough(slow):
             await asyncio.Event().wait()
         return await slow.get_forecast()
 
-    _, setup = _setup(hass, created, _get, [hanging, NOWCAST])
+    entry, setup = _setup(hass, created, _get, [hanging, NOWCAST])
     await slow.started.wait()
     await asyncio.sleep(0.05)
     assert not setup.done()
     slow.release.set()
     assert await asyncio.wait_for(setup, 1) is True
-    forecasts = hass.data[DOMAIN]["id"][DATA_FORECASTS]
+    forecasts = entry.runtime_data.forecasts
     assert forecasts[NOWCAST].data == slow.hours
     assert forecasts[hanging].running_first_refresh is not None
-    integration._stop_coordinators(hass.data[DOMAIN]["id"])
+    integration._stop_coordinators(entry.runtime_data)
 
 
 async def test_setup_goes_on_without_the_slow_model_if_another_source_works(slow):
     hass, created = _hass(), []
-    _, setup = _setup(hass, created, slow.get_forecast, [NOWCAST], warnings_up=True)
+    entry, setup = _setup(hass, created, slow.get_forecast, [NOWCAST], warnings_up=True)
     assert await setup is True
-    forecast = hass.data[DOMAIN]["id"][DATA_FORECASTS][NOWCAST]
+    forecast = entry.runtime_data.forecasts[NOWCAST]
     assert forecast.last_update_success is False
     slow.release.set()
     await asyncio.wait({forecast._first_refresh_task})
@@ -527,7 +523,7 @@ async def test_failure_after_the_wait_is_logged_with_its_cause(slow, caplog):
 async def test_setup_failing_after_the_wait_cancels_the_first_fetch(slow):
     hass, created = _hass(), []
     hass.config_entries.async_forward_entry_setups.side_effect = RuntimeError("Plattform")
-    _, setup = _setup(hass, created, slow.get_forecast, [NOWCAST], warnings_up=True)
+    entry, setup = _setup(hass, created, slow.get_forecast, [NOWCAST], warnings_up=True)
     with pytest.raises(RuntimeError, match="Plattform"):
         await setup
     (forecast,) = [x for x in created if isinstance(x, c.GeoSphereForecastCoordinator)]
@@ -547,13 +543,13 @@ async def test_one_failing_model_keeps_the_other_and_recovers():
         return hours
 
     other = "nowcast-v2"
-    _, setup = _setup(
+    entry, setup = _setup(
         hass, created, _get, [NOWCAST, other],
         station_id="", enable_warnings=False, enable_air_quality=False,
         enable_precipitation_location=False, enable_location_current=False,
     )
     assert await setup is True
-    forecasts = hass.data[DOMAIN]["id"][DATA_FORECASTS]
+    forecasts = entry.runtime_data.forecasts
     assert (forecasts[NOWCAST].last_update_success, forecasts[other].last_update_success) == (
         False, True,
     )

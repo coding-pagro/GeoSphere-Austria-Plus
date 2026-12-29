@@ -26,4 +26,4 @@ Detailed reference for `forecast_alignment.py`, alignment hooks in `weather.py`,
 - Ended hours only matter for today's daily high and low (`#156`). There the weight fades backwards from the end of the hour with the same time constant. That is an assumption: the forecast log supports the constant for lead times only. Full weight would move the midday high by the whole evening offset, zero weight would make the temperature jump at every full hour. The daily high can therefore still change slightly in the evening.
 - A measurement up to `ALIGNMENT_EDGE_TOLERANCE` before the first forecast step uses the edge value.
 - With alignment enabled, TAWES updates go through `_handle_secondary_update`; reference sensor changes push forecasts at most every `ALIGNMENT_PUSH_INTERVAL` minutes (trailing push via `async_call_later`).
-- `async_setup_entry` in `weather.py` stores the entities under `coordinators["_weather_entities"]` so `diagnostics.py` can expose `alignment_diagnostics()`.
+- `async_setup_entry` in `weather.py` stores the entities under `entry.runtime_data.weather_entities` so `diagnostics.py` can expose `alignment_diagnostics()`.

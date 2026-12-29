@@ -44,6 +44,27 @@
       },
       "rain_end": {
         "default": "mdi:weather-partly-rainy"
+      },
+      "wind_direction": {
+        "default": "mdi:compass-rose"
+      },
+      "wind_direction_location": {
+        "default": "mdi:compass-rose"
+      },
+      "snow_height": {
+        "default": "mdi:snowflake"
+      },
+      "no2": {
+        "default": "mdi:molecule"
+      },
+      "o3": {
+        "default": "mdi:sun-wireless"
+      },
+      "pm10": {
+        "default": "mdi:air-filter"
+      },
+      "pm25": {
+        "default": "mdi:air-filter"
       }
     },
     "binary_sensor": {

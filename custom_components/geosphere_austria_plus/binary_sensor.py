@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import ATTRIBUTION, CONF_NAME, DATA_RAIN_NOWCAST, DOMAIN
+from .const import ATTRIBUTION, CONF_NAME
 from .coordinator import GeoSphereRainNowcastCoordinator
+from .runtime import GeoSphereConfigEntry
 from .sensor import _make_device_info
 
 # Der Coordinator ruft zentral ab, die Entität pollt nicht selbst.
@@ -17,12 +17,11 @@ PARALLEL_UPDATES = 0
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: GeoSphereConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """„Regen erwartet“ registrieren, wenn der Regen-Nowcast eingeschaltet ist."""
-    coordinators = hass.data[DOMAIN][entry.entry_id]
-    coordinator = coordinators.get(DATA_RAIN_NOWCAST)
+    coordinator = entry.runtime_data.rain_nowcast
     if coordinator is None:
         return
     location_name = (
@@ -32,7 +31,7 @@ async def async_setup_entry(
     )
     entity = RainExpectedBinarySensor(coordinator, entry.entry_id, location_name)
     # Ohne diesen Eintrag entfernt das Aufräumen in __init__.py die Entität wieder
-    coordinators.setdefault("_active_unique_ids", set()).add(entity.unique_id)
+    entry.runtime_data.active_unique_ids.add(entity.unique_id)
     async_add_entities([entity])
 
 

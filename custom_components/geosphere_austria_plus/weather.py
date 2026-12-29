@@ -10,7 +10,6 @@ from astral import Observer
 from astral.sun import elevation as solar_elevation
 from homeassistant.components.weather import Forecast, WeatherEntity
 from homeassistant.components.weather.const import WeatherEntityFeature
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     UnitOfPressure,
     UnitOfSpeed,
@@ -48,10 +47,6 @@ from .const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     CONF_OPEN_METEO_FORECAST_DAYS,
-    DATA_CURRENT,
-    DATA_FORECASTS,
-    DATA_LOCATION_CURRENT,
-    DATA_OPEN_METEO_DAILY,
     DEFAULT_FORECAST_MODEL,
     FORECAST_MODEL_LABELS,
     NOWCAST_PT_FREEZING_RAIN,
@@ -69,6 +64,7 @@ from .forecast_alignment import (
     temperature_series,
 )
 from .precipitation_phase import phase_from_wet_bulb, wet_bulb_temperature
+from .runtime import GeoSphereConfigEntry
 from .wind import wind_direction_from_uv, wind_speed_from_uv
 from .coordinator import (
     GeoSphereCurrentCoordinator,
@@ -183,11 +179,11 @@ def _with_freezing_rain(condition: str | None, entry: dict[str, Any]) -> str | N
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: GeoSphereConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Eine Wetterentität pro gewähltem Modell registrieren."""
-    coordinators = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     entry_id = entry.entry_id
     location_name = (
         entry.options.get(CONF_NAME)
@@ -214,14 +210,6 @@ async def async_setup_entry(
     else:
         models = [entry.data.get(CONF_FORECAST_MODEL, DEFAULT_FORECAST_MODEL)]
 
-    current_coordinator: GeoSphereCurrentCoordinator | None = coordinators.get(DATA_CURRENT)
-    location_coordinator: GeoSphereLocationCurrentCoordinator | None = coordinators.get(
-        DATA_LOCATION_CURRENT
-    )
-    open_meteo_coordinator: GeoSphereOpenMeteoDailyCoordinator | None = coordinators.get(DATA_OPEN_METEO_DAILY)
-
-    all_forecast_coordinators: dict[str, GeoSphereForecastCoordinator] = coordinators[DATA_FORECASTS]
-
     open_meteo_forecast_days: int = int(
         entry.options.get(
             CONF_OPEN_METEO_FORECAST_DAYS,
@@ -240,29 +228,26 @@ async def async_setup_entry(
 
     entities = [
         GeoSphereWeatherEntity(
-            current_coordinator=current_coordinator,
-            forecast_coordinator=all_forecast_coordinators[model],
+            current_coordinator=data.current,
+            forecast_coordinator=data.forecasts[model],
             entry_id=entry_id,
             model=model,
             location_name=location_name,
             lon=lon,
             lat=lat,
-            all_forecast_coordinators=all_forecast_coordinators,
-            open_meteo_coordinator=open_meteo_coordinator,
+            all_forecast_coordinators=data.forecasts,
+            open_meteo_coordinator=data.open_meteo_daily,
             open_meteo_forecast_days=open_meteo_forecast_days,
             alignment_enabled=alignment_enabled,
             reference_sensor=reference_sensor,
-            location_coordinator=location_coordinator,
+            location_coordinator=data.location_current,
         )
         for model in models
     ]
-    # Für die Diagnose (Referenz und Versatz der Angleichung, #92)
-    coordinators["_weather_entities"] = entities
+    data.weather_entities = entities
 
     # Aktive unique_ids für spätere Cleanup-Logik registrieren
-    coordinators.setdefault("_active_unique_ids", set()).update(
-        e.unique_id for e in entities
-    )
+    data.active_unique_ids.update(e.unique_id for e in entities)
 
     async_add_entities(entities)
 

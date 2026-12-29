@@ -9,8 +9,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from custom_components.geosphere_austria_plus.const import (
-    DATA_CURRENT,
-    DATA_PRECIPITATION_TODAY,
     DOMAIN,
     PRECIPITATION_TODAY_RESET_DEADLINE,
 )
@@ -21,6 +19,7 @@ from custom_components.geosphere_austria_plus.sensor import (
     CurrentValueSensor,
     async_setup_entry,
 )
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData
 
 
 ENTRY_ID = "abc123entryid"
@@ -403,27 +402,21 @@ class TestPrecipitationTodaySensor:
 
         # Mit Coordinator
         hass = MagicMock()
-        hass.data = {
-            DOMAIN: {
-                ENTRY_ID: {
-                    DATA_CURRENT: MagicMock(),
-                    DATA_PRECIPITATION_TODAY: MagicMock(),
-                }
-            }
-        }
+        entry.runtime_data = GeoSphereRuntimeData(
+            current=MagicMock(), precipitation_today=MagicMock()
+        )
         added = []
         await async_setup_entry(hass, entry, added.extend)
         precip_sensors = [
             e for e in added if isinstance(e, GeoSpherePrecipitationTodaySensor)
         ]
         assert len(precip_sensors) == 1
-        assert precip_sensors[0].unique_id in hass.data[DOMAIN][ENTRY_ID]["_active_unique_ids"]
+        assert precip_sensors[0].unique_id in entry.runtime_data.active_unique_ids
 
         # Ohne Coordinator (keine TAWES-Station)
-        hass_no_station = MagicMock()
-        hass_no_station.data = {DOMAIN: {ENTRY_ID: {}}}
+        entry.runtime_data = GeoSphereRuntimeData()
         added_none = []
-        await async_setup_entry(hass_no_station, entry, added_none.extend)
+        await async_setup_entry(hass, entry, added_none.extend)
         assert added_none == []
 
     def test_value_stays_over_midnight_and_deadline_timer_requests_refresh(self):

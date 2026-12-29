@@ -29,7 +29,6 @@ from custom_components.geosphere_austria_plus.api import (
 )
 from custom_components.geosphere_austria_plus.const import (
     CONF_NAME,
-    DATA_CURRENT,
     DATA_LOCATION_CURRENT,
     DOMAIN,
     INCA_MAX_CACHE_AGE,
@@ -48,6 +47,7 @@ from custom_components.geosphere_austria_plus.sensor import (
     LocationAnalysisTimeSensor,
     async_setup_entry,
 )
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData
 
 LAT, LON = 48.2486, 16.3564
 NOW = datetime(2026, 12, 19, 12, 6, 37, tzinfo=timezone.utc)
@@ -540,7 +540,7 @@ class TestLocationSensors:
             ("humidity_location", "RF", PERCENTAGE, "humidity", None, True),
             ("dew_point_location", "TP", UnitOfTemperature.CELSIUS, "temperature", None, True),
             ("wind_speed_location", "FF", UnitOfSpeed.METERS_PER_SECOND, "wind_speed", None, True),
-            ("wind_direction_location", "DD", DEGREE, None, "mdi:compass-rose", True),
+            ("wind_direction_location", "DD", DEGREE, None, None, True),
             ("pressure_reduced_location", "PRED", UnitOfPressure.HPA, "pressure", None, True),
             (
                 "global_radiation_location", "GLOW",
@@ -627,31 +627,31 @@ class TestAnalysisTimeSensor:
 
 class TestPlatform:
     @staticmethod
-    async def _entities(coordinators):
+    async def _entities(runtime):
         hass = MagicMock()
-        hass.data = {DOMAIN: {ENTRY_ID: coordinators}}
         entry = MagicMock(entry_id=ENTRY_ID, options={}, data={CONF_NAME: "Wien"})
+        entry.runtime_data = runtime
         added = []
         await async_setup_entry(hass, entry, added.extend)
         return {e.unique_id.removeprefix(f"geosphere_plus_{ENTRY_ID}_"): e for e in added}
 
     async def test_no_entities_without_the_coordinator(self):
-        assert await self._entities({}) == {}
+        assert await self._entities(GeoSphereRuntimeData()) == {}
 
     async def test_station_and_location_keep_their_own_values(self):
         location = _make_coordinator()
         location.data = await _run(location, _reading(H11))
         station = MagicMock(data={"TL": 3.5}, last_update_success=True)
-        coordinators = {DATA_CURRENT: station, DATA_LOCATION_CURRENT: location}
+        runtime = GeoSphereRuntimeData(current=station, location_current=location)
 
-        entities = await self._entities(coordinators)
+        entities = await self._entities(runtime)
 
         assert len(entities) == len(SENSORS) + 8
         assert entities["temperature"].native_value == 3.5
         assert entities["temperature_location"].native_value == 11.0
         assert not entities["humidity"].available and entities["humidity_location"].available
         assert entities["analysis_time_location"].native_value == H11
-        assert coordinators["_active_unique_ids"] == {e.unique_id for e in entities.values()}
+        assert runtime.active_unique_ids == {e.unique_id for e in entities.values()}
 
 
 # ---------------------------------------------------------------------------
@@ -662,8 +662,8 @@ class TestDiagnostics:
     @staticmethod
     async def _snapshot(coord):
         hass = MagicMock()
-        hass.data = {DOMAIN: {ENTRY_ID: {DATA_LOCATION_CURRENT: coord}}}
         entry = MagicMock(entry_id=ENTRY_ID, data={}, options={})
+        entry.runtime_data = GeoSphereRuntimeData(location_current=coord)
         with patch("homeassistant.util.dt.utcnow", return_value=NOW):
             result = await async_get_config_entry_diagnostics(hass, entry)
         return result["coordinators"][DATA_LOCATION_CURRENT]
