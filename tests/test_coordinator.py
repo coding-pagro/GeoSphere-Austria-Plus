@@ -491,7 +491,7 @@ class TestOpenMeteoCoordinatorErrorPaths:
     @pytest.mark.asyncio
     async def test_an_outage_is_logged_once_with_its_end(self, caplog):
         """Sonst schreibt jeder Wiederholungsversuch eine Warnung ins Log."""
-        caplog.set_level(logging.INFO, logger="custom_components.geosphere_austria_plus")
+        caplog.set_level(logging.DEBUG, logger="custom_components.geosphere_austria_plus")
         coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
         coord._session = MagicMock()
         coord._last_good_data = [{"datetime": "2026-11-28"}]
@@ -509,7 +509,7 @@ class TestOpenMeteoCoordinatorErrorPaths:
                 fetch.side_effect = TimeoutError()
                 for _ in range(3):
                     await coord._async_update_data()
-                assert levels() == ["WARNING"]
+                assert levels() == ["WARNING", "DEBUG", "DEBUG"]
                 fetch.side_effect = None
                 fetch.return_value = [{"datetime": "2026-11-29"}]
                 await coord._async_update_data()
@@ -517,6 +517,34 @@ class TestOpenMeteoCoordinatorErrorPaths:
                 assert levels() == ["INFO"]
                 await coord._async_update_data()
                 assert levels() == []
+
+    @pytest.mark.parametrize("end", ["expired", "dropped", "stopped"])
+    @pytest.mark.asyncio
+    async def test_no_own_message_after_the_cache_or_unload(self, caplog, end):
+        """Ohne Cache meldet Home Assistant die Rückkehr, nach dem Entladen niemand."""
+        caplog.set_level(logging.INFO, logger="custom_components.geosphere_austria_plus")
+        coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
+        coord._session = MagicMock()
+        coord._last_good_data = [{"datetime": "2026-11-28"}]
+        fetch = AsyncMock(side_effect=TimeoutError())
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily", fetch
+        ):
+            await coord._async_update_data()
+            if end == "stopped":
+                coord.stop_retries()
+            else:
+                if end == "expired":
+                    _age_cache(coord, OPEN_METEO_MAX_CACHE_AGE + 1)
+                else:
+                    coord._last_good_data = None
+                with pytest.raises(_UpdateFailed):
+                    await coord._async_update_data()
+            fetch.side_effect = None
+            fetch.return_value = [{"datetime": "2026-11-29"}]
+            await coord._async_update_data()
+        assert "nicht erreichbar" in caplog.text
+        assert "wieder erreichbar" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_timeout_is_named_when_the_cache_expired(self, caplog):

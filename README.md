@@ -210,7 +210,7 @@ GeoSphere warnt bis zu vier Tage voraus. Drei Sensoren zeigen deshalb die höchs
 | Warnstufe | beide gemeinsam | Überblick, bestehende Automationen |
 
 - **In Automationen** gilt die Zahl dahinter: 0 = keine, 1 = gelb, 2 = orange, 3 = rot. „Ab Orange“ ist ein numerischer Auslöser mit „über 1“.
-- **In Vorlagen** muss der Zustand erst in eine Zahl umgewandelt werden: `{{ states('sensor.geosphere_current_warning_level') | int(0) > 1 }}`. Ein nicht verfügbarer Sensor zählt dabei als 0, also wie „Keine Warnung“.
+- **In Vorlagen** muss der Zustand erst in eine Zahl umgewandelt werden: `{{ states('sensor.geosphere_current_warning_level') | int(0) > 1 }}`. Ein nicht verfügbarer Sensor zählt dabei als 0, also wie „Keine Warnung“. Ob der Sensor überhaupt einen Wert hat, prüft `{{ has_value('sensor.geosphere_current_warning_level') }}`.
 - **Attribute:** Jeder Sensor listet seine Warnungen mit Typ, Stufe, Zeitraum, Text, Auswirkungen (`effects`), Empfehlungen (`recommendations`) und der Begründung der Meteorologen (`reason`) auf. Texte, die GeoSphere nicht liefert, fehlen. Die Liste zeigt nur den aktuellen Stand und wird nicht im Verlauf gespeichert.
 - **Sprache:** Die Texte kommen auf Deutsch, wenn Home Assistant auf Deutsch eingestellt ist, sonst auf Englisch. Die englischen sind kürzer und können ohne Empfehlungen und Begründung kommen. `type` und `level_name` bleiben immer deutsch, damit Automationen in jeder Sprache gleich funktionieren.
 - **Genauer Wechsel:** Die Sensoren schalten zum Beginn und zum Ende einer Warnung um, nicht erst beim nächsten Abruf. Das gilt auch, wenn die Warnungs-API kurz ausfällt.

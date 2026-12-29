@@ -116,7 +116,8 @@ class TestGetWarnings:
         """Bis v3.5.0b2 kam jede echte Warnung als Stufe 0 ohne Typ und Text an."""
         payload = {"properties": {"warnings": _REAL_WARNINGS}}
         session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
-        warnings = await GeoSphereApi(session).get_warnings(47.63, 15.83)
+        warnings = await GeoSphereApi(session).get_warnings(47.63, 15.83, "en")
+        assert "lang=en" in session.get.call_args.args[0]
 
         sensor = _make_sensor(warnings)
         sensor.coordinator.evaluation_time = 1798500000  # während der Warnung
@@ -540,14 +541,52 @@ class TestCurrentAndUpcomingWarnings:
         ]
         assert all(s._attr_device_info == sensors[0]._attr_device_info for s in sensors)
 
-    async def test_missing_level_counts_as_zero(self):
-        """`null` ergäbe sonst einen TypeError in jedem Sensor."""
-        payload = {"properties": {"warnings": [{
-            "warnid": 1, "warntypid": 1, "warnstufeid": None,
-            "rawinfo": {"start": str(_BEGIN_TS), "end": str(_END_TS)}, "text": "x",
-        }]}}
-        session = MagicMock()
-        session.get = MagicMock(return_value=_make_mock_response(payload))
-        warnings = await GeoSphereApi(session).get_warnings(48.2, 16.4)
-        assert warnings[0]["level"] == 0
-        assert [s.native_value for s in self._sensors(*warnings)] == [0, 0, 0]
+
+class TestUnreadableWarnings:
+    """Meldet GeoSphere eine Warnung, darf Plus nie „Keine Warnung“ zeigen."""
+
+    LEVELS = (None, "", False, 0, -1, 0.9, "gelb")
+
+    @staticmethod
+    def _warning(level, **fields):
+        return {"type": "Warning", "properties": {**_SAMPLE_WARNING, "warnstufeid": level, **fields}}
+
+    @staticmethod
+    async def _refresh(coordinator, *warnings):
+        payload = {"properties": {"warnings": list(warnings)}}
+        session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
+        coordinator._api._session = session
+        await coordinator.async_refresh()
+
+    @pytest.fixture
+    def coordinator(self):
+        return GeoSphereWarningsCoordinator(MagicMock(), 48.2, 16.4)
+
+    @pytest.mark.parametrize("level", LEVELS)
+    @pytest.mark.parametrize("cached", [[], [{"start": "1", "end": "2"}]])
+    async def test_no_all_clear_from_the_cache(self, coordinator, level, cached):
+        """Leer oder nur mit abgelaufenen Warnungen."""
+        await self._refresh(coordinator, *(self._warning(2, rawinfo=raw) for raw in cached))
+        assert coordinator.last_update_success is True
+        await self._refresh(coordinator, self._warning(level))
+        assert coordinator.last_update_success is False
+        await self._refresh(coordinator)
+        assert (coordinator.last_update_success, coordinator.data) == (True, [])
+
+    async def test_known_warnings_bridge_the_error(self, coordinator):
+        await self._refresh(coordinator, self._warning(2, rawinfo={"start": "1", "end": "4000000000"}))
+        await self._refresh(coordinator, self._warning(None))
+        assert coordinator.last_update_success is True
+        assert [w["level"] for w in coordinator.data] == [2]
+
+    @pytest.mark.parametrize("broken", [None, "x", {}, {"properties": None}])
+    async def test_readable_warnings_survive(self, coordinator, broken, caplog):
+        for _ in range(2):
+            await self._refresh(coordinator, broken, self._warning(3))
+            assert [w["level"] for w in coordinator.data] == [3]
+        logged = [r.levelname for r in caplog.records if "nicht lesbar" in r.message]
+        assert logged == ["WARNING"]  # nicht bei jedem Abruf
+
+    async def test_missing_times_keep_the_warning(self, coordinator):
+        await self._refresh(coordinator, self._warning(3, rawinfo=None))
+        assert [(w["level"], w["begin"], w["end"]) for w in coordinator.data] == [(3, None, None)]

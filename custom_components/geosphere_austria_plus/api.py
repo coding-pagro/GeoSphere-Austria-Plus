@@ -105,6 +105,30 @@ def _warning_time(value: Any) -> int | None:
     return moment
 
 
+def _parse_warning(item: Any) -> dict[str, Any]:
+    """Warnung normalisieren; wirft, wenn Stufe oder Zeiten nicht lesbar sind."""
+    # Die Felder stehen unter properties. Die API-Beschreibung nennt sie direkt in
+    # der Warnung, deshalb gilt auch diese Form.
+    w = item.get("properties", item)
+    level = int(w["warnstufeid"])
+    if level < 1:
+        # Stufe 0 hieße bei den Sensoren „Keine Warnung“.
+        raise ValueError(f"unbekannte Warnstufe {level}")
+    raw = w.get("rawinfo") or {}
+    return {
+        "id": w.get("warnid"),
+        "type_id": w.get("warntypid"),
+        "level": level,
+        "begin": _warning_time(raw.get("start")),
+        "end": _warning_time(raw.get("end")),
+        # Texte können null sein, auf Englisch etwa die Empfehlungen.
+        "text": w.get("text"),
+        "effects": w.get("auswirkungen"),
+        "recommendations": w.get("empfehlungen"),
+        "reason": w.get("meteotext"),
+    }
+
+
 def _pollutant_series(values: Any) -> list[float | None]:
     """Stundenwerte eines Schadstoffs; einzelne dürfen fehlen."""
     if not isinstance(values, list) or not all(
@@ -133,6 +157,10 @@ class GeoSphereApiError(Exception):
 
 class GeoSphereOutOfDomainError(GeoSphereApiError):
     """Der angefragte Punkt liegt außerhalb des Datensatzes."""
+
+
+class GeoSphereUnreadableWarningError(GeoSphereApiError):
+    """GeoSphere meldet Warnungen, aber keine davon ist lesbar."""
 
 
 def _check_inca_bounds(detail: Any) -> None:
@@ -254,6 +282,7 @@ class GeoSphereApi:
 
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self._session = session
+        self._unreadable_logged = False
 
     # ------------------------------------------------------------------
     # Stationsliste
@@ -1007,32 +1036,32 @@ class GeoSphereApi:
                 resp.raise_for_status()
                 # content_type=None: API liefert teils abweichende MIME-Types
                 data = await resp.json(content_type=None)
-            raw_warnings = data.get("properties", {}).get("warnings", [])
-            result: list[dict[str, Any]] = []
-            for item in raw_warnings:
-                # Die Felder stehen unter properties. Die API-Beschreibung nennt sie
-                # direkt in der Warnung, deshalb gilt auch diese Form.
-                w = item.get("properties", item)
-                raw = w.get("rawinfo", {})
-                result.append({
-                    "id": w.get("warnid"),
-                    "type_id": w.get("warntypid"),
-                    # Ohne Feld ein Fehler: Eine Warnung in unbekannter Form darf nicht
-                    # als „Keine Warnung“ erscheinen.
-                    "level": int(w["warnstufeid"] or 0),
-                    "begin": _warning_time(raw.get("start")),
-                    "end": _warning_time(raw.get("end")),
-                    # Texte können null sein, auf Englisch etwa die Empfehlungen.
-                    "text": w.get("text"),
-                    "effects": w.get("auswirkungen"),
-                    "recommendations": w.get("empfehlungen"),
-                    "reason": w.get("meteotext"),
-                })
-            return result
+            raw_warnings = data["properties"]["warnings"]
+            if not isinstance(raw_warnings, list):
+                raise TypeError("Warnungen sind keine Liste")
         except RESPONSE_ERRORS as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der Warnungen: {describe_error(err)}"
             ) from None
+
+        result: list[dict[str, Any]] = []
+        unreadable: str | None = None
+        for item in raw_warnings:
+            try:
+                result.append(_parse_warning(item))
+            except RESPONSE_ERRORS as err:
+                unreadable = describe_error(err)
+        if unreadable is None:
+            self._unreadable_logged = False
+        elif not result:
+            raise GeoSphereUnreadableWarningError(
+                f"Fehler beim Abrufen der Warnungen: nicht lesbar: {unreadable}"
+            )
+        else:
+            log = _LOGGER.debug if self._unreadable_logged else _LOGGER.warning
+            self._unreadable_logged = True
+            log("Einzelne Wetterwarnungen sind nicht lesbar und fehlen: %s", unreadable)
+        return result
 
     # ------------------------------------------------------------------
     # Schadstoffvorhersage (chem-v2-1h-3km)
