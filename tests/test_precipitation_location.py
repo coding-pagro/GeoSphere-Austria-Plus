@@ -47,6 +47,7 @@ from custom_components.geosphere_austria_plus.sensor import (
     GeoSpherePrecipitationTodaySensor,
     async_setup_entry,
 )
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData
 
 VIENNA = ZoneInfo("Europe/Vienna")
 ENTRY_ID = "abc123entryid"
@@ -983,8 +984,8 @@ class TestPrecipitationLocationSensor:
     @staticmethod
     def _platform_setup(coordinators):
         hass = MagicMock()
-        hass.data = {DOMAIN: {ENTRY_ID: coordinators}}
         entry = MagicMock()
+        entry.runtime_data = GeoSphereRuntimeData(**coordinators)
         entry.entry_id = ENTRY_ID
         entry.options = {}
         entry.data = {CONF_NAME: "Wien"}
@@ -1002,7 +1003,7 @@ class TestPrecipitationLocationSensor:
             GeoSpherePrecipitationLocationSensor,
             GeoSpherePrecipitationLocationTotalSensor,
         ]
-        assert coordinators["_active_unique_ids"] == {
+        assert entry.runtime_data.active_unique_ids == {
             f"geosphere_plus_{ENTRY_ID}_precipitation_today_location",
             f"geosphere_plus_{ENTRY_ID}_precipitation_total_location",
         }

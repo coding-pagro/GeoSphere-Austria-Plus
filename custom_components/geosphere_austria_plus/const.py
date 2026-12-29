@@ -23,14 +23,13 @@ DEFAULT_ENABLE_RAIN_NOWCAST = False
 CONF_FORECAST_ALIGNMENT = "forecast_alignment"
 CONF_REFERENCE_SENSOR = "reference_sensor"
 
-# Keys für hass.data
+# Feldnamen in GeoSphereRuntimeData und Schlüssel der Diagnose
 DATA_CURRENT = "current"
 DATA_PRECIPITATION_TODAY = "precipitation_today"
 DATA_PRECIPITATION_LOCATION = "precipitation_today_location"
 DATA_LOCATION_CURRENT = "location_current"
 DATA_RAIN_NOWCAST = "rain_nowcast"
 DATA_FORECASTS = "forecasts"
-DATA_FORECAST_HISTORY = "forecast_history"
 DATA_WARNINGS = "warnings"
 DATA_AIR_QUALITY = "air_quality"
 

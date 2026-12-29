@@ -18,7 +18,6 @@ from custom_components.geosphere_austria_plus.const import (
     DATA_CURRENT,
     DATA_FORECASTS,
     DATA_LOCATION_CURRENT,
-    DOMAIN,
     INCA_MAX_CACHE_AGE,
 )
 from custom_components.geosphere_austria_plus.coordinator import (
@@ -28,6 +27,7 @@ from custom_components.geosphere_austria_plus.weather import (
     GeoSphereWeatherEntity,
     async_setup_entry,
 )
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData
 
 NWP, ENSEMBLE, NOWCAST = "nwp-v2-1h-1km", "ensemble-v2-1h-1km", "nowcast-v1-15min-1km"
 MODELS = [NWP, ENSEMBLE, NOWCAST]
@@ -311,10 +311,10 @@ class TestSetup:
             model: _coord([_step(model, 0)]) for model in MODELS
         }
         hass = MagicMock()
-        hass.data = {DOMAIN: {"e": coordinators}}
         entry = MagicMock(entry_id="e", title="Wien", options={}, data={
             CONF_LATITUDE: 48.2, CONF_LONGITUDE: 16.37, CONF_FORECAST_MODELS: MODELS,
         })
+        entry.runtime_data = GeoSphereRuntimeData(**coordinators)
         add_entities = MagicMock()
         await async_setup_entry(hass, entry, add_entities)
         return add_entities.call_args[0][0]

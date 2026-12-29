@@ -35,6 +35,7 @@ from custom_components.geosphere_austria_plus.const import (  # noqa: E402
 from custom_components.geosphere_austria_plus.diagnostics import (  # noqa: E402
     async_get_config_entry_diagnostics,
 )
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData  # noqa: E402
 
 
 def _make_coordinator_stub(name: str, data, last_success: bool = True, retry_step: int = 0):
@@ -60,10 +61,18 @@ def _make_entry(data=None, options=None):
     return entry
 
 
-def _make_hass(coordinators: dict) -> MagicMock:
-    hass = MagicMock()
-    hass.data = {DOMAIN: {"test_entry_id": coordinators}}
-    return hass
+async def _diagnose(entry, coordinators=None):
+    entry.runtime_data = GeoSphereRuntimeData(**(coordinators or {}))
+    return await async_get_config_entry_diagnostics(MagicMock(), entry)
+
+
+async def test_entry_that_is_not_loaded_has_no_coordinators():
+    """Home Assistant legt runtime_data erst beim Einrichten an und löscht es beim Entladen."""
+    entry = _make_entry()
+    del entry.runtime_data
+    result = await async_get_config_entry_diagnostics(MagicMock(), entry)
+    assert result["coordinators"] == {}
+    assert result["forecast_alignment"] == {}
 
 
 class TestDiagnosticsRedaction:
@@ -75,9 +84,8 @@ class TestDiagnosticsRedaction:
             CONF_LONGITUDE: 16.37891,
             CONF_STATION_ID: "11035",
         })
-        hass = _make_hass({})
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry)
 
         assert result["config_entry"]["data"][CONF_LATITUDE] == 48.21
         assert result["config_entry"]["data"][CONF_LONGITUDE] == 16.38
@@ -90,9 +98,8 @@ class TestDiagnosticsRedaction:
             CONF_LONGITUDE: 16.37,
             CONF_STATION_ID: "11035",
         })
-        hass = _make_hass({})
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry)
 
         assert result["config_entry"]["data"][CONF_STATION_ID] == "**REDACTED**"
 
@@ -102,9 +109,8 @@ class TestDiagnosticsRedaction:
             data={},
             options={CONF_LATITUDE: 48.99999, CONF_LONGITUDE: 16.99999},
         )
-        hass = _make_hass({})
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry)
 
         assert result["config_entry"]["options"][CONF_LATITUDE] == 49.0
         assert result["config_entry"]["options"][CONF_LONGITUDE] == 17.0
@@ -115,9 +121,8 @@ class TestDiagnosticsCoordinatorSnapshot:
     async def test_current_coordinator_snapshot(self):
         entry = _make_entry(data={CONF_LATITUDE: 48.21, CONF_LONGITUDE: 16.37})
         coord = _make_coordinator_stub("current", {"TL": 20.0, "RF": 50})
-        hass = _make_hass({DATA_CURRENT: coord})
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry, {DATA_CURRENT: coord})
 
         snap = result["coordinators"][DATA_CURRENT]
         assert snap["last_update_success"] is True
@@ -137,9 +142,8 @@ class TestDiagnosticsCoordinatorSnapshot:
                 "nowcast-v1-15min-1km": _make_coordinator_stub("nc", [{"t2m": 14}]),
             },
         }
-        hass = _make_hass(coords)
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry, coords)
 
         forecasts = result["coordinators"][DATA_FORECASTS]
         assert set(forecasts.keys()) == {"nwp-v2-1h-1km", "nowcast-v1-15min-1km"}
@@ -153,9 +157,8 @@ class TestDiagnosticsCoordinatorSnapshot:
         entry = _make_entry(data={CONF_LATITUDE: 48.21, CONF_LONGITUDE: 16.37})
         sensitive = {"_lat": 48.21345, "_lon": 16.37891, "TL": 20.0}
         coord = _make_coordinator_stub("current", sensitive)
-        hass = _make_hass({DATA_CURRENT: coord})
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry, {DATA_CURRENT: coord})
 
         # Werte (48.21345, 16.37891, 20.0) dürfen nirgendwo auftauchen
         flat = str(result)
@@ -169,9 +172,8 @@ class TestDiagnosticsCoordinatorSnapshot:
     async def test_missing_coordinators_not_in_output(self):
         """Optionale Coordinatoren erscheinen nur, wenn sie konfiguriert sind."""
         entry = _make_entry(data={CONF_LATITUDE: 48.21, CONF_LONGITUDE: 16.37})
-        hass = _make_hass({})  # nichts konfiguriert
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry)
 
         assert DATA_CURRENT not in result["coordinators"]
         assert DATA_PRECIPITATION_TODAY not in result["coordinators"]
@@ -185,9 +187,8 @@ class TestDiagnosticsCoordinatorSnapshot:
             "precipitation_today",
             {"value": 4.2, "day_start": "2026-12-07T00:00:00+01:00", "available": True, "last_valid_ts": None},
         )
-        hass = _make_hass({DATA_PRECIPITATION_TODAY: coord})
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry, {DATA_PRECIPITATION_TODAY: coord})
 
         snap = result["coordinators"][DATA_PRECIPITATION_TODAY]
         assert snap["data_present"] is True
@@ -201,9 +202,8 @@ class TestDiagnosticsCoordinatorSnapshot:
             "precipitation_location",
             {"value": 4.2, "day_start": "2026-12-07T00:00:00+01:00", "available": True, "last_valid_ts": None},
         )
-        hass = _make_hass({"precipitation_today_location": coord})
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry, {"precipitation_today_location": coord})
 
         snap = result["coordinators"]["precipitation_today_location"]
         assert snap["data_present"] is True
@@ -217,9 +217,8 @@ class TestDiagnosticsCoordinatorSnapshot:
         coord.data_age = timedelta(minutes=25, seconds=3)
         coord._max_cache_age = timedelta(minutes=60)
         coord._serving_cache = True
-        hass = _make_hass({DATA_CURRENT: coord})
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry, {DATA_CURRENT: coord})
 
         snap = result["coordinators"][DATA_CURRENT]
         assert snap["data_age_seconds"] == 1503
@@ -232,9 +231,8 @@ class TestDiagnosticsCoordinatorSnapshot:
         coord = _make_coordinator_stub("current", None)
         coord.data_age = None
         coord._serving_cache = False
-        hass = _make_hass({DATA_CURRENT: coord})
 
-        result = await async_get_config_entry_diagnostics(hass, entry)
+        result = await _diagnose(entry, {DATA_CURRENT: coord})
 
         snap = result["coordinators"][DATA_CURRENT]
         assert snap["data_age_seconds"] is None
@@ -278,7 +276,7 @@ class TestCoordinatorNames:
             "custom_components.geosphere_austria_plus.diagnostics.async_redact_data",
             side_effect=lambda data, keys: {k: "**" if k in keys else v for k, v in data.items()},
         ):
-            result = await async_get_config_entry_diagnostics(_make_hass(coordinators), entry)
+            result = await _diagnose(entry, coordinators)
 
         shown = result["coordinators"]
         assert {key: shown[key]["name"] for key in names} == {
@@ -291,9 +289,7 @@ class TestCoordinatorNames:
 
     async def test_other_coordinators_get_no_analysis_fields(self):
         coord = _make_coordinator_stub("current", {"TL": 20.0})
-        result = await async_get_config_entry_diagnostics(
-            _make_hass({DATA_CURRENT: coord}), _make_entry()
-        )
+        result = await _diagnose(_make_entry(), {DATA_CURRENT: coord})
         snapshot = result["coordinators"][DATA_CURRENT]
         assert snapshot["name"] == "current"
         assert not {

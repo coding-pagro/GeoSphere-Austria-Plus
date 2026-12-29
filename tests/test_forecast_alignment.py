@@ -24,7 +24,6 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_NAME,
     CONF_REFERENCE_SENSOR,
     CONF_STATION_ID,
-    DOMAIN,
     FORECAST_MAX_CACHE_AGE,
     NOWCAST_MAX_CACHE_AGE,
 )
@@ -43,6 +42,7 @@ from custom_components.geosphere_austria_plus.forecast_alignment import (
     temperature_series,
 )
 from custom_components.geosphere_austria_plus.weather import GeoSphereWeatherEntity
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData
 
 T0 = datetime(2026, 12, 5, 6, 0, tzinfo=timezone.utc)
 _SENSOR = "sensor.aussen"
@@ -959,10 +959,9 @@ class TestSetupEntryPassesOptions:
     @pytest.mark.asyncio
     async def test_entities_receive_alignment_settings(self):
         fc = _coord([])
-        coordinators = {"forecasts": {"nwp-v2-1h-1km": fc}}
         hass = MagicMock()
-        hass.data = {DOMAIN: {"e": coordinators}}
         entry = MagicMock()
+        entry.runtime_data = GeoSphereRuntimeData(forecasts={"nwp-v2-1h-1km": fc})
         entry.entry_id = "e"
         entry.title = "Zuhause"
         entry.data = {CONF_FORECAST_MODELS: ["nwp-v2-1h-1km"]}
@@ -971,7 +970,7 @@ class TestSetupEntryPassesOptions:
         await weather_module.async_setup_entry(hass, entry, added.extend)
         assert added[0]._alignment_enabled is True
         assert added[0]._reference_sensor == _SENSOR
-        assert coordinators["_weather_entities"] == added
+        assert entry.runtime_data.weather_entities == added
 
 
 # ---------------------------------------------------------------------------
@@ -1025,8 +1024,8 @@ class TestDiagnostics:
         start = _now_hour() - timedelta(hours=1)
         ent = _entity(_hourly(start, [-8.0] * 30), sensor_state=_sensor_state(-1.0))
         hass = MagicMock()
-        hass.data = {DOMAIN: {"e": {"forecasts": {}, "_weather_entities": [ent]}}}
         entry = MagicMock()
+        entry.runtime_data = GeoSphereRuntimeData(weather_entities=[ent])
         entry.entry_id = "e"
         entry.data, entry.options = {}, {}
         with patch(

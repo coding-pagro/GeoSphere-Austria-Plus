@@ -13,7 +13,6 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     DEGREE,
     PERCENTAGE,
@@ -37,13 +36,6 @@ from .const import (
     ATTRIBUTION,
     DOMAIN,
     CONF_NAME,
-    DATA_CURRENT,
-    DATA_LOCATION_CURRENT,
-    DATA_PRECIPITATION_LOCATION,
-    DATA_PRECIPITATION_TODAY,
-    DATA_RAIN_NOWCAST,
-    DATA_WARNINGS,
-    DATA_AIR_QUALITY,
     WARNING_TYPES,
     WARNING_LEVELS,
     AQI_BREAKPOINTS,
@@ -60,6 +52,7 @@ from .coordinator import (
 )
 from .precipitation_total import PrecipitationTotal
 from .rain_nowcast import RainOutlook
+from .runtime import GeoSphereConfigEntry
 
 def _micrograms_per_cubic_meter() -> str:
     """Einheit µg/m³ passend zur laufenden Home-Assistant-Version liefern.
@@ -134,7 +127,6 @@ SENSORS: tuple[CurrentValueSensorDescription, ...] = (
         native_unit_of_measurement=DEGREE,
         # Als Winkel gemittelt: 350° und 10° ergeben 0°, nicht 180°.
         state_class=SensorStateClass.MEASUREMENT_ANGLE,
-        icon="mdi:compass-rose",
     ),
     CurrentValueSensorDescription(
         key="wind_speed",         translation_key="wind_speed",
@@ -188,7 +180,6 @@ SENSORS: tuple[CurrentValueSensorDescription, ...] = (
         param="SCHNEE",
         native_unit_of_measurement=UnitOfLength.CENTIMETERS,
         state_class=SensorStateClass.MEASUREMENT,
-        icon="mdi:snowflake",
         # Saisonaler Sensor — User in Bergregionen aktivieren ihn manuell.
         entity_registry_enabled_default=False,
     ),
@@ -254,7 +245,6 @@ AIR_QUALITY_SENSORS: tuple[AirQualitySensorDescription, ...] = (
         native_unit_of_measurement=_MICROGRAMS_PER_CUBIC_METER,
         device_class=SensorDeviceClass.NITROGEN_DIOXIDE,
         state_class=SensorStateClass.MEASUREMENT,
-        icon="mdi:molecule",
     ),
     AirQualitySensorDescription(
         key="o3",             translation_key="o3",
@@ -262,7 +252,6 @@ AIR_QUALITY_SENSORS: tuple[AirQualitySensorDescription, ...] = (
         native_unit_of_measurement=_MICROGRAMS_PER_CUBIC_METER,
         device_class=SensorDeviceClass.OZONE,
         state_class=SensorStateClass.MEASUREMENT,
-        icon="mdi:sun-wireless",
     ),
     AirQualitySensorDescription(
         key="pm10",           translation_key="pm10",
@@ -270,7 +259,6 @@ AIR_QUALITY_SENSORS: tuple[AirQualitySensorDescription, ...] = (
         native_unit_of_measurement=_MICROGRAMS_PER_CUBIC_METER,
         device_class=SensorDeviceClass.PM10,
         state_class=SensorStateClass.MEASUREMENT,
-        icon="mdi:air-filter",
     ),
     AirQualitySensorDescription(
         key="pm25",           translation_key="pm25",
@@ -278,7 +266,6 @@ AIR_QUALITY_SENSORS: tuple[AirQualitySensorDescription, ...] = (
         native_unit_of_measurement=_MICROGRAMS_PER_CUBIC_METER,
         device_class=SensorDeviceClass.PM25,
         state_class=SensorStateClass.MEASUREMENT,
-        icon="mdi:air-filter",
     ),
 )
 
@@ -335,11 +322,11 @@ def _compute_aqi_level(value: float, param: str) -> int:
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: GeoSphereConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Sensoren aller eingerichteten Quellen registrieren."""
-    coordinators = hass.data[DOMAIN][entry.entry_id]
+    data = entry.runtime_data
     entry_id = entry.entry_id
     location_name = (
         entry.options.get(CONF_NAME)
@@ -350,14 +337,14 @@ async def async_setup_entry(
     entities: list[SensorEntity] = []
 
     # TAWES-Sensoren nur wenn Station konfiguriert und erreichbar
-    current_coordinator = coordinators.get(DATA_CURRENT)
+    current_coordinator = data.current
     if current_coordinator is not None:
         entities += [
             CurrentValueSensor(current_coordinator, description, entry_id, location_name)
             for description in SENSORS
         ]
 
-    location_coordinator = coordinators.get(DATA_LOCATION_CURRENT)
+    location_coordinator = data.location_current
     if location_coordinator is not None:
         entities += [
             CurrentValueSensor(location_coordinator, description, entry_id, location_name)
@@ -367,7 +354,7 @@ async def async_setup_entry(
             LocationAnalysisTimeSensor(location_coordinator, entry_id, location_name)
         )
 
-    precip_today_coordinator = coordinators.get(DATA_PRECIPITATION_TODAY)
+    precip_today_coordinator = data.precipitation_today
     if precip_today_coordinator is not None:
         entities += [
             GeoSpherePrecipitationTodaySensor(
@@ -378,7 +365,7 @@ async def async_setup_entry(
             ),
         ]
 
-    precip_location_coordinator = coordinators.get(DATA_PRECIPITATION_LOCATION)
+    precip_location_coordinator = data.precipitation_today_location
     if precip_location_coordinator is not None:
         entities += [
             GeoSpherePrecipitationLocationSensor(
@@ -389,14 +376,14 @@ async def async_setup_entry(
             ),
         ]
 
-    rain_coordinator = coordinators.get(DATA_RAIN_NOWCAST)
+    rain_coordinator = data.rain_nowcast
     if rain_coordinator is not None:
         entities += [
             RainNowcastSensor(rain_coordinator, description, entry_id, location_name)
             for description in RAIN_NOWCAST_SENSORS
         ]
 
-    warnings_coordinator = coordinators.get(DATA_WARNINGS)
+    warnings_coordinator = data.warnings
     if warnings_coordinator is not None:
         entities += [
             GeoSphereWarningSensor(warnings_coordinator, entry_id, location_name),
@@ -404,7 +391,7 @@ async def async_setup_entry(
             GeoSphereUpcomingWarningSensor(warnings_coordinator, entry_id, location_name),
         ]
 
-    aq_coordinator = coordinators.get(DATA_AIR_QUALITY)
+    aq_coordinator = data.air_quality
     if aq_coordinator is not None:
         for description in AIR_QUALITY_SENSORS:
             entities.append(
@@ -415,9 +402,7 @@ async def async_setup_entry(
         )
 
     # Aktive unique_ids für spätere Cleanup-Logik registrieren
-    coordinators.setdefault("_active_unique_ids", set()).update(
-        e.unique_id for e in entities
-    )
+    data.active_unique_ids.update(e.unique_id for e in entities)
 
     async_add_entities(entities)
 

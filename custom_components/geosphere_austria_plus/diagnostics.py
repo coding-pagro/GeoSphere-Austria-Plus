@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
@@ -21,9 +20,9 @@ from .const import (
     DATA_PRECIPITATION_TODAY,
     DATA_RAIN_NOWCAST,
     DATA_WARNINGS,
-    DOMAIN,
 )
 from .coordinator import rounded_location
+from .runtime import GeoSphereConfigEntry, GeoSphereRuntimeData
 
 # Vollredaktion für Felder, die nicht für Diagnose nötig sind.
 TO_REDACT = {"station_id"}
@@ -104,10 +103,10 @@ def _coordinator_snapshot(coord: Any) -> dict[str, Any]:
     return snapshot
 
 
-def _alignment_snapshot(coordinators: dict[str, Any]) -> dict[str, Any]:
+def _alignment_snapshot(data: GeoSphereRuntimeData) -> dict[str, Any]:
     """Referenz, Versatz, Messzeitpunkt und Modellwert je Wetterentität."""
     result: dict[str, Any] = {}
-    for entity in coordinators.get("_weather_entities", []):
+    for entity in data.weather_entities:
         getter = getattr(entity, "alignment_diagnostics", None)
         if callable(getter):
             result[getattr(entity, "_model", "?")] = getter()
@@ -115,7 +114,7 @@ def _alignment_snapshot(coordinators: dict[str, Any]) -> dict[str, Any]:
 
 
 async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: ConfigEntry
+    hass: HomeAssistant, entry: GeoSphereConfigEntry
 ) -> dict[str, Any]:
     """Diagnose-Daten für einen Config-Entry liefern.
 
@@ -123,18 +122,17 @@ async def async_get_config_entry_diagnostics(
     aber **keine** Rohdaten der GeoSphere-/Open-Meteo-Antworten, weil dort
     teils präzise Stationskoordinaten enthalten sind.
     """
-    coordinators: dict[str, Any] = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
+    # Ein nie geladener oder entladener Eintrag hat keine Laufzeitdaten.
+    data: GeoSphereRuntimeData = getattr(entry, "runtime_data", None) or GeoSphereRuntimeData()
 
     coord_diagnostics: dict[str, Any] = {}
 
-    current = coordinators.get(DATA_CURRENT)
-    if current is not None:
-        coord_diagnostics[DATA_CURRENT] = _coordinator_snapshot(current)
+    if data.current is not None:
+        coord_diagnostics[DATA_CURRENT] = _coordinator_snapshot(data.current)
 
-    forecasts = coordinators.get(DATA_FORECASTS, {})
-    if forecasts:
+    if data.forecasts:
         coord_diagnostics[DATA_FORECASTS] = {
-            model: _coordinator_snapshot(coord) for model, coord in forecasts.items()
+            model: _coordinator_snapshot(coord) for model, coord in data.forecasts.items()
         }
 
     for key in (
@@ -146,7 +144,7 @@ async def async_get_config_entry_diagnostics(
         DATA_AIR_QUALITY,
         DATA_OPEN_METEO_DAILY,
     ):
-        coord = coordinators.get(key)
+        coord = getattr(data, key)
         if coord is not None:
             coord_diagnostics[key] = _coordinator_snapshot(coord)
 
@@ -158,5 +156,5 @@ async def async_get_config_entry_diagnostics(
             "options": async_redact_data(_round_coords(dict(entry.options)), TO_REDACT),
         },
         "coordinators": coord_diagnostics,
-        "forecast_alignment": _alignment_snapshot(coordinators),
+        "forecast_alignment": _alignment_snapshot(data),
     }

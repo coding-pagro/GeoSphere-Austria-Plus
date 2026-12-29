@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any
 
@@ -30,17 +30,7 @@ from .const import (
     CONF_ENABLE_LOCATION_CURRENT,
     CONF_ENABLE_PRECIPITATION_LOCATION,
     CONF_ENABLE_RAIN_NOWCAST,
-    DATA_CURRENT,
-    DATA_LOCATION_CURRENT,
-    DATA_PRECIPITATION_LOCATION,
-    DATA_PRECIPITATION_TODAY,
-    DATA_RAIN_NOWCAST,
     CONF_FORECAST_ALIGNMENT,
-    DATA_FORECAST_HISTORY,
-    DATA_FORECASTS,
-    DATA_WARNINGS,
-    DATA_AIR_QUALITY,
-    DATA_OPEN_METEO_DAILY,
     DEFAULT_FORECAST_MODEL,
     LEGACY_FORECAST_MODEL_MAP,
     inca_location_enabled,
@@ -58,16 +48,14 @@ from .coordinator import (
     GeoSphereOpenMeteoDailyCoordinator,
 )
 from .forecast_history import ForecastHistory, async_remove_history
+from .runtime import GeoSphereConfigEntry, GeoSphereRuntimeData
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.WEATHER, Platform.SENSOR, Platform.BINARY_SENSOR]
 
-# Schlüssel in coordinators: Abmeldung des Listeners, der Stationsreihen nachholt
-_CANCEL_STATION_RETRIER = "_cancel_station_retrier"
 
-
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def _async_update_listener(hass: HomeAssistant, entry: GeoSphereConfigEntry) -> None:
     """Eintrag bei Optionsänderung neu laden."""
     await hass.config_entries.async_reload(entry.entry_id)
 
@@ -155,23 +143,25 @@ def _warn_if_unavailable(coordinator: DataUpdateCoordinator[Any], source: str) -
         )
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: GeoSphereConfigEntry) -> bool:
     """Eintrag einrichten; scheitert das, bleibt kein Zeitgeber zurück."""
-    coordinators: dict[str, Any] = {DATA_FORECASTS: {}}
+    data = GeoSphereRuntimeData()
     try:
-        await _async_setup_coordinators_and_platforms(hass, entry, coordinators)
+        await _async_setup_coordinators_and_platforms(hass, entry, data)
     except BaseException:
         # Selbst aufräumen: Home Assistant ruft die Unload-Callbacks bei einem
         # Abbruch oder einer unerwarteten Ausnahme nicht auf.
-        forwarded = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None) is not None
-        cleanups = [c.async_shutdown for c in _iter_coordinators(coordinators)]
-        if forwarded:
+        cleanups: list[Callable[[], Awaitable[Any]]] = [
+            c.async_shutdown for c in data.coordinators()
+        ]
+        if data.platforms_forwarded:
+            del entry.runtime_data
             # Schon angelegte Entitäten haben eigene Zeitgeber.
             cleanups.append(
                 partial(hass.config_entries.async_unload_platforms, entry, PLATFORMS)
             )
         try:
-            _stop_coordinators(coordinators)
+            _stop_coordinators(data)
             for cleanup in cleanups:
                 try:
                     await cleanup()
@@ -181,19 +171,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         finally:
             # Zuletzt, weil es auf ein laufendes Schreiben wartet: Es darf der nächsten
             # Einrichtung oder dem Entfernen nicht in die Quere kommen.
-            history: ForecastHistory | None = coordinators.get(DATA_FORECAST_HISTORY)
-            if history is not None:
-                await history.async_close()
+            if data.forecast_history is not None:
+                await data.forecast_history.async_close()
         raise
     return True
 
 
 async def _async_setup_coordinators_and_platforms(
-    hass: HomeAssistant, entry: ConfigEntry, coordinators: dict[str, Any]
+    hass: HomeAssistant, entry: GeoSphereConfigEntry, data: GeoSphereRuntimeData
 ) -> None:
     """Coordinatoren anlegen, erstmals abrufen und die Plattformen einrichten.
 
-    Jeder Coordinator steht vor seinem ersten Abruf in `coordinators`: Schon der
+    Jeder Coordinator steht vor seinem ersten Abruf in `data`: Schon der
     kann einen Zeitgeber hinterlassen, den async_setup_entry im Fehlerfall abräumt.
     """
     # Koordinaten: Options haben Vorrang vor Data
@@ -268,11 +257,11 @@ async def _async_setup_coordinators_and_platforms(
     current_coordinator: GeoSphereCurrentCoordinator | None = None
     if station_id:
         current_coordinator = GeoSphereCurrentCoordinator(hass, station_id)
-        coordinators[DATA_CURRENT] = current_coordinator
+        data.current = current_coordinator
         await _async_refresh_optional(current_coordinator, f"TAWES-Station {station_id}")
 
         precip_today_coordinator = GeoSpherePrecipitationTodayCoordinator(hass, station_id)
-        coordinators[DATA_PRECIPITATION_TODAY] = precip_today_coordinator
+        data.precipitation_today = precip_today_coordinator
         await _async_refresh_optional(
             precip_today_coordinator, f"TAWES-Tagessumme {station_id}"
         )
@@ -287,7 +276,7 @@ async def _async_setup_coordinators_and_platforms(
         station_id,
     ):
         precip_location_coordinator = GeoSpherePrecipitationLocationCoordinator(hass, lat, lon)
-        coordinators[DATA_PRECIPITATION_LOCATION] = precip_location_coordinator
+        data.precipitation_today_location = precip_location_coordinator
         await _async_refresh_optional(precip_location_coordinator, "INCA-Tagessumme")
 
     # Istwerte an den Koordinaten (INCA, #113): gleiche Regel, eigener Schalter
@@ -299,13 +288,13 @@ async def _async_setup_coordinators_and_platforms(
         station_id,
     ):
         location_coordinator = GeoSphereLocationCurrentCoordinator(hass, lat, lon)
-        coordinators[DATA_LOCATION_CURRENT] = location_coordinator
+        data.location_current = location_coordinator
         await _async_refresh_optional(location_coordinator, "INCA-Istwerte")
 
     # Regen-Nowcast an den Koordinaten (#131), unabhängig von den Vorhersagemodellen
     if enable_rain_nowcast:
         rain_coordinator = GeoSphereRainNowcastCoordinator(hass, lat, lon)
-        coordinators[DATA_RAIN_NOWCAST] = rain_coordinator
+        data.rain_nowcast = rain_coordinator
         await _async_refresh_optional(rain_coordinator, "Regen-Nowcast")
 
     # Für die Angleichung an TAWES braucht jeder Vorhersage-Koordinator auch
@@ -320,13 +309,13 @@ async def _async_setup_coordinators_and_platforms(
     # Ein ausgefallenes Modell hält die übrigen Quellen nicht auf (#167).
     # Auch ohne passendes Modell laden, damit alte Stunden aus der Datei verschwinden.
     history = ForecastHistory(hass, entry.entry_id, lat, lon, models)
-    coordinators[DATA_FORECAST_HISTORY] = history
+    data.forecast_history = history
     await history.async_load()
     for model in models:
         fc = GeoSphereForecastCoordinator(
             hass, lat, lon, model, station_point=station_point, history=history
         )
-        coordinators[DATA_FORECASTS][model] = fc
+        data.forecasts[model] = fc
         await fc.async_first_refresh()
         _warn_if_unavailable(fc, f"Vorhersage {model}")
 
@@ -334,85 +323,77 @@ async def _async_setup_coordinators_and_platforms(
     # gescheitert), holt jedes TAWES-Update sie nach statt erst der nächste
     # reguläre Abruf der Vorhersage.
     if station_point is not None and current_coordinator is not None:
-        coordinators[_CANCEL_STATION_RETRIER] = current_coordinator.async_add_listener(
-            _station_forecast_retrier(hass, coordinators[DATA_FORECASTS])
+        data.cancel_station_retrier = current_coordinator.async_add_listener(
+            _station_forecast_retrier(hass, data.forecasts)
         )
 
     # Warnungs-Koordinator (optional, konfigurierbar)
     if enable_warnings:
         warnings_coordinator = GeoSphereWarningsCoordinator(hass, lat, lon)
-        coordinators[DATA_WARNINGS] = warnings_coordinator
+        data.warnings = warnings_coordinator
         await _async_refresh_optional(warnings_coordinator, "Warnungs-API")
 
     # Luftqualitäts-Koordinator (optional, konfigurierbar)
     if enable_air_quality:
         aq_coordinator = GeoSphereAirQualityCoordinator(hass, lat, lon)
-        coordinators[DATA_AIR_QUALITY] = aq_coordinator
+        data.air_quality = aq_coordinator
         await _async_refresh_optional(aq_coordinator, "Schadstoff-API")
 
     # Open-Meteo daily tail extension (optional, configurable)
     if enable_open_meteo:
         om_coordinator = GeoSphereOpenMeteoDailyCoordinator(hass, lat, lon)
-        coordinators[DATA_OPEN_METEO_DAILY] = om_coordinator
+        data.open_meteo_daily = om_coordinator
         await _async_refresh_optional(om_coordinator, "Open-Meteo")
 
     # Ohne Modelle bleibt der Eintrag geladen, dort gab es nie einen Abbruch.
     if models:
-        await _async_wait_for_first_source(coordinators)
-        if not _any_source_delivered(coordinators):
+        await _async_wait_for_first_source(data)
+        if not _any_source_delivered(data):
             raise ConfigEntryNotReady(
                 translation_domain=DOMAIN, translation_key="no_source_available"
             )
 
-    # Set für aktive Entity-Unique-IDs upfront initialisieren, damit Cleanup
-    # auch dann robust läuft, wenn eine Plattform mid-setup eine Exception wirft.
-    coordinators["_active_unique_ids"] = set()
-
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinators
-
+    entry.runtime_data = data
+    data.platforms_forwarded = True
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Timer für die Rücksetzfrist der Tagessummen erst nach erfolgreichem Setup
     # starten, damit ein fehlgeschlagenes Setup (ConfigEntryNotReady) keinen
     # Timer leakt.
-    for key in (DATA_PRECIPITATION_TODAY, DATA_PRECIPITATION_LOCATION):
-        if key in coordinators:
-            precip_coord: GeoSpherePrecipitationTodayCoordinator = coordinators[key]
+    for precip_coord in (data.precipitation_today, data.precipitation_today_location):
+        if precip_coord is not None:
             precip_coord.start_reset_listener()
             entry.async_on_unload(precip_coord.cancel_reset_listener)
 
-    if DATA_RAIN_NOWCAST in coordinators:
-        rain_coord: GeoSphereRainNowcastCoordinator = coordinators[DATA_RAIN_NOWCAST]
-        rain_coord.start_quarter_listener()
-        entry.async_on_unload(rain_coord.cancel_quarter_listener)
+    if data.rain_nowcast is not None:
+        data.rain_nowcast.start_quarter_listener()
+        entry.async_on_unload(data.rain_nowcast.cancel_quarter_listener)
 
-    if DATA_WARNINGS in coordinators:
-        warnings_coord: GeoSphereWarningsCoordinator = coordinators[DATA_WARNINGS]
+    if data.warnings is not None:
         # Zuerst abmelden lassen: Der Start benachrichtigt sofort die Sensoren.
-        entry.async_on_unload(warnings_coord.cancel_boundary_listener)
-        warnings_coord.start_boundary_listener()
+        entry.async_on_unload(data.warnings.cancel_boundary_listener)
+        data.warnings.start_boundary_listener()
 
     # Veraltete Entities entfernen (z.B. nach Modell-Deaktivierung oder Station-Entfernung).
     # Bei 0 aktiven Entities wird der Set leer → alle veralteten Entities werden entfernt.
-    active_ids: set[str] = coordinators.pop("_active_unique_ids")
     ent_reg = er.async_get(hass)
     for reg_entry in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
-        if reg_entry.unique_id not in active_ids:
+        if reg_entry.unique_id not in data.active_unique_ids:
             _LOGGER.debug("Veraltete Entity entfernen: %s", reg_entry.entity_id)
             ent_reg.async_remove(reg_entry.entity_id)
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
 
-def _any_source_delivered(coordinators: dict[str, Any]) -> bool:
+def _any_source_delivered(data: GeoSphereRuntimeData) -> bool:
     """True, wenn mindestens ein Coordinator gültige Daten hat."""
     return any(
         coord.last_update_success and coord.data is not None
-        for coord in _iter_coordinators(coordinators)
+        for coord in data.coordinators()
     )
 
 
-async def _async_wait_for_first_source(coordinators: dict[str, Any]) -> None:
+async def _async_wait_for_first_source(data: GeoSphereRuntimeData) -> None:
     """Ohne Daten auf noch laufende erste Abrufe warten, bis einer liefert (#167).
 
     Ein Abbruch der Einrichtung begänne sie von vorn, und ein langsames Modell als
@@ -420,10 +401,10 @@ async def _async_wait_for_first_source(coordinators: dict[str, Any]) -> None:
     """
     pending = {
         fc.running_first_refresh
-        for fc in coordinators[DATA_FORECASTS].values()
+        for fc in data.forecasts.values()
         if fc.running_first_refresh is not None
     }
-    while pending and not _any_source_delivered(coordinators):
+    while pending and not _any_source_delivered(data):
         _, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
 
 
@@ -456,30 +437,16 @@ def _station_forecast_retrier(
     return _retry
 
 
-def _iter_coordinators(coordinators: dict[str, Any]) -> Iterator[Any]:
-    """Alle Coordinator-Instanzen aus dem coordinators-Dict liefern.
-
-    Liefert sowohl Top-Level-Coordinator-Werte als auch verschachtelte
-    Coordinatoren (z.B. coordinators[DATA_FORECASTS][model]).
-    """
-    for value in coordinators.values():
-        if hasattr(value, "stop_retries"):
-            yield value
-        elif isinstance(value, dict):
-            for inner in value.values():
-                if hasattr(inner, "stop_retries"):
-                    yield inner
-
-
-def _stop_coordinators(coordinators: dict[str, Any]) -> None:
+def _stop_coordinators(data: GeoSphereRuntimeData) -> None:
     """Retries, eigene Zeitgeber und den TAWES-Listener abmelden (idempotent).
 
     Danach läuft kein Refresh oder Callback mehr auf einem zerstörten Coordinator.
     Scheitert eine Abmeldung, laufen die übrigen trotzdem.
     """
-    # pop: Home Assistant wirft beim zweiten Abmelden desselben Listeners.
-    cancels = [coordinators.pop(_CANCEL_STATION_RETRIER, None)]
-    for coord in _iter_coordinators(coordinators):
+    # Danach leeren: Home Assistant wirft beim zweiten Abmelden desselben Listeners.
+    cancels: list[Any] = [data.cancel_station_retrier]
+    data.cancel_station_retrier = None
+    for coord in data.coordinators():
         cancels.append(coord.stop_retries)
         cancels.extend(
             getattr(coord, name, None)
@@ -496,18 +463,17 @@ def _stop_coordinators(coordinators: dict[str, Any]) -> None:
             _LOGGER.warning("Aufräumen unvollständig: %s", describe_error(err))
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: GeoSphereConfigEntry) -> bool:
     """Eintrag entladen."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        coordinators = hass.data[DOMAIN].pop(entry.entry_id, {})
-        _stop_coordinators(coordinators)
-        history: ForecastHistory | None = coordinators.get(DATA_FORECAST_HISTORY)
-        if history is not None:
-            await history.async_close()
+        data = entry.runtime_data
+        _stop_coordinators(data)
+        if data.forecast_history is not None:
+            await data.forecast_history.async_close()
     return unload_ok
 
 
-async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_remove_entry(hass: HomeAssistant, entry: GeoSphereConfigEntry) -> None:
     """Eintrag entfernen: gespeicherte Vorhersagestunden löschen."""
     await async_remove_history(hass, entry.entry_id)

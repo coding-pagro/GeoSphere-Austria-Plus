@@ -11,8 +11,6 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_LONGITUDE,
     CONF_NAME,
     CONF_OPEN_METEO_FORECAST_DAYS,
-    DATA_FORECASTS,
-    DOMAIN,
 )
 from custom_components.geosphere_austria_plus import weather as weather_module
 from custom_components.geosphere_austria_plus.daily_window import day_start, local_day
@@ -21,6 +19,7 @@ from custom_components.geosphere_austria_plus.weather import (
     _parse_dt,
     async_setup_entry,
 )
+from custom_components.geosphere_austria_plus.runtime import GeoSphereRuntimeData
 
 
 # ---------------------------------------------------------------------------
@@ -2207,18 +2206,18 @@ class TestPlatformSetup:
 
     @staticmethod
     def _setup_args(data, options=None, models=(NWP,)):
-        coordinators = {DATA_FORECASTS: {model: MagicMock() for model in models}}
+        runtime = GeoSphereRuntimeData(forecasts={model: MagicMock() for model in models})
         hass = MagicMock()
-        hass.data = {DOMAIN: {"entry1": coordinators}}
         entry = MagicMock()
+        entry.runtime_data = runtime
         entry.entry_id = "entry1"
         entry.title = "Wien"
         entry.data = data
         entry.options = options or {}
-        return hass, entry, coordinators, MagicMock()
+        return hass, entry, runtime, MagicMock()
 
     async def test_passes_location_from_entry_data(self):
-        hass, entry, coordinators, add_entities = self._setup_args({
+        hass, entry, runtime, add_entities = self._setup_args({
             CONF_NAME: "Wien",
             CONF_LATITUDE: 48.2,
             CONF_LONGITUDE: 16.37,
@@ -2231,7 +2230,7 @@ class TestPlatformSetup:
         assert len(entities) == 1
         assert entities[0]._lat == 48.2
         assert entities[0]._lon == 16.37
-        assert coordinators["_active_unique_ids"] == {f"geosphere_plus_entry1_{self.NWP}"}
+        assert runtime.active_unique_ids == {f"geosphere_plus_entry1_{self.NWP}"}
 
     async def test_options_override_location_and_models(self):
         hass, entry, _, add_entities = self._setup_args(
@@ -2267,7 +2266,7 @@ class TestPlatformSetup:
         assert [e._model for e in entities] == [self.NWP]
 
     async def test_no_models_creates_no_entities(self):
-        hass, entry, coordinators, add_entities = self._setup_args(
+        hass, entry, runtime, add_entities = self._setup_args(
             {CONF_LATITUDE: 48.2, CONF_LONGITUDE: 16.37, CONF_FORECAST_MODELS: []},
             models=(),
         )
@@ -2275,7 +2274,7 @@ class TestPlatformSetup:
         await async_setup_entry(hass, entry, add_entities)
 
         add_entities.assert_called_once_with([])
-        assert coordinators["_active_unique_ids"] == set()
+        assert runtime.active_unique_ids == set()
 
 
 class TestAddedToHass:

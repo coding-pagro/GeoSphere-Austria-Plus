@@ -164,3 +164,15 @@ def test_switch_says_when_the_weather_entities_use_the_values(language, path):
 ])
 def test_location_pressure_is_named_as_sea_level_pressure(language, name):
     assert TEXTS[language]["entity"]["sensor"]["pressure_reduced_location"]["name"] == name
+
+
+def test_icons_come_from_the_icon_translations():
+    """Ein fest gesetztes Icon ließe sich nicht übersetzen, ein falscher Schlüssel fiele nicht auf."""
+    icons, names = (
+        json.loads((_BASE / name).read_text(encoding="utf-8"))["entity"]["sensor"]
+        for name in ("icons.json", "strings.json")
+    )
+    descriptions = (*SENSORS, *LOCATION_SENSORS, *RAIN_NOWCAST_SENSORS, *AIR_QUALITY_SENSORS)
+    assert [d.key for d in descriptions if d.icon is not None] == []
+    assert {d.translation_key for d in descriptions if d.device_class is None} <= set(icons)
+    assert set(icons) <= set(names)
