@@ -101,6 +101,9 @@ _SUN_SECONDS_MAX = 600         # SO max. 600 s Sonnenschein je 10-Minuten-Interv
 # deckt die Schwelle nicht ab.
 _SUNSHINE_MIN_ELEVATION_DEG = 5.0
 
+# Modelle, die dem Nowcast die Bewölkung liefern, in der Reihenfolge ihres Vorrangs.
+_CLOUD_COVER_MODELS = ("nwp", "ensemble")
+
 # Tag/Nacht einer Vorhersagestunde wird in ihrer Mitte beurteilt, damit eine
 # überwiegend dunkle Stunde als Nacht zählt.
 _HOURLY_ROW_MIDPOINT = timedelta(minutes=30)
@@ -189,6 +192,19 @@ def _running_step(
         start, end = _step_span(dt, nowcast=nowcast)
         if start <= now < end:
             return entry
+    return None
+
+
+def _cloud_cover_at(series: list[list[dict[str, Any]]], moment: datetime) -> float | None:
+    """Bewölkungsanteil (0–1) der Modellstunde, in der moment liegt, sonst None.
+
+    series sind Stundenreihen in der Reihenfolge ihres Vorrangs. Die nächste
+    springt ein, wenn einer die Stunde oder der Wert fehlt (#158).
+    """
+    for entries in series:
+        hour = _running_step(entries, moment, nowcast=False)
+        if hour is not None and hour.get("tcc") is not None:
+            return cast("float", hour["tcc"])
     return None
 
 
@@ -425,7 +441,7 @@ class GeoSphereWeatherEntity(
             timedelta(0) if "nowcast" in model else _HOURLY_ROW_MIDPOINT
         )
         # All active forecast coordinators keyed by model name.
-        # Used by Nowcast entities to resolve cloud-cover (tcc) from NWP data.
+        # Used by Nowcast entities to resolve cloud cover (tcc) from NWP or Ensemble data.
         self._all_forecast_coordinators: dict[str, GeoSphereForecastCoordinator] = (
             all_forecast_coordinators or {}
         )
@@ -630,10 +646,12 @@ class GeoSphereWeatherEntity(
           1. Niederschlag (RR ≥ minimaler Schwellenwert); die Art bestimmt
              _precipitation_condition
           2. Nebel (RF sehr hoch)
-          3. Bewölkt / Teilweise bewölkt (über Sonnenscheindauer SO, bei zu
-             tiefer Sonne über die Bewölkung der laufenden Vorhersagestunde)
+          3. Bewölkt / Teilweise bewölkt (über Sonnenscheindauer SO; bei zu
+             tiefer Sonne oder ohne SO über die Bewölkung der laufenden
+             Vorhersagestunde)
           4. Windig
-          5. Sonnig / Klare Nacht
+          5. Sonnig / Klare Nacht, aber None bei unbekannter Bewölkung: Das ist
+             kein klarer Himmel (#158)
         """
         d = self._current
         rr = d.get("RR") or 0.0
@@ -656,6 +674,8 @@ class GeoSphereWeatherEntity(
                 return "partlycloudy"
         if ff >= _WIND_STRONG_MS:
             return "windy"
+        if cloud_fraction is None:
+            return None
         is_day = self._is_daytime()
         if is_day:
             return "sunny"
@@ -688,7 +708,7 @@ class GeoSphereWeatherEntity(
         return "rainy"
 
     def _model_data(self, family: str) -> list[dict[str, Any]]:
-        """Daten des ersten konfigurierten Modells einer Familie (nwp/nowcast)."""
+        """Daten des ersten konfigurierten Modells einer Familie (nwp/ensemble/nowcast)."""
         if family in self._model:
             return self._forecast_raw
         for name, coord in self._all_forecast_coordinators.items():
@@ -696,6 +716,10 @@ class GeoSphereWeatherEntity(
             if family in name and data:
                 return cast("list[dict[str, Any]]", data)
         return []
+
+    def _cloud_cover_series(self) -> list[list[dict[str, Any]]]:
+        """Stundenreihen für _cloud_cover_at; ohne gültige Daten ist eine Reihe leer."""
+        return [self._model_data(family) for family in _CLOUD_COVER_MODELS]
 
     def _nowcast_pt_now(self) -> int | None:
         """pt-Code des Nowcast-Schritts, der jetzt am nächsten liegt (max. 15 min).
@@ -730,7 +754,7 @@ class GeoSphereWeatherEntity(
         """Aktuellen Zustand aus dem laufenden Vorhersageschritt ableiten.
 
         None ohne laufenden Schritt und, wenn es trocken und schwach windig ist,
-        ohne bekannte Bewölkung (Nowcast ohne NWP).
+        ohne bekannte Bewölkung (Nowcast ohne NWP und Ensemble).
         """
         entry = self._running_forecast_entry
         if entry is None:
@@ -769,14 +793,12 @@ class GeoSphereWeatherEntity(
     def _forecast_cloud_fraction_now(self) -> float | None:
         """Bewölkungsanteil (0–1) der laufenden Vorhersagestunde, sonst None.
 
-        Der Nowcast liefert keine Bewölkung; für ihn gilt die laufende NWP-Stunde.
+        Der Nowcast liefert keine Bewölkung; für ihn gilt die laufende Stunde aus
+        NWP, sonst aus Ensemble.
         """
         if "nowcast" in self._model:
-            entry = _running_step(
-                self._model_data("nwp"), datetime.now(timezone.utc), nowcast=False
-            )
-        else:
-            entry = self._running_forecast_entry
+            return _cloud_cover_at(self._cloud_cover_series(), datetime.now(timezone.utc))
+        entry = self._running_forecast_entry
         return cast("float | None", entry.get("tcc")) if entry else None
 
     def _is_daytime(self) -> bool:
@@ -1002,7 +1024,7 @@ class GeoSphereWeatherEntity(
             # Alle Modelle liefern die Böe skalar (NWP/Ensemble: 10fg, Nowcast: fx)
             wind_gust: float | None = entry.get("wind_gust_speed")
             tcc = entry.get("tcc")
-            # Nowcast never provides tcc; resolve from NWP/TAWES blend when available.
+            # Nowcast never provides tcc; resolve from model/TAWES blend when available.
             if tcc is None and nowcast_tcc_ctx is not None:
                 tcc = self._resolve_tcc_with_context(dt, nowcast_tcc_ctx, now)
             wind_speed = wind_speed_from_uv(u10, v10)
@@ -1266,48 +1288,41 @@ class GeoSphereWeatherEntity(
 
     def _prepare_nowcast_tcc_context(
         self,
-    ) -> tuple[list[dict[str, Any]] | None, float | None]:
+    ) -> tuple[list[list[dict[str, Any]]], float | None]:
         """Vorberechnung für Nowcast-tcc-Auflösung — einmal pro Forecast-Build.
 
-        Cacht NWP-Coordinator-Daten und TAWES-tcc-Proxy, damit nicht jeder
+        Cacht die Modellreihen und den TAWES-tcc-Proxy, damit nicht jeder
         Forecast-Eintrag erneut über alle Forecast-Koordinatoren iteriert.
 
-        Liefert: (nwp_data, tcc_tawes)
+        Liefert: (series, tcc_tawes)
         """
-        # NWP-Daten (erste passende NWP-Coordinator-Instanz)
-        nwp_data: list[dict[str, Any]] | None = None
-        for name, coord in self._all_forecast_coordinators.items():
-            if "nwp" not in name:
-                continue
-            nwp_data = cast("list[dict[str, Any]] | None", _valid_data(coord)) or None
-            break
-
         # TAWES-tcc-Proxy aus aktueller Sonnenscheindauer (konstant pro Build)
-        return nwp_data, self._sunshine_cloud_fraction()
+        return self._cloud_cover_series(), self._sunshine_cloud_fraction()
 
     def _resolve_tcc_with_context(
         self,
         dt: datetime,
-        context: tuple[list[dict[str, Any]] | None, float | None],
+        context: tuple[list[list[dict[str, Any]]], float | None],
         now: datetime,
     ) -> float | None:
         """Cloud-cover fraction (0–1) for the Nowcast entry stamped dt.
 
         Nowcast provides no tcc (cloud cover) parameter. The context from
-        _prepare_nowcast_tcc_context carries the external sources, used with
-        the following priority:
+        _prepare_nowcast_tcc_context carries the external sources. The model
+        value is the tcc of the hour the entry lies in, from NWP or else from
+        Ensemble (#158). The entry covers the 15 minutes up to dt, so 11:00
+        belongs to hour 10. Sources are used with the following priority:
 
-        1. NWP + TAWES both available
+        1. Model + TAWES both available
            → time-weighted blend: at t=now 100 % TAWES ground-truth,
-             fading linearly to 100 % NWP over the 3-hour Nowcast horizon.
+             fading linearly to 100 % model over the 3-hour Nowcast horizon.
              This gives a smooth transition that honours the current sky
              state while following the model's cloud trend.
 
-        2. NWP only (no TAWES station configured)
-           → NWP tcc of the hour the entry lies in, used as-is. The entry
-             covers the 15 minutes up to dt, so 11:00 belongs to hour 10.
+        2. Model only (no TAWES station, or its sunshine duration says nothing)
+           → model tcc used as-is.
 
-        3. TAWES only (no NWP model active)
+        3. TAWES only (neither NWP nor Ensemble knows the hour)
            → constant proxy derived from TAWES sunshine duration SO:
              tcc_proxy = 1 − SO / 600.  Kept constant because we have
              no directional information.
@@ -1315,18 +1330,17 @@ class GeoSphereWeatherEntity(
         4. Neither available
            → None: a dry, calm entry then has no condition (#155).
         """
-        nwp_data, tcc_tawes = context
+        series, tcc_tawes = context
         _NOWCAST_HORIZON_S = 3 * 3600  # 3 hours in seconds
 
-        nwp_hour = _running_step(nwp_data or [], dt - _NOWCAST_STEP, nowcast=False)
-        tcc_nwp = cast("float | None", nwp_hour.get("tcc")) if nwp_hour else None
+        tcc_model = _cloud_cover_at(series, dt - _NOWCAST_STEP)
 
-        if tcc_nwp is not None and tcc_tawes is not None:
+        if tcc_model is not None and tcc_tawes is not None:
             elapsed = max((dt - now).total_seconds(), 0.0)
-            w_nwp = min(elapsed / _NOWCAST_HORIZON_S, 1.0)
-            return (1.0 - w_nwp) * tcc_tawes + w_nwp * tcc_nwp
+            w_model = min(elapsed / _NOWCAST_HORIZON_S, 1.0)
+            return (1.0 - w_model) * tcc_tawes + w_model * tcc_model
 
-        return tcc_nwp if tcc_nwp is not None else tcc_tawes
+        return tcc_model if tcc_model is not None else tcc_tawes
 
     # ------------------------------------------------------------------
     # Hilfsmethoden
@@ -1375,9 +1389,10 @@ class GeoSphereWeatherEntity(
         for name, coord in self._all_forecast_coordinators.items():
             if coord is self.coordinator:
                 continue
-            if is_nowcast and "nwp" in name:
-                # NWP-tcc fließt in die Nowcast-Stundenkacheln (und ohne TAWES
-                # in die Bewölkung) ein — auch ohne konfigurierte Station.
+            if is_nowcast and any(family in name for family in _CLOUD_COVER_MODELS):
+                # Die Bewölkung aus NWP oder Ensemble fließt in die
+                # Nowcast-Stundenkacheln und die aktuelle Bedingung ein — auch
+                # ohne konfigurierte Station.
                 self.async_on_remove(
                     coord.async_add_listener(self._handle_secondary_update)
                 )
@@ -1433,7 +1448,10 @@ class GeoSphereWeatherEntity(
 
     @callback
     def _handle_secondary_update(self) -> None:
-        """Update von TAWES, NWP (bei Nowcast) oder Open-Meteo: State und Forecast-Abonnenten."""
+        """Update einer Nebenquelle: State und Forecast-Abonnenten.
+
+        TAWES, Open-Meteo und beim Nowcast NWP und Ensemble (Bewölkung).
+        """
         self.async_write_ha_state()
         self._push_forecast_listeners()
 

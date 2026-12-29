@@ -221,7 +221,7 @@ class TestConditionDerivation:
         assert entity.condition == "rainy"
 
     def test_lying_snow_without_precipitation_is_not_snowy(self, entity, current_coord):
-        self._set(current_coord, RR=0.0, TL=-2.0, TP=-3.0, SCHNEE=13.0)
+        self._set(current_coord, RR=0.0, TL=-2.0, TP=-3.0, SO=600, SCHNEE=13.0)
         assert entity.condition in ("sunny", "clear-night")
 
     def test_cold_but_below_precipitation_threshold_is_not_snowy(self, entity, current_coord):
@@ -289,7 +289,7 @@ class TestSunshineProxyAtLowSun:
     @pytest.mark.usefixtures("sun_low")
     @pytest.mark.parametrize(
         ("forecast_tcc", "expected"),
-        [(0.1, "clear-night"), (0.95, "cloudy"), (None, "clear-night")],
+        [(0.1, "clear-night"), (0.95, "cloudy"), (None, None)],
     )
     def test_night_condition_uses_forecast_cloud_cover(
         self, entity, current_coord, forecast_coord, forecast_tcc, expected
@@ -2335,6 +2335,44 @@ class TestAddedToHass:
         nwp.async_add_listener.assert_called_once_with(ent._handle_secondary_update)
         forecast_coord.async_add_listener.assert_not_called()
 
+    @pytest.mark.parametrize("current", [None, MagicMock()])
+    async def test_nowcast_listens_to_ensemble(self, forecast_coord, current):
+        """Ensemble liefert dem Nowcast Bewölkung, mit und ohne Station (#158)."""
+        ensemble = MagicMock()
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=current,
+            forecast_coordinator=forecast_coord,
+            entry_id="x",
+            model="nowcast-v1-15min-1km",
+            location_name="Test",
+            all_forecast_coordinators={
+                "nowcast-v1-15min-1km": forecast_coord,
+                "ensemble-v2-1h-1km": ensemble,
+            },
+        )
+
+        await ent.async_added_to_hass()
+
+        ensemble.async_add_listener.assert_called_once_with(ent._handle_secondary_update)
+
+    async def test_nwp_does_not_listen_to_ensemble(self, forecast_coord):
+        ensemble = MagicMock()
+        ent = GeoSphereWeatherEntity(
+            current_coordinator=MagicMock(),
+            forecast_coordinator=forecast_coord,
+            entry_id="x",
+            model="nwp-v2-1h-1km",
+            location_name="Test",
+            all_forecast_coordinators={
+                "nwp-v2-1h-1km": forecast_coord,
+                "ensemble-v2-1h-1km": ensemble,
+            },
+        )
+
+        await ent.async_added_to_hass()
+
+        ensemble.async_add_listener.assert_not_called()
+
     async def test_nowcast_without_tawes_still_listens_to_nwp(self, forecast_coord):
         nwp = MagicMock()
         ent = GeoSphereWeatherEntity(
@@ -2589,7 +2627,7 @@ class TestStaleCoordinatorData:
         )
 
         assert ent._model_data("nwp") == []
-        assert ent._prepare_nowcast_tcc_context()[0] is None
+        assert ent._cloud_cover_series() == [[], []]
 
     async def test_stale_primary_forecast_returns_none_from_async_forecasts(
         self, forecast_coord
