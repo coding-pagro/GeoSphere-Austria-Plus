@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import aiohttp
 
 from custom_components.geosphere_austria_plus.api import GeoSphereApi, GeoSphereApiError
+from custom_components.geosphere_austria_plus.coordinator import GeoSphereWarningsCoordinator
 from custom_components.geosphere_austria_plus.sensor import (
     GeoSphereCurrentWarningSensor,
     GeoSphereUpcomingWarningSensor,
@@ -59,9 +60,23 @@ _SAMPLE_RESPONSE = {
     "type": "Feature",
     "properties": {
         "location": {"type": "Municipal", "properties": {"name": "Wien"}},
-        "warnings": [_SAMPLE_WARNING],
+        "warnings": [{"type": "Warning", "properties": _SAMPLE_WARNING}],
     },
 }
+
+# Echte Antwort für Spital am Semmering vom 28.12.2026 (lang=en), ungekürzt.
+_REAL_WARNINGS = [{"type": "Warning", "properties": {
+    "warnid": 4908, "chgid": 3, "verlaufid": 1, "warntypid": 1,
+    "begin": "28.12.2026 09:00", "end": "29.12.2026 10:00",
+    "create": "2026-12-27 16:30:00+00",
+    "text": "Yellow Storm Warning from Mon, 2026-12-28 to Tue, 2026-12-29",
+    "auswirkungen": (
+        "* Caution! Wind speeds exceeding 70 km/hr are anticipated. The major peril "
+        "stems from falling branches and loosed objects."
+    ),
+    "empfehlungen": None, "meteotext": None, "updategrund": None, "warnstufeid": 1,
+    "rawinfo": {"wtype": 1, "wlevel": 1, "start": "1798444800", "end": "1798534800"},
+}}]
 
 _EMPTY_RESPONSE = {
     "type": "Feature",
@@ -94,6 +109,31 @@ class TestGetWarnings:
         assert w["recommendations"] == "* Seien Sie vorsichtig"
         assert w["begin"] == 1679896800
         assert w["end"] == 1679932800
+
+    async def test_real_answer_reaches_the_sensor(self):
+        """Bis v3.5.0b2 kam jede echte Warnung als Stufe 0 ohne Typ und Text an."""
+        payload = {"properties": {"warnings": _REAL_WARNINGS}}
+        session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
+        warnings = await GeoSphereApi(session).get_warnings(47.63, 15.83)
+
+        sensor = _make_sensor(warnings)
+        sensor.coordinator.evaluation_time = 1798500000  # während der Warnung
+        assert sensor.native_value == 1
+        [attributes] = sensor.extra_state_attributes["warnings"]
+        assert attributes["type"] == "Sturm"
+        assert attributes["text"].startswith("Yellow Storm Warning")
+        assert attributes["begin"] == "2026-12-28T08:00:00+00:00"
+        assert attributes["end"] == "2026-12-29T09:00:00+00:00"
+        assert "recommendations" not in attributes
+
+        sensor.coordinator.evaluation_time = 1798534800  # beendet
+        assert sensor.native_value == 0
+
+    async def test_flat_warnings_like_in_the_api_description(self):
+        payload = {"properties": {"warnings": [_SAMPLE_WARNING]}}
+        session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
+        [warning] = await GeoSphereApi(session).get_warnings(48.21, 16.37)
+        assert (warning["type_id"], warning["level"]) == (1, 2)
 
     async def test_empty_warnings_list(self):
         session = MagicMock()
@@ -464,14 +504,89 @@ class TestCurrentAndUpcomingWarnings:
         ]
         assert all(s._attr_device_info == sensors[0]._attr_device_info for s in sensors)
 
-    async def test_missing_level_counts_as_zero(self):
-        """`null` ergäbe sonst einen TypeError in jedem Sensor."""
-        payload = {"properties": {"warnings": [{
-            "warnid": 1, "warntypid": 1, "warnstufeid": None,
-            "rawinfo": {"start": str(_BEGIN_TS), "end": str(_END_TS)}, "text": "x",
-        }]}}
-        session = MagicMock()
-        session.get = MagicMock(return_value=_make_mock_response(payload))
-        warnings = await GeoSphereApi(session).get_warnings(48.2, 16.4)
-        assert warnings[0]["level"] == 0
-        assert [s.native_value for s in self._sensors(*warnings)] == [0, 0, 0]
+
+class TestUnreadableWarnings:
+    """Meldet GeoSphere eine Warnung, darf Plus nie „Keine Warnung“ zeigen."""
+
+    PAST = {"start": "1", "end": "2"}
+    CURRENT = {"start": "1", "end": "4000000000"}
+    UPCOMING = {"start": "3000000000", "end": "4000000000"}
+
+    @staticmethod
+    def _warning(level=3, times=CURRENT, **fields):
+        fields = {**_SAMPLE_WARNING, "warnstufeid": level, "rawinfo": times, **fields}
+        return {"type": "Warning", "properties": fields}
+
+    @staticmethod
+    async def _refresh(coordinator, *warnings):
+        payload = {"properties": {"warnings": list(warnings)}}
+        session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
+        coordinator._api._session = session
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success is True
+
+    @staticmethod
+    def _states(coordinator):
+        """Warnstufe, aktuell, angekündigt; die Attribute müssen lesbar bleiben."""
+        sensors = [cls(coordinator, "e", "Wien") for cls in (
+            GeoSphereWarningSensor, GeoSphereCurrentWarningSensor, GeoSphereUpcomingWarningSensor,
+        )]
+        assert all(None not in [w["level"] for w in s.extra_state_attributes["warnings"]]
+                   for s in sensors)
+        return [s.native_value for s in sensors]
+
+    @pytest.fixture
+    def coordinator(self):
+        return GeoSphereWarningsCoordinator(MagicMock(), 48.2, 16.4)
+
+    BROKEN = [
+        None, "x", {}, {"type": "Warning", "data": _SAMPLE_WARNING}, {"properties": None},
+        *({"properties": {"warnstufeid": level}}
+          for level in (None, "", False, True, 0, -1, 0.9, 1.9, "gelb", float("inf"))),
+        *({"properties": {"warnstufeid": 3, "rawinfo": times}}
+          for times in ({"end": 1000000000000}, {"start": 10**30}, {"start": "morgen"})),
+    ]
+
+    @pytest.mark.parametrize("broken", BROKEN)
+    async def test_unknown_instead_of_all_clear(self, coordinator, broken):
+        await self._refresh(coordinator)
+        assert self._states(coordinator) == [0, 0, 0]
+        await self._refresh(coordinator, broken)
+        assert self._states(coordinator) == [None, None, None]
+        await self._refresh(coordinator)
+        assert self._states(coordinator) == [0, 0, 0]
+
+    @pytest.mark.parametrize(("times", "expected"), [
+        (PAST, [None, None, None]), (CURRENT, [3, 3, None]), (UPCOMING, [3, None, 3]),
+    ])
+    async def test_readable_warnings_survive(self, coordinator, times, expected):
+        await self._refresh(coordinator, {}, self._warning(3, times))
+        assert self._states(coordinator) == expected
+
+    async def test_stays_unknown_when_the_readable_warning_ends(self, coordinator):
+        """Auch ohne neuen Abruf und während eines Ausfalls."""
+        await self._refresh(coordinator, {}, self._warning())
+        coordinator._api.get_warnings = AsyncMock(side_effect=GeoSphereApiError("503"))
+        await coordinator.async_refresh()
+        assert self._states(coordinator) == [3, 3, None]
+        coordinator._evaluation_time = 4000000000
+        assert self._states(coordinator) == [None, None, None]
+
+    async def test_logged_once(self, coordinator, caplog):
+        for warnings in ([{}], [{}], [], [{}]):
+            await self._refresh(coordinator, *warnings)
+        logged = [r.levelname for r in caplog.records if "nicht lesbar" in r.message]
+        assert logged == ["WARNING", "WARNING"]
+
+    async def test_missing_times_keep_the_warning(self, coordinator):
+        await self._refresh(coordinator, self._warning(times=None))
+        assert self._states(coordinator) == [3, 3, 0]
+
+    @pytest.mark.parametrize("type_id", [[], {}, None, "neu", 99])
+    async def test_unknown_type_keeps_the_level(self, coordinator, type_id):
+        await self._refresh(coordinator, self._warning(warntypid=type_id))
+        assert self._states(coordinator) == [3, 3, 0]
+
+    async def test_higher_level_than_documented(self, coordinator):
+        await self._refresh(coordinator, self._warning("4"))
+        assert self._states(coordinator) == [4, 4, 0]

@@ -5,7 +5,7 @@ import logging
 import math
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Final, NotRequired, TypedDict
 from urllib.parse import quote
 
 import aiohttp
@@ -103,6 +103,34 @@ def _warning_time(value: Any) -> int | None:
     moment = int(value)
     datetime.fromtimestamp(moment, timezone.utc)
     return moment
+
+
+# Platzhalter: GeoSphere meldet eine Warnung, aber Plus kennt ihre Stufe nicht.
+UNREADABLE_WARNING: Final[dict[str, Any]] = {"level": None, "begin": None, "end": None}
+
+
+def _parse_warning(item: Any) -> dict[str, Any]:
+    """Warnung normalisieren; wirft, wenn Stufe oder Zeiten nicht lesbar sind."""
+    # Die Felder stehen unter properties. Die API-Beschreibung nennt sie direkt in
+    # der Warnung, deshalb gilt auch diese Form.
+    w = item.get("properties", item)
+    raw_level = w["warnstufeid"]
+    level = int(raw_level)
+    if isinstance(raw_level, bool) or level < 1 or level != float(raw_level):
+        # Stufe 0 hieße bei den Sensoren „Keine Warnung“.
+        raise ValueError(f"unbekannte Warnstufe {raw_level}")
+    type_id = w.get("warntypid")
+    raw = w.get("rawinfo") or {}
+    return {
+        "id": w.get("warnid"),
+        "type_id": type_id if isinstance(type_id, int) else str(type_id),
+        "level": level,
+        "begin": _warning_time(raw.get("start")),
+        "end": _warning_time(raw.get("end")),
+        "text": w.get("text", ""),
+        "effects": w.get("auswirkungen", ""),
+        "recommendations": w.get("empfehlungen", ""),
+    }
 
 
 def _pollutant_series(values: Any) -> list[float | None]:
@@ -254,6 +282,7 @@ class GeoSphereApi:
 
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self._session = session
+        self._unreadable_logged = False
 
     # ------------------------------------------------------------------
     # Stationsliste
@@ -1007,25 +1036,29 @@ class GeoSphereApi:
                 resp.raise_for_status()
                 # content_type=None: API liefert teils abweichende MIME-Types
                 data = await resp.json(content_type=None)
-            raw_warnings = data.get("properties", {}).get("warnings", [])
-            result: list[dict[str, Any]] = []
-            for w in raw_warnings:
-                raw = w.get("rawinfo", {})
-                result.append({
-                    "id": w.get("warnid"),
-                    "type_id": w.get("warntypid"),
-                    "level": int(w.get("warnstufeid") or 0),
-                    "begin": _warning_time(raw.get("start")),
-                    "end": _warning_time(raw.get("end")),
-                    "text": w.get("text", ""),
-                    "effects": w.get("auswirkungen", ""),
-                    "recommendations": w.get("empfehlungen", ""),
-                })
-            return result
+            raw_warnings = data["properties"]["warnings"]
+            if not isinstance(raw_warnings, list):
+                raise TypeError("Warnungen sind keine Liste")
         except RESPONSE_ERRORS as err:
             raise GeoSphereApiError(
                 f"Fehler beim Abrufen der Warnungen: {describe_error(err)}"
             ) from None
+
+        result: list[dict[str, Any]] = []
+        unreadable: str | None = None
+        for item in raw_warnings:
+            try:
+                result.append(_parse_warning(item))
+            except RESPONSE_ERRORS as err:
+                unreadable = describe_error(err)
+                result.append(dict(UNREADABLE_WARNING))
+        if unreadable is None:
+            self._unreadable_logged = False
+        else:
+            log = _LOGGER.debug if self._unreadable_logged else _LOGGER.warning
+            self._unreadable_logged = True
+            log("Eine Wetterwarnung von GeoSphere ist nicht lesbar: %s", unreadable)
+        return result
 
     # ------------------------------------------------------------------
     # Schadstoffvorhersage (chem-v2-1h-3km)
