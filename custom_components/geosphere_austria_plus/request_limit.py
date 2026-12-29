@@ -15,7 +15,8 @@ import aiohttp
 
 # Eine weniger als erlaubt: Unterwegs können Anfragen näher zusammenrücken.
 REQUESTS_PER_SECOND = 4
-# Länger wartet kein Abruf. Er scheitert dann ohne Anfrage und wird später wiederholt.
+# Länger wartet kein Abruf auf seinen Platz. Er scheitert dann ohne Anfrage und wird
+# später wiederholt.
 MAX_WAIT = 10.0
 _DEFAULT_DELAY = 1.0
 _MAX_DELAY = 3600.0
@@ -39,28 +40,29 @@ class RequestLimit:
     """Verteilt die Anfragen aller Einträge und hält Sperren des DataHub ein."""
 
     def __init__(self, per_second: int = REQUESTS_PER_SECOND) -> None:
-        # Startzeiten der letzten Anfragen, auch schon vergebene künftige
         self._starts: deque[float] = deque(maxlen=per_second)
         self._blocked_until = 0.0
 
     async def acquire(self) -> None:
-        """Auf den nächsten freien Platz warten; wirft RequestLimitError bei langer Sperre."""
-        while True:
-            now = monotonic()
-            if (blocked := self._blocked_until - now) > MAX_WAIT:
+        """Warten, bis eine Anfrage erlaubt ist; wirft RequestLimitError ab MAX_WAIT."""
+        deadline = monotonic() + MAX_WAIT
+        while (ready := self._ready_at()) > (now := monotonic()):
+            if ready > deadline:
                 raise RequestLimitError(
-                    f"Anfragelimit des DataHub erreicht, nächste Anfrage in {blocked:.0f} s möglich"
+                    "Anfragelimit des DataHub erreicht, "
+                    f"nächste Anfrage frühestens in {ready - now:.0f} s"
                 )
-            start = max(now, self._blocked_until)
-            if len(self._starts) == self._starts.maxlen:
-                start = max(start, self._starts[0] + 1.0)
-            # Ohne await dazwischen vergeben, daher bekommt jeder Abruf einen eigenen Platz.
-            self._starts.append(start)
-            if start <= now:
-                return
-            await asyncio.sleep(start - now)
-            if self._blocked_until <= start:
-                return
+            # In kurzen Schritten: Inzwischen kann eine längere Sperre gelten, oder
+            # andere Wartende waren schneller.
+            await asyncio.sleep(min(ready - now, 1.0))
+        # Erst jetzt zählen, damit verspätete und abgebrochene Abrufe das Limit nicht verfälschen.
+        self._starts.append(now)
+
+    def _ready_at(self) -> float:
+        """Frühester Zeitpunkt der nächsten Anfrage."""
+        if len(self._starts) < (self._starts.maxlen or 0):
+            return self._blocked_until
+        return max(self._blocked_until, self._starts[0] + 1.0)
 
     def block(self, headers: Mapping[str, Any]) -> None:
         """Nach einer Antwort 429 alle Anfragen für die genannte Zeit anhalten."""

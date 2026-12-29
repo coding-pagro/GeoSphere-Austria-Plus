@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import aiohttp
 import pytest
+from multidict import CIMultiDict
 
 from custom_components.geosphere_austria_plus import api as api_module
 from custom_components.geosphere_austria_plus import request_limit
@@ -28,7 +29,7 @@ class _Clock:
 
     async def run(self, *coros):
         """Aufgaben bis zum Ende ausführen und die Uhr dabei von Termin zu Termin stellen."""
-        tasks = [asyncio.create_task(coro) for coro in coros]
+        tasks = [asyncio.ensure_future(coro) for coro in coros]
         while not all(task.done() for task in tasks):
             for _ in range(20):
                 await asyncio.sleep(0)
@@ -51,13 +52,16 @@ def clock(monkeypatch):
 class _Hub:
     """DataHub mit festem Zeitfenster je Sekunde; `answers` geht der Reihe nach vor."""
 
-    def __init__(self, clock, *answers):
+    def __init__(self, clock, *answers, answer_after=0):
         self.clock, self.answers, self.times = clock, list(answers), []
+        self.answer_after = answer_after
 
     @asynccontextmanager
     async def get(self, _url, **_kwargs):
         self.times.append(self.clock.now)
         status, headers = self.answers.pop(0) if self.answers else (200, {})
+        if self.answer_after:
+            await self.clock.sleep(self.answer_after)
         response = MagicMock(status=status, headers=headers)
 
         async def _json(**_kwargs):
@@ -93,6 +97,7 @@ async def test_few_requests_are_not_delayed(clock):
 @pytest.mark.parametrize(("headers", "delay"), [
     ({"Retry-After": "3", "RateLimit-Reset": "1"}, 3),
     ({"RateLimit-Reset": "2"}, 2),
+    (CIMultiDict({"ratelimit-reset": "2"}), 2),  # so liest aiohttp die Header
     ({"Retry-After": "0"}, 1),
     ({"Retry-After": "Tue, 29 Dec 2026 20:00:00 GMT"}, 1),
     ({"Retry-After": "²"}, 1),
@@ -113,12 +118,94 @@ async def test_second_429_in_a_row_is_an_error(clock):
 
 
 async def test_429_also_holds_requests_that_already_wait(clock):
-    """Wer schon einen Platz hat, fragt nicht mitten in der Sperre an."""
-    hub = _Hub(clock, (429, {"Retry-After": "5"}))
-    results = await clock.run(*(GeoSphereApi(hub).get_stations() for _ in range(6)))
-    assert results == [[]] * 6
-    assert [t for t in hub.times if 1000.0 < t < 1005.0] == []
+    """Kommt die Ablehnung erst, während andere warten, fragen sie nicht mitten in der Sperre an."""
+    hub = _Hub(clock, *[(200, {})] * 3, (429, {"Retry-After": "5"}), answer_after=0.5)
+    results = await clock.run(*(GeoSphereApi(hub).get_stations() for _ in range(8)))
+    assert results == [[]] * 8
+    assert hub.times[:4] == [1000.0] * 4
+    assert min(hub.times[4:]) == 1005.5
     assert hub.busiest_second() <= request_limit.REQUESTS_PER_SECOND
+
+
+async def test_long_block_ends_the_wait_of_others_soon(clock):
+    limit = RequestLimit()
+    limit.block({"Retry-After": "9"})
+
+    async def _block_longer():
+        await clock.sleep(0.5)
+        limit.block({"Retry-After": "900"})
+
+    error, _ = await clock.run(limit.acquire(), _block_longer())
+    assert isinstance(error, RequestLimitError)
+    assert clock.now <= 1001.0
+
+
+async def test_stalled_event_loop_does_not_release_a_burst(clock):
+    """Hängt Home Assistant, laufen viele Wartezeiten zugleich ab."""
+    limit, starts = RequestLimit(), []
+
+    async def _request():
+        await limit.acquire()
+        starts.append(clock.now)
+
+    tasks = [asyncio.create_task(_request()) for _ in range(12)]
+    for _ in range(20):
+        await asyncio.sleep(0)
+    clock.now += 2.1
+    for *_, future in clock.waiting:
+        future.set_result(None)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert starts == [1000.0] * 4 + [1002.1] * 4
+    await clock.run(*tasks)
+    assert starts[8:] == [1003.1] * 4
+
+
+@pytest.mark.parametrize("blocked", [0, 10])
+async def test_nobody_waits_longer_than_the_maximum(clock, blocked):
+    limit, waited = RequestLimit(), []
+    if blocked:
+        limit.block({"Retry-After": str(blocked)})
+
+    async def _request():
+        try:
+            await limit.acquire()
+        finally:
+            waited.append(clock.now - 1000.0)
+
+    results = await clock.run(*(_request() for _ in range(50)))
+    assert max(waited) <= request_limit.MAX_WAIT
+    sent = sum(result is None for result in results)
+    assert sent == (4 if blocked else 44)
+    assert all(isinstance(r, RequestLimitError) for r in results if r is not None)
+
+
+async def test_repeated_blocks_do_not_add_up(clock):
+    limit = RequestLimit()
+    limit.block({"Retry-After": "8"})
+
+    async def _block_again():
+        await clock.sleep(7.5)
+        limit.block({"Retry-After": "8"})
+
+    error, _ = await clock.run(limit.acquire(), _block_again())
+    assert isinstance(error, RequestLimitError)
+    assert clock.now - 1000.0 <= request_limit.MAX_WAIT
+
+
+async def test_cancelled_requests_leave_no_gap(clock):
+    """Entlädt Home Assistant einen Eintrag, bremsen seine Abrufe die anderen nicht."""
+    limit = RequestLimit()
+    tasks = [asyncio.create_task(limit.acquire()) for _ in range(40)]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    for task in tasks[4:]:
+        task.cancel()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    assert sum(isinstance(r, asyncio.CancelledError) for r in results) == 36
+    clock.waiting.clear()
+    await clock.run(limit.acquire())
+    assert clock.now == 1001.0
 
 
 async def test_exhausted_hour_sends_nothing_until_it_is_over(clock):
