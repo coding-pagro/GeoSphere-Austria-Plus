@@ -1,5 +1,6 @@
 """Tests for CurrentValueSensor and GeoSpherePrecipitationTodaySensor."""
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -75,7 +76,8 @@ class TestSensorDescriptions:
         root = Path(__file__).parent.parent
         minimum = json.loads((root / "hacs.json").read_text(encoding="utf-8"))["homeassistant"]
         assert tuple(int(part) for part in minimum.split(".")) >= (2025, 4, 0)
-        assert f"Home Assistant {minimum}" in (root / "README.md").read_text(encoding="utf-8")
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        assert re.findall(r"Voraussetzung ist \*\*Home Assistant (.+?)\*\*", readme) == [minimum]
 
     def test_all_have_param(self):
         for desc in SENSORS:

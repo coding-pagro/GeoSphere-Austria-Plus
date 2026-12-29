@@ -116,9 +116,9 @@ Die Idee, aktuelle Werte ohne Station aus INCA zu beziehen, stammt aus [GeoSpher
 
 Seit v3.5.0 mittelt Home Assistant die Sensoren **Windrichtung** und **Windrichtung (Standort)** als Winkel: 350° und 10° ergeben Nord. Vorher war es das einfache Mittel, also 180° und damit die Gegenrichtung. Diese Art der Statistik gibt es erst ab Home Assistant 2025.4.
 
-**Wer schon eine Statistik dieser Sensoren hat, muss sie nach dem Update einmal löschen.** Bis dahin schreibt Home Assistant für sie keine neue Statistik. Die alten Mittelwerte lassen sich nicht umrechnen.
+**Wer von einer Version vor v3.5.0 kommt und schon eine Statistik dieser Sensoren hat, muss sie einmal löschen.** Bis dahin schreibt Home Assistant für sie keine neue Statistik. Die alten Mittelwerte lassen sich nicht umrechnen. Zu löschen ist nur, wofür Home Assistant diesen Hinweis zeigt:
 
-1. **Einstellungen → System → Reparaturen** öffnen. Dort steht für jeden betroffenen Sensor *„Der Mittelwert-Typ von sensor.… hat sich geändert“*. Der Hinweis kann bis zu einer Stunde nach dem Update erscheinen.
+1. **Einstellungen → System → Reparaturen** öffnen. Dort steht für jeden betroffenen Sensor *„Der Mittelwert-Typ von sensor.… hat sich geändert“*. Er kann bis zu einer Stunde nach dem Update erscheinen.
 2. Den Hinweis anklicken und das Löschen bestätigen. Das entfernt die gesamte Langzeitstatistik dieses Sensors endgültig, die Statistik der übrigen Sensoren bleibt. Wer die alten Werte noch braucht, sichert sie vorher.
 
 Danach beginnt die Statistik neu. Der aktuelle Wert und der Verlauf der letzten Tage sind nicht betroffen.
