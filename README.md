@@ -227,7 +227,7 @@ Werte in µg/m³, auf ganze Zahlen gerundet. Der Index ist die schlechteste Stuf
 |---|---|---|---|
 | `nwp-v2-1h-1km` | 1 h / 1 km | ~60 h | **Numerische Wettervorhersage (Standard).** Kontrolllauf von C-LAEF AlpeAdria, neue Läufe alle 3 h – gute Gesamtgenauigkeit für Temperatur, Wind, Niederschlag und Luftdruck. |
 | `ensemble-v2-1h-1km` | 1 h / 1 km | ~60 h | **Ensemble-Vorhersage.** C-LAEF-Ensemble, verwendet wird der Median (p50) aller Läufe. Robuster als ein einzelner NWP-Lauf, glättet aber Extremereignisse ab. |
-| `nowcast-v1-15min-1km` | 15 min / 1 km | 2–3 h | **Nowcast.** Keine Modellrechnung, sondern Radarextrapolation – aktuell gemessene Niederschlagszellen werden fortgeschrieben. Am besten geeignet für die nächste Stunde; neu aufziehenden Regen erkennt er nur teilweise ([gemessene Trefferquote](#wie-zuverlässig-ist-der-regen-nowcast)). Liefert nur stündliche Vorhersage (kein Daily-Forecast) und keine Bewölkung; [die kommt aus NWP](#nowcast-braucht-nwp-für-die-bewölkung), wenn es mitgewählt ist. |
+| `nowcast-v1-15min-1km` | 15 min / 1 km | 2–3 h | **Nowcast.** Keine Modellrechnung, sondern Radarextrapolation – aktuell gemessene Niederschlagszellen werden fortgeschrieben. Am besten geeignet für die nächste Stunde; neu aufziehenden Regen erkennt er nur teilweise ([gemessene Trefferquote](#wie-zuverlässig-ist-der-regen-nowcast)). Liefert nur stündliche Vorhersage (kein Daily-Forecast) und keine Bewölkung; [die kommt aus NWP oder Ensemble](#nowcast-braucht-nwp-oder-ensemble-für-die-bewölkung), wenn eines davon mitgewählt ist. |
 
 **Empfehlung:** Für den Alltagseinsatz empfiehlt sich **NWP** (Standard). **Ensemble** liefert verlässlichere Tendenzen mit weniger Ausreißern. **Nowcast** ist sinnvoll, wenn es primär darum geht, ob es in den nächsten 1–2 Stunden regnet.
 
@@ -317,7 +317,8 @@ Die Condition wird aus den TAWES-Echtzeitdaten abgeleitet (Priorität höchste z
 | 8 | `cloudy` / `windy-variant` | SO < 12,5 % der möglichen Sonnenscheindauer |
 | 9 | `partlycloudy` | SO < 50 % |
 | 10 | `windy` | FF ≥ 10 m/s |
-| 11 | `sunny` / `clear-night` | Default |
+| 11 | `sunny` / `clear-night` | Bewölkung bekannt und geringer als bei Priorität 9 |
+| 12 | `unknown` | Bewölkung nicht bekannt |
 
 **Niederschlagsart.** Ob es nass ist, misst die Station (RR). Die Art bestimmt die Feuchttemperatur, gerechnet aus Lufttemperatur (TL), Taupunkt (TP, ersatzweise Feuchte RF) und Luftdruck (P) der Station. Fallender Niederschlag kühlt durch Verdunstung auf die Feuchttemperatur ab, nicht auf die Lufttemperatur. In trockener Luft fällt daher Schnee auch bei einigen Plusgraden. Die Schwellen stammen aus drei Wintern SYNOP-Beobachtungen an 146 österreichischen Stationen. Dort vertauscht die Feuchttemperatur Regen und Schnee in 4,3 % der Fälle, eine reine Grenze von 1 °C Lufttemperatur in 7,1 %. Herleitung und Skript: [`tools/precipitation_phase/`](tools/precipitation_phase/README.md). Fehlen Temperatur oder Feuchte, gilt Niederschlag als Regen. Die Schneehöhe fließt nicht ein, denn sie misst liegenden Schnee, nicht Schneefall.
 
@@ -325,18 +326,23 @@ Gewitter und gefrierender Regen sind am Boden nicht messbar. Gewitter kommt desh
 
 Ohne TAWES-Station gilt die Feuchttemperatur nicht. Dann liefert das Vorhersagemodell die Art des Niederschlags aus seiner eigenen Rechnung über das ganze Höhenprofil: NWP über das Symbol, Ensemble über die Mengen von Regen und Schneefall, Nowcast über den Typ `pt`. Gefrierender Regen erscheint auch dort, in der aktuellen Bedingung und in der stündlichen Nowcast-Vorhersage, als `snowy-rainy`.
 
-Die Sonnenscheindauer (SO) sagt nur etwas über die Bewölkung aus, solange die Sonne mindestens 5° über dem Horizont steht; darunter ist sie auch bei klarem Himmel null. Nachts, in der Dämmerung oder an Stationen ohne SO-Messung kommt die Bewölkung für Priorität 8 und 9 deshalb aus der laufenden Vorhersagestunde. Abschattung durch Berge erkennt die Integration nicht: Liegt die Station im Tal im Schatten, kann sie trotz klarem Himmel `cloudy` melden.
+Die Sonnenscheindauer (SO) sagt nur etwas über die Bewölkung aus, solange die Sonne mindestens 5° über dem Horizont steht; darunter ist sie auch bei klarem Himmel null. Nachts, in der Dämmerung oder an Stationen ohne SO-Messung kommt die Bewölkung für Priorität 8, 9 und 11 deshalb aus der laufenden Vorhersagestunde. Fehlt sie auch dort, ist die Bedingung `unknown`. Abschattung durch Berge erkennt die Integration nicht: Liegt die Station im Tal im Schatten, kann sie trotz klarem Himmel `cloudy` melden.
 
 Ist keine TAWES-Station konfiguriert, wird die Condition aus dem laufenden Zeitschritt des Vorhersagemodells abgeleitet. Die übrigen aktuellen Werte kommen, soweit vorhanden, aus der INCA-Analyse, siehe [Quelle der aktuellen Werte](#quelle-der-aktuellen-werte).
 
-#### Nowcast braucht NWP für die Bewölkung
+#### Nowcast braucht NWP oder Ensemble für die Bewölkung
 
-Der Nowcast liefert keine Bewölkung. Ist auch **NWP** gewählt, nimmt die Nowcast-Entität sie von dort; Ensemble reicht dafür nicht. Ohne bekannte Bewölkung gilt:
+Der Nowcast liefert keine Bewölkung. Die Nowcast-Entität nimmt sie aus **NWP** oder **Ensemble**, wenn eines davon mitgewählt ist. Sind beide gewählt, hat NWP Vorrang; Ensemble springt ein, wenn NWP für eine Stunde keine Bewölkung hat, zum Beispiel bei einem Ausfall. Ohne bekannte Bewölkung gilt:
 
 - **Aktuelle Bedingung ohne Station:** Bei trockenem Wetter ist sie `unknown`, bei Wind über 10 m/s `windy`. Regen und Schnee zeigt sie weiter an.
+- **Aktuelle Bedingung mit Station:** Tagsüber zeigt die gemessene Sonnenscheindauer die Bewölkung. Nachts, bei Sonne unter 5° und an Stationen ohne diese Messung auch tagsüber ist die Bedingung bei trockenem Wetter `unknown`. Niederschlag, Nebel und Wind ab 10 m/s zeigt sie weiter an.
 - **Stündliche Vorhersage:** Sie beginnt mit der laufenden Viertelstunde. Trockene Einträge haben keine Bedingung, die Wetterkarte zeigt dort kein Symbol. Bei Wind über 10 m/s steht auch hier `windy`. Mit Station hilft tagsüber die gemessene Sonnenscheindauer aus.
 
-Früher stand in beiden Fällen `sunny` oder `clear-night`, auch bei bedecktem Himmel. Automationen, die bei der Nowcast-Entität auf diese Zustände warten, brauchen zusätzlich das NWP-Modell.
+Früher stand in diesen Fällen `sunny` oder `clear-night`, auch bei bedecktem Himmel. Das betrifft **Automationen**, die auf diese Zustände warten:
+
+- **Nowcast-Entität ohne Station:** Für beide Zustände braucht sie zusätzlich NWP oder Ensemble.
+- **Nowcast-Entität mit Station:** `sunny` erkennt sie allein, solange die Station eine verwertbare Sonnenscheindauer misst. Für `clear-night` und für `sunny` ohne diese Messung oder bei Sonne unter 5° braucht sie zusätzlich NWP oder Ensemble.
+- **NWP- und Ensemble-Entität:** Sie kennen die Bewölkung aus dem eigenen Modell. Fehlt sie dort für die laufende Stunde, können auch sie mit Station `unknown` sein.
 
 Für die **Vorhersage** werden vorrangig der GeoSphere-Symbolcode (`sy`, alle 32 Codes inkl. Gewitter), sowie Wolkenbedeckung (`tcc`), Niederschlag (`rain_acc`, `snow_acc`) und Wind aus dem NWP-Modell verwendet. Bei stündlichen Vorhersagen wird `sy` direkt verwendet; für Tagesvorhersagen wird der ungünstigste (signifikanteste) `sy`-Code der Tagesstunden herangezogen. Akkumulierte Niederschlagssummen können die symbolbasierte Bedingung überschreiben, jedoch nicht `lightning-rainy` abstufen. Hohe Windgeschwindigkeiten (≥ 10 m/s) ergeben `windy` bzw. `windy-variant` bei klaren oder bewölkten Bedingungen.
 
@@ -526,7 +532,7 @@ automation:
 |---|---|---|
 | Sensoren bleiben auf "Nicht verfügbar" | API hat noch keinen erfolgreichen Refresh geschafft, oder der Ausfall dauert länger als das Höchstalter des Caches | Im Log nach `geosphere_austria_plus` filtern; der nächste Versuch folgt automatisch (Wiederholversuche nach 1 bis 30 min, sonst im regulären Abrufintervall von 10 bis 60 min) |
 | Wetter-Entität fehlt | 0 Modelle in Konfiguration ausgewählt | In Optionen mindestens ein Forecast-Modell wählen |
-| Nowcast-Entität zeigt bei trockenem Wetter *„Unbekannt“* | Die Bewölkung ist nicht bekannt, der Nowcast liefert sie nicht | In Optionen zusätzlich NWP wählen ([Details](#nowcast-braucht-nwp-für-die-bewölkung)) |
+| Nowcast-Entität zeigt bei trockenem Wetter *„Unbekannt“* | Die Bewölkung ist nicht bekannt, der Nowcast liefert sie nicht | In Optionen zusätzlich NWP oder Ensemble wählen ([Details](#nowcast-braucht-nwp-oder-ensemble-für-die-bewölkung)) |
 | TAWES-Sensoren fehlen | Keine TAWES-Station konfiguriert | In Optionen Station auswählen |
 | Forecast hat keine Daten | API-Modell antwortet zu langsam beim ersten Setup | Integration neu laden — `ConfigEntryNotReady` triggert automatischen Retry |
 | "Pressure (Reduced)" / "Global Radiation" / "Snow Height" / "Sunshine Duration" fehlen | Standardmäßig deaktiviert seit v2.10 | Im Entity-Register aktivieren (Einstellungen → Geräte & Dienste → Entität → Aktivieren) |

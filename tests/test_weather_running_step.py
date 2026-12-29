@@ -1,4 +1,4 @@
-"""Aktuelle Werte nur aus dem laufenden Zeitschritt, Bewölkung nie erfunden (#155)."""
+"""Aktuelle Werte nur aus dem laufenden Zeitschritt, Bewölkung nie erfunden (#155, #158)."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -215,15 +215,18 @@ class TestNowcastCondition:
         nwp = _coord([{"datetime": None, "tcc": 0.0}, {"tcc": 0.0}, *_hours(_at(10), [1.0])])
         assert _nowcast(nwp=nwp).condition == "cloudy"
 
-    @pytest.fixture(params=["not_selected", "failed", "no_value", "gap", "ensemble_only"])
+    @pytest.fixture(params=["not_selected", "failed", "no_value", "gap", "both_failed"])
     def no_cloud_cover(self, request):
-        """Fälle, in denen NWP für jetzt keine Bewölkung liefert."""
+        """Fälle, in denen weder NWP noch Ensemble für jetzt eine Bewölkung liefern."""
         return {
             "not_selected": {},
             "failed": {"nwp": _coord(_hours(_at(10), [1.0]), ok=False)},
             "no_value": {"nwp": _coord(_hours(_at(10), [None, 1.0]))},
             "gap": {"nwp": _coord([*_hours(_at(9), [0.0]), *_hours(_at(11), [0.0])])},
-            "ensemble_only": {"ensemble": _coord(_hours(_at(10), [1.0]))},  # #158
+            "both_failed": {
+                "nwp": _coord(_hours(_at(10), [1.0]), ok=False),
+                "ensemble": _coord(_hours(_at(10), [1.0]), ok=False),
+            },
         }[request.param]
 
     def test_dry_without_cloud_cover_is_unknown(self, no_cloud_cover):
@@ -267,6 +270,50 @@ class TestNowcastCondition:
         assert _nowcast(station=station, nwp=nwp).condition == "cloudy"
 
 
+class TestNowcastCloudCoverFromEnsemble:
+    """NWP hat Vorrang, je Stunde springt Ensemble ein (#158)."""
+
+    @pytest.mark.parametrize(("now", "tcc", "condition"), [
+        (NOON, 1.0, "cloudy"), (NIGHT, 1.0, "cloudy"),
+        (NOON, 0.7, "partlycloudy"), (NIGHT, 0.7, "partlycloudy"),
+        (NOON, 0.1, "sunny"), (NIGHT, 0.1, "clear-night"),
+        (NOON, 0.0, "sunny"), (NIGHT, 0.0, "clear-night"),
+    ])
+    def test_ensemble_alone(self, clock, now, tcc, condition):
+        clock(now)
+        ensemble = _coord(_hours(now.replace(minute=0), [tcc, 0.4]))
+        assert _nowcast(ensemble=ensemble).condition == condition
+
+    @pytest.mark.parametrize(("now", "condition"), [
+        (_at(11, 0) - MICROSECOND, "cloudy"), (_at(11, 0), "sunny"),
+    ])
+    def test_running_ensemble_hour_counts(self, clock, now, condition):
+        clock(now)
+        ensemble = _coord(_hours(_at(9), [0.0, 1.0, 0.0, 1.0]))
+        assert _entity(NOWCAST, _quarters(_at(9)), ensemble=ensemble).condition == condition
+
+    @pytest.mark.parametrize(("nwp_tcc", "condition"), [(1.0, "cloudy"), (0.0, "sunny")])
+    def test_nwp_goes_first(self, nwp_tcc, condition):
+        entity = _nowcast(
+            nwp=_coord(_hours(_at(10), [nwp_tcc])),
+            ensemble=_coord(_hours(_at(10), [1.0 - nwp_tcc])),
+        )
+        assert entity.condition == condition
+        assert entity._build_hourly_forecasts()[0].cloud_coverage == round(nwp_tcc * 100)
+
+    @pytest.mark.parametrize("nwp", [
+        pytest.param(_coord(_hours(_at(10), [0.0]), ok=False), id="failed"),
+        pytest.param(_coord(None, ok=False), id="never_loaded"),
+        pytest.param(_coord(_hours(_at(10), [None, 0.0])), id="no_value"),
+        pytest.param(_coord([*_hours(_at(9), [0.0]), *_hours(_at(11), [0.0])]), id="gap"),
+    ])
+    def test_ensemble_steps_in_for_nwp(self, nwp):
+        entity = _nowcast(nwp=nwp, ensemble=_coord(_hours(_at(10), [1.0])))
+        assert entity.condition == "cloudy"
+        first = entity._build_hourly_forecasts()[0]
+        assert (first.condition, first.cloud_coverage) == ("cloudy", 100)
+
+
 class TestOtherModels:
     @pytest.mark.parametrize("model", [NWP, ENSEMBLE])
     @pytest.mark.parametrize(("tcc", "condition"), [(1.0, "cloudy"), (0.0, "sunny"), (None, None)])
@@ -281,7 +328,7 @@ class TestOtherModels:
 
 
 # ---------------------------------------------------------------------------
-# Mit gültiger Station (unbekannte Bewölkung dort: #158)
+# Mit gültiger Station
 # ---------------------------------------------------------------------------
 
 def _station(**values):
@@ -304,9 +351,84 @@ class TestWithStation:
             entity = _entity(model, hours, station=station)
         assert entity.condition == "cloudy"
 
-    def test_unknown_cloud_cover_is_unchanged(self, clock):
+    @pytest.mark.parametrize(("now", "values"), [
+        pytest.param(NIGHT, {"SO": 0}, id="night"),
+        pytest.param(NIGHT, {}, id="night_without_sunshine_sensor"),
+        pytest.param(NOON, {}, id="day_without_sunshine_sensor"),
+    ])
+    @pytest.mark.parametrize("model", MODELS)
+    def test_unknown_cloud_cover_is_not_a_clear_sky(self, clock, model, now, values):
+        clock(now)
+        data = _quarters(now.replace(minute=0)) if model == NOWCAST else _hours(now.replace(minute=0), [None])
+        assert _entity(model, data, station=_station(**values)).condition is None
+
+    @pytest.mark.parametrize(("values", "condition"), [
+        ({"RR": 0.5}, "rainy"),
+        ({"RR": 1.5}, "pouring"),
+        ({"RR": 0.5, "TL": -2.0, "TP": -3.0}, "snowy"),
+        ({"RF": 98.0, "FF": 1.0}, "fog"),
+        ({"FF": 10.0}, "windy"),
+        ({"FF": 9.9}, None),
+    ])
+    @pytest.mark.parametrize("now", [NOON, NIGHT])
+    def test_measured_conditions_stay_without_cloud_cover(self, clock, now, values, condition):
+        clock(now)
+        assert _nowcast(station=_station(**values)).condition == condition
+
+    @pytest.mark.parametrize(("now", "tcc", "condition"), [
+        (NOON, 1.0, "cloudy"), (NIGHT, 1.0, "cloudy"),
+        (NOON, 0.0, "sunny"), (NIGHT, 0.0, "clear-night"),
+    ])
+    @pytest.mark.parametrize("source", ["nwp", "ensemble"])
+    def test_model_cloud_cover_without_sunshine_sensor(self, clock, source, now, tcc, condition):
+        clock(now)
+        model = _coord(_hours(now.replace(minute=0), [tcc]))
+        assert _nowcast(station=_station(), **{source: model}).condition == condition
+
+    @pytest.mark.parametrize(("elevation", "ensemble_tcc", "condition", "entry"), [
+        # Unter 5° sagt SO = 0 nichts aus, ab 5° heißt es bewölkt
+        (4.9, None, None, (None, None)),
+        (4.9, 0.0, "sunny", ("sunny", 0)),
+        (5.0, None, "cloudy", ("cloudy", 100)),
+        # Eintrag 1 h voraus: zwei Drittel Station, ein Drittel Ensemble
+        (5.0, 0.0, "cloudy", ("partlycloudy", 67)),
+    ])
+    def test_low_sun_with_sunshine_sensor(self, clock, elevation, ensemble_tcc, condition, entry):
+        clock(_at(10))
+        ensemble = None if ensemble_tcc is None else _coord(_hours(_at(10), [ensemble_tcc] * 2))
+        entity = _entity(
+            NOWCAST, _quarters(_at(10, 15)), station=_station(SO=0), ensemble=ensemble
+        )
+        with patch.object(weather_module, "solar_elevation", return_value=elevation):
+            assert entity.condition == condition
+            row = entity._build_hourly_forecasts()[3]
+        assert row.datetime[11:16] == "11:00"
+        assert (row.condition, row.cloud_coverage) == entry
+
+    @pytest.mark.parametrize("sy", [1, 4])
+    def test_nwp_entity_uses_neither_symbol_nor_ensemble(self, clock, sy):
         clock(NIGHT)
-        assert _nowcast(station=_station(SO=0)).condition == "clear-night"
+        entity = _entity(
+            NWP, [_step(_at(22), sy=sy)],
+            station=_station(), ensemble=_coord(_hours(_at(22), [1.0])),
+        )
+        assert entity.condition is None
+
+    def test_ensemble_entity_does_not_use_nwp(self, clock):
+        clock(NIGHT)
+        entity = _entity(
+            ENSEMBLE, _hours(_at(22), [None]),
+            station=_station(), nwp=_coord(_hours(_at(22), [1.0])),
+        )
+        assert entity.condition is None
+
+    @pytest.mark.parametrize(("now", "condition"), [(NOON, "sunny"), (NIGHT, "clear-night")])
+    def test_failed_station_still_uses_the_symbol(self, clock, now, condition):
+        """Ohne gültige Werte zählt die Station nicht (#155); sy 1 heißt wolkenlos."""
+        clock(now)
+        station = _coord({"RR": 0.0, "TL": 20.0}, ok=False)
+        entity = _entity(NWP, [_step(now.replace(minute=0), sy=1)], station=station)
+        assert entity.condition == condition
 
 
 # ---------------------------------------------------------------------------
@@ -340,6 +462,27 @@ class TestHourlyForecast:
         assert [row.cloud_coverage for row in rows] == [100] * 4 + [20] * 4 + [None]
         assert rows[-1].condition is None
 
+    def test_entries_take_the_ensemble_hour_they_lie_in(self, clock):
+        clock(_at(10, 1))
+        ensemble = _coord(_hours(_at(9), [0.0, 1.0, 0.2]))
+        rows = _entity(
+            NOWCAST, _quarters(_at(10, 15), 9), ensemble=ensemble
+        )._build_hourly_forecasts()
+        assert [row.cloud_coverage for row in rows] == [100] * 4 + [20] * 4 + [None]
+        assert [row.condition for row in rows] == ["cloudy"] * 4 + ["sunny"] * 4 + [None]
+
+    def test_source_can_change_from_hour_to_hour(self, clock):
+        """Eintrag 11:00 liegt in Stunde 10 (nur Ensemble), 11:15 in Stunde 11 (NWP)."""
+        clock(_at(10, 50))
+        rows = _entity(
+            NOWCAST, _quarters(_at(11), 2),
+            nwp=_coord(_hours(_at(11), [0.0])),
+            ensemble=_coord(_hours(_at(10), [1.0, 0.7])),
+        )._build_hourly_forecasts()
+        assert [(row.condition, row.cloud_coverage) for row in rows] == [
+            ("cloudy", 100), ("sunny", 0),
+        ]
+
     @pytest.mark.parametrize(("model", "now", "first"), [
         (NOWCAST, _at(11, 0) - MICROSECOND, "11:00"),
         (NOWCAST, _at(11, 0), "11:15"),
@@ -360,12 +503,13 @@ class TestHourlyForecast:
         rows = _entity(NOWCAST, _quarters(_at(11)), nwp=nwp)._build_hourly_forecasts()
         assert {row.condition for row in rows} == {"cloudy"}
 
-    def test_blend_with_the_station_still_uses_the_timestamp(self, clock):
+    @pytest.mark.parametrize("source", ["nwp", "ensemble"])
+    def test_blend_with_the_station_still_uses_the_timestamp(self, clock, source):
         clock(_at(10, 0))
-        nwp = _coord(_hours(_at(9), [1.0, 0.0, 1.0, 1.0]))
+        model = {source: _coord(_hours(_at(9), [1.0, 0.0, 1.0, 1.0]))}
         station = _station(SO=0)  # voll bewölkt
-        rows = _nowcast(station=station, nwp=nwp, first=_at(10, 45))._build_hourly_forecasts()
-        # 10:45 liegt 45 von 180 Minuten voraus: 75 % Station (1.0), 25 % NWP-Stunde 10 (0.0)
+        rows = _nowcast(station=station, first=_at(10, 45), **model)._build_hourly_forecasts()
+        # 10:45 liegt 45 von 180 Minuten voraus: 75 % Station (1.0), 25 % Modellstunde 10 (0.0)
         assert rows[0].cloud_coverage == 75
         # 11:15 liegt in der Stunde 11 (1.0)
         assert rows[2].cloud_coverage == 100
@@ -448,6 +592,26 @@ class TestStepBoundaryTimer:
         action(NOON)
         entity.async_write_ha_state.assert_called_once_with()
         entity._push_forecast_listeners.assert_called_once_with()
+
+    @pytest.mark.parametrize("station", [None, _station()])
+    async def test_new_ensemble_data_update_state_and_forecast_at_once(self, station):
+        """Der auf Ensemble registrierte Callback wirkt ohne neuen Nowcast-Abruf (#158)."""
+        ensemble = _coord(_hours(_at(10), [1.0]))
+        entity = _entity(NOWCAST, _quarters(_at(10, 45)), ensemble=ensemble, station=station)
+        entity.hass = MagicMock()
+        entity.hass.states.get.return_value = None
+        entity._push_forecast_listeners = MagicMock()
+        written = []
+        entity.async_write_ha_state = lambda: written.append(entity.condition)
+        await entity.async_added_to_hass()
+        assert entity.condition == "cloudy"
+
+        ensemble.data = _hours(_at(10), [0.1])
+        ensemble.async_add_listener.call_args.args[0]()
+
+        assert written == ["sunny"]
+        entity._push_forecast_listeners.assert_called_once_with()
+        assert entity._build_hourly_forecasts()[0].cloud_coverage == 10
 
     def test_state_and_forecast_change_at_the_boundary_without_new_data(self, clock):
         steps = _quarters(_at(10, 45), 4)
