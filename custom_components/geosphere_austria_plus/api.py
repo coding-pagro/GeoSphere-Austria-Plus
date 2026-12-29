@@ -1009,12 +1009,17 @@ class GeoSphereApi:
                 data = await resp.json(content_type=None)
             raw_warnings = data.get("properties", {}).get("warnings", [])
             result: list[dict[str, Any]] = []
-            for w in raw_warnings:
+            for item in raw_warnings:
+                # Die Felder stehen unter properties. Die API-Beschreibung nennt sie
+                # direkt in der Warnung, deshalb gilt auch diese Form.
+                w = item.get("properties", item)
                 raw = w.get("rawinfo", {})
                 result.append({
                     "id": w.get("warnid"),
                     "type_id": w.get("warntypid"),
-                    "level": int(w.get("warnstufeid") or 0),
+                    # Ohne Feld ein Fehler: Eine Warnung in unbekannter Form darf nicht
+                    # als „Keine Warnung“ erscheinen.
+                    "level": int(w["warnstufeid"] or 0),
                     "begin": _warning_time(raw.get("start")),
                     "end": _warning_time(raw.get("end")),
                     "text": w.get("text", ""),

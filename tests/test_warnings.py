@@ -59,9 +59,23 @@ _SAMPLE_RESPONSE = {
     "type": "Feature",
     "properties": {
         "location": {"type": "Municipal", "properties": {"name": "Wien"}},
-        "warnings": [_SAMPLE_WARNING],
+        "warnings": [{"type": "Warning", "properties": _SAMPLE_WARNING}],
     },
 }
+
+# Echte Antwort für Spital am Semmering vom 28.12.2026 (lang=en), ungekürzt.
+_REAL_WARNINGS = [{"type": "Warning", "properties": {
+    "warnid": 4908, "chgid": 3, "verlaufid": 1, "warntypid": 1,
+    "begin": "28.12.2026 09:00", "end": "29.12.2026 10:00",
+    "create": "2026-12-27 16:30:00+00",
+    "text": "Yellow Storm Warning from Mon, 2026-12-28 to Tue, 2026-12-29",
+    "auswirkungen": (
+        "* Caution! Wind speeds exceeding 70 km/hr are anticipated. The major peril "
+        "stems from falling branches and loosed objects."
+    ),
+    "empfehlungen": None, "meteotext": None, "updategrund": None, "warnstufeid": 1,
+    "rawinfo": {"wtype": 1, "wlevel": 1, "start": "1798444800", "end": "1798534800"},
+}}]
 
 _EMPTY_RESPONSE = {
     "type": "Feature",
@@ -94,6 +108,41 @@ class TestGetWarnings:
         assert w["recommendations"] == "* Seien Sie vorsichtig"
         assert w["begin"] == 1679896800
         assert w["end"] == 1679932800
+
+    async def test_real_answer_reaches_the_sensor(self):
+        """Bis v3.5.0b2 kam jede echte Warnung als Stufe 0 ohne Typ und Text an."""
+        payload = {"properties": {"warnings": _REAL_WARNINGS}}
+        session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
+        warnings = await GeoSphereApi(session).get_warnings(47.63, 15.83)
+
+        sensor = _make_sensor(warnings)
+        sensor.coordinator.evaluation_time = 1798500000  # während der Warnung
+        assert sensor.native_value == 1
+        [attributes] = sensor.extra_state_attributes["warnings"]
+        assert attributes["type"] == "Sturm"
+        assert attributes["text"].startswith("Yellow Storm Warning")
+        assert attributes["begin"] == "2026-12-28T08:00:00+00:00"
+        assert attributes["end"] == "2026-12-29T09:00:00+00:00"
+        assert "recommendations" not in attributes
+
+        sensor.coordinator.evaluation_time = 1798534800  # beendet
+        assert sensor.native_value == 0
+
+    async def test_flat_warnings_like_in_the_api_description(self):
+        payload = {"properties": {"warnings": [_SAMPLE_WARNING]}}
+        session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
+        [warning] = await GeoSphereApi(session).get_warnings(48.21, 16.37)
+        assert (warning["type_id"], warning["level"]) == (1, 2)
+
+    @pytest.mark.parametrize("warning", [
+        {}, {"type": "Warning", "properties": {}}, {"type": "Warning", "data": _SAMPLE_WARNING},
+    ])
+    async def test_unknown_format_is_an_error(self, warning):
+        """Nie „Keine Warnung“ zeigen, wenn GeoSphere eine Warnung meldet."""
+        payload = {"properties": {"warnings": [warning]}}
+        session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
+        with pytest.raises(GeoSphereApiError, match="Fehler beim Abrufen der Warnungen"):
+            await GeoSphereApi(session).get_warnings(48.21, 16.37)
 
     async def test_empty_warnings_list(self):
         session = MagicMock()
