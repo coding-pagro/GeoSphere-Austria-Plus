@@ -194,6 +194,8 @@ class _RetryMixin:
     # True, wenn der nächste Fehler selbst zu melden ist: Home Assistant schweigt,
     # sobald last_update_success schon False ist.
     _report_failure: bool = False
+    # Quelle, deren Ausfall gemeldet ist, solange der Cache ihn überbrückt
+    _outage_label: str | None = None
 
     if TYPE_CHECKING:
         # Nur für mypy: Zur Laufzeit stünde die Methode in der MRO vor
@@ -238,9 +240,12 @@ class _RetryMixin:
         self._serving_cache = False
         self._expiry_logged = False
         self._report_failure = False
+        self._outage_label = None
 
     def _retry_on_success(self, data: Any) -> Any:
         """Daten cachen, Retry-Zähler zurücksetzen, geplante Retries abbrechen."""
+        if self._outage_label is not None:
+            _LOGGER.info("%s wieder erreichbar", self._outage_label)
         self._reset_retry_state()
         self._last_good_data = data
         self._last_good_time = _monotonic()
@@ -290,6 +295,7 @@ class _RetryMixin:
         elif expired:
             log = _LOGGER.debug if self._expiry_logged else _LOGGER.warning
             self._expiry_logged = True
+            self._outage_label = None  # Das Ende meldet jetzt Home Assistant.
             log(
                 "%s nicht erreichbar, letzte Daten älter als %d min, Cache "
                 "abgelaufen (Retry in %d min): %s",
@@ -297,7 +303,9 @@ class _RetryMixin:
                 describe_error(err),
             )
         else:
-            _LOGGER.warning(
+            log = _LOGGER.warning if self._outage_label is None else _LOGGER.debug
+            self._outage_label = label
+            log(
                 "%s nicht erreichbar, verwende letzte bekannte Daten (Retry in %d min): %s",
                 label, delay, describe_error(err),
             )
@@ -1368,7 +1376,9 @@ class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         try:
-            data = await self._api.get_warnings(self.lat, self.lon)
+            # Bei jedem Abruf gelesen: Die Sprache lässt sich im Betrieb umstellen.
+            german = str(self.hass.config.language).split("-")[0] == "de"
+            data = await self._api.get_warnings(self.lat, self.lon, "de" if german else "en")
             self._retry_on_success(data)
             return data
         except GeoSphereApiError as err:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import pytest
@@ -486,6 +487,36 @@ class TestOpenMeteoCoordinatorErrorPaths:
             "Open-Meteo nicht erreichbar, verwende letzte bekannte Daten "
             "(Retry in 1 min): Zeitüberschreitung"
         ) in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_an_outage_is_logged_once_with_its_end(self, caplog):
+        """Sonst schreibt jeder Wiederholungsversuch eine Warnung ins Log."""
+        caplog.set_level(logging.INFO, logger="custom_components.geosphere_austria_plus")
+        coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
+        coord._session = MagicMock()
+        coord._last_good_data = [{"datetime": "2026-11-28"}]
+        fetch = AsyncMock(side_effect=TimeoutError())
+
+        def levels():
+            result = [record.levelname for record in caplog.records]
+            caplog.clear()
+            return result
+
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily", fetch
+        ):
+            for _ in range(2):  # auch der nächste Ausfall meldet sich wieder
+                fetch.side_effect = TimeoutError()
+                for _ in range(3):
+                    await coord._async_update_data()
+                assert levels() == ["WARNING"]
+                fetch.side_effect = None
+                fetch.return_value = [{"datetime": "2026-11-29"}]
+                await coord._async_update_data()
+                assert "Open-Meteo wieder erreichbar" in caplog.text
+                assert levels() == ["INFO"]
+                await coord._async_update_data()
+                assert levels() == []
 
     @pytest.mark.asyncio
     async def test_timeout_is_named_when_the_cache_expired(self, caplog):

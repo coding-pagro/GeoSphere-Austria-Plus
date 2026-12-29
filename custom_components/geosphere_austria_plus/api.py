@@ -995,7 +995,7 @@ class GeoSphereApi:
         lang: str = "de",
     ) -> list[dict[str, Any]]:
         """
-        Aktive Wetterwarnungen für einen Koordinatenpunkt abrufen.
+        Aktive Wetterwarnungen für einen Koordinatenpunkt abrufen (lang: de oder en).
         Gibt eine Liste normalisierter Warnungs-Dicts zurück.
         """
         url = (
@@ -1022,9 +1022,11 @@ class GeoSphereApi:
                     "level": int(w["warnstufeid"] or 0),
                     "begin": _warning_time(raw.get("start")),
                     "end": _warning_time(raw.get("end")),
-                    "text": w.get("text", ""),
-                    "effects": w.get("auswirkungen", ""),
-                    "recommendations": w.get("empfehlungen", ""),
+                    # Texte können null sein, auf Englisch etwa die Empfehlungen.
+                    "text": w.get("text"),
+                    "effects": w.get("auswirkungen"),
+                    "recommendations": w.get("empfehlungen"),
+                    "reason": w.get("meteotext"),
                 })
             return result
         except RESPONSE_ERRORS as err:
