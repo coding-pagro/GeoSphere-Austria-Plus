@@ -2716,6 +2716,26 @@ class TestLocalDailyForecast:
         assert [f["datetime"][8:10] for f in result[:3]] == ["15", "16", "17"]
         assert len(self._forecast(forecast_coord)) == 1
 
+    @pytest.mark.parametrize("stamp", ["kaputt", None])
+    def test_broken_open_meteo_day_is_skipped(self, forecast_coord, at, stamp):
+        at("2026-07-15T10:00")
+        forecast_coord.data = self._run("2026-07-15T06:00")
+        om = self._om("2026-07-15")
+        om.data.insert(0, {"datetime": stamp, "condition": "pouring"})
+        assert self._forecast(forecast_coord, om) == self._forecast(
+            forecast_coord, self._om("2026-07-15")
+        )
+
+    def test_gap_without_open_meteo_ends_the_forecast(self, forecast_coord, at):
+        """Übermorgen ist vollständig, darf aber nicht direkt auf heute folgen."""
+        at("2026-07-15T16:00")
+        entries = self._run("2026-07-15T12:00")
+        forecast_coord.data = entries
+        assert len(self._forecast(forecast_coord)) == 3
+        gap = datetime(2026, 7, 16, 12, tzinfo=timezone.utc).isoformat()
+        forecast_coord.data = [e for e in entries if e["datetime"] != gap]
+        assert [f["datetime"][:10] for f in self._forecast(forecast_coord)] == ["2026-07-15"]
+
     def test_missing_day_ends_the_forecast(self, forecast_coord, at):
         at("2026-07-15T10:00")
         forecast_coord.data = self._run("2026-07-15T06:00")

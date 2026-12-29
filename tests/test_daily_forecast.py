@@ -175,8 +175,24 @@ class TestCompleteDays:
         gap = [e for e in entries if e["datetime"] != _utc(missing).isoformat()]
         assert len(gap) == len(entries) - 1
         assert [summary.day for summary in _days(gap)] == [JUNE_15]
-        # Eine doppelte Stunde ersetzt die fehlende nicht
-        assert len(_days([*gap, gap[-1]])) == 1
+        # Weder eine doppelte Stunde noch eine außerhalb des Rasters ersetzt die fehlende
+        between = {**gap[-1], "datetime": (_utc(missing) + HOUR / 2).isoformat()}
+        assert len(_days([*gap, gap[-1]])) == len(_days([*gap, between])) == 1
+
+    @pytest.mark.parametrize("stamp", ["2026-06-15T10:00:00+00:00", "2026-06-15T12:00:00+02:00"])
+    def test_duplicate_hour_counts_once(self, stamp):
+        entries = _at(_day(), _utc("2026-06-15T10:00"), rain_acc=0.6)
+        [today] = _days([*entries, {"datetime": stamp, "tcc": 0.0, "rain_acc": 0.6}])
+        assert (today.precipitation, today.condition) == (0.6, "sunny")
+
+    def test_repeated_local_hour_counts_twice(self):
+        """2 Uhr am Tag der Umstellung im Oktober gibt es zweimal, in UTC sind es zwei Stunden."""
+        day = date(2026, 10, 25)
+        entries = _day(day)
+        for stamp in ("2026-10-25T00:00", "2026-10-25T01:00"):
+            _at(entries, _utc(stamp), rain_acc=0.6)
+        [summary] = _days(entries, now=_utc("2026-10-24T22:30"))
+        assert (summary.precipitation, summary.condition) == (1.2, "rainy")
 
     def test_today_may_have_gaps(self):
         assert len(_days(_day()[:5] + _day()[9:12])) == 1
@@ -236,6 +252,10 @@ class TestDayCondition:
     def test_neighbouring_thunderstorm_does_not_count(self):
         entries = _day() + _at(_day(date(2026, 6, 16)), _utc("2026-06-15T22:00"), sy=27)
         assert [d.condition for d in _days(entries)] == ["sunny", "lightning-rainy"]
+
+    def test_invalid_symbol_is_ignored(self):
+        entries = _at(_day(), _utc("2026-06-15T10:00"), sy="kaputt")
+        assert _condition(entries) == "sunny"
 
     def test_ensemble_has_no_symbols(self):
         assert _condition(_day(sy=27), symbols=False) == "sunny"

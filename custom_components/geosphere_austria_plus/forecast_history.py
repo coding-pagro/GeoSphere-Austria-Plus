@@ -60,7 +60,8 @@ def _is_intact(entry: Any) -> bool:
         isinstance(entry, dict)
         and parse_time(entry.get("datetime")) is not None
         and all(
-            value is None or isinstance(value, (int, float))
+            # type() statt isinstance: true und false sind sonst auch Zahlen.
+            value is None or type(value) in (int, float)
             for key, value in entry.items()
             if key != "datetime"
         )

@@ -949,11 +949,8 @@ class GeoSphereWeatherEntity(
         }
 
         om_data = self._open_meteo_data
-        if not om_data:
-            return list(gs_days.values())[:7]
-
         om_days: dict[date, dict[str, Any]] = {}
-        for om_entry in om_data:
+        for om_entry in om_data or []:
             try:
                 om_day = datetime.fromisoformat(om_entry.get("datetime", "")).date()
             except (ValueError, TypeError):
@@ -964,7 +961,7 @@ class GeoSphereWeatherEntity(
         # endet die Vorhersage davor statt mit einer Lücke.
         today = local_day(now)
         result: list[Forecast] = []
-        for offset in range(self._open_meteo_forecast_days):
+        for offset in range(self._open_meteo_forecast_days if om_data else 7):
             day = today + timedelta(days=offset)
             day_entry = gs_days.get(day) or om_days.get(day)
             if day_entry is not None:

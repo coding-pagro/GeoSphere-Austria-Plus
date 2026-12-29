@@ -174,7 +174,7 @@ class TestPersistence:
         history = await _loaded()
         assert await history.async_merge(NWP, _run(3), MIDNIGHT) == _run(3)
 
-    @pytest.mark.parametrize("value", ["kaputt", [1.0], {"a": 1}])
+    @pytest.mark.parametrize("value", ["kaputt", True, [1.0], {"a": 1}])
     async def test_hours_with_damaged_values_are_dropped(self, value):
         """Sonst scheiterte die Berechnung der Tageswerte."""
         import json

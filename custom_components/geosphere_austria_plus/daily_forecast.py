@@ -20,6 +20,9 @@ from .wind import wind_speed_from_uv
 # NWP- und Ensemble-Einträge beschreiben die Stunde ab ihrem Zeitstempel.
 _STEP = timedelta(hours=1)
 
+# Einträge eines Tages nach Zeitpunkt in UTC
+_Hours = dict[datetime, dict[str, Any]]
+
 # Ab dieser Tagessumme (mm, Regen und Schnee zusammen) bestimmt der Niederschlag
 # das Tagessymbol. 1 mm ist in der Klimastatistik die übliche Grenze für einen
 # Niederschlagstag.
@@ -53,11 +56,12 @@ def summarize_days(
 
     symbols: Das Modell liefert den Wettersymbolcode sy (nur NWP).
     """
-    days: dict[date, list[tuple[datetime, dict[str, Any]]]] = defaultdict(list)
+    # Je Zeitpunkt ein Eintrag: Eine doppelte Stunde zählte sonst zweimal.
+    days: dict[date, _Hours] = defaultdict(dict)
     for entry in entries:
         dt = parse_time(entry.get("datetime"))
         if dt is not None:
-            days[local_day(dt)].append((dt.astimezone(timezone.utc), entry))
+            days[local_day(dt)][dt.astimezone(timezone.utc)] = entry
     today = local_day(now)
     return [
         _summarize(day, hours, lon, symbols=symbols)
@@ -66,10 +70,10 @@ def summarize_days(
     ]
 
 
-def _is_complete(day: date, hours: list[tuple[datetime, dict[str, Any]]]) -> bool:
+def _is_complete(day: date, hours: _Hours) -> bool:
     """True, wenn jede Stunde des Tages vorliegt (23, 24 oder 25)."""
     start = day_start(day)
-    present = {dt for dt, _ in hours if (dt - start) % _STEP == timedelta(0)}
+    present = [dt for dt in hours if (dt - start) % _STEP == timedelta(0)]
     return len(present) == (day_start(day + timedelta(days=1)) - start) // _STEP
 
 
@@ -83,15 +87,15 @@ def _mean(values: list[float]) -> float | None:
 
 def _summarize(
     day: date,
-    hours: list[tuple[datetime, dict[str, Any]]],
+    hours: _Hours,
     lon: float,
     *,
     symbols: bool,
 ) -> DaySummary:
-    entries = [entry for _, entry in hours]
+    entries = list(hours.values())
     # Das Tagesfenster zeigt die Stunden, in denen Menschen wach sind: Klare
     # Nächte sollen einen trüben Tag nicht aufhellen.
-    daytime = [entry for dt, entry in hours if in_daily_window(dt, lon)]
+    daytime = [entry for dt, entry in hours.items() if in_daily_window(dt, lon)]
     temperatures = _values(entries, "t2m")
     # rain_acc/snow_acc sind bei allen Modellen Werte je Zeitschritt (mm).
     # Gerundet nur gegen Fließkommareste: 10 × 0,1 mm sind 1 mm, 0,996 mm nicht.
