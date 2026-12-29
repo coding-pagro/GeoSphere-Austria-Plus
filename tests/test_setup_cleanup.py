@@ -210,6 +210,29 @@ async def test_failing_shutdown_does_not_stop_the_cleanup():
     assert histories[0]._closed is True
 
 
+async def test_failing_cancel_does_not_stop_the_cleanup():
+    hass, entry, created = _hass(), _entry([]), []
+    station_retrier = MagicMock()
+    histories = []
+
+    async def _forward(*_args):
+        coordinators = hass.data[DOMAIN]["id"]
+        histories.append(coordinators["forecast_history"])
+        remove = coordinators[integration._CANCEL_STATION_RETRIER]
+        station_retrier.side_effect = lambda: (remove(), 1 / 0)
+        coordinators[integration._CANCEL_STATION_RETRIER] = station_retrier
+        raise asyncio.CancelledError
+
+    hass.config_entries.async_forward_entry_setups = _forward
+    with _track(created), patch.object(integration, "er"):
+        with pytest.raises(asyncio.CancelledError):
+            await integration.async_setup_entry(hass, entry)
+    station_retrier.assert_called_once()
+    assert all(c_._retries_stopped and c_.shut_down for c_ in created)
+    hass.config_entries.async_unload_platforms.assert_awaited_once()
+    assert histories[0]._closed is True
+
+
 async def test_cancelled_cleanup_still_closes_the_history():
     hass, entry, created = _hass(), _entry([]), []
     hass.config_entries.async_unload_platforms.side_effect = asyncio.CancelledError

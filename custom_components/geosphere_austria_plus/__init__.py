@@ -436,19 +436,25 @@ def _stop_coordinators(coordinators: dict[str, Any]) -> None:
     """Retries, eigene Zeitgeber und den TAWES-Listener abmelden (idempotent).
 
     Danach läuft kein Refresh oder Callback mehr auf einem zerstörten Coordinator.
+    Scheitert eine Abmeldung, laufen die übrigen trotzdem.
     """
     # pop: Home Assistant wirft beim zweiten Abmelden desselben Listeners.
-    cancel_station_retrier = coordinators.pop(_CANCEL_STATION_RETRIER, None)
-    if cancel_station_retrier is not None:
-        cancel_station_retrier()
+    cancels = [coordinators.pop(_CANCEL_STATION_RETRIER, None)]
     for coord in _iter_coordinators(coordinators):
-        coord.stop_retries()
-        for name in (
-            "cancel_reset_listener", "cancel_quarter_listener", "cancel_boundary_listener"
-        ):
-            cancel = getattr(coord, name, None)
-            if callable(cancel):
-                cancel()
+        cancels.append(coord.stop_retries)
+        cancels.extend(
+            getattr(coord, name, None)
+            for name in (
+                "cancel_reset_listener", "cancel_quarter_listener", "cancel_boundary_listener"
+            )
+        )
+    for cancel in cancels:
+        if not callable(cancel):
+            continue
+        try:
+            cancel()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Aufräumen unvollständig: %s", describe_error(err))
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

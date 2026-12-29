@@ -61,8 +61,8 @@ _URL = re.compile(r"""https?://[^\s'"<>)\]]++""")
 # Kodierte Zeichen, die in oder zwischen Zahlen stehen: Leerzeichen + , - . ;
 _ENCODED = re.compile(r"%(20|2[BbCcDdEe]|3[Bb])")
 _PRECISE_NUMBER = re.compile(
-    # Uhrzeit samt Sekundenbruchteilen: bleibt stehen
-    r"(?P<time>\d{1,2}:\d{2}:\d{2}(?:[.,]\d++)?)"
+    # Uhrzeit: Nur Sekundenbruchteile und Zahlen hinter einem Komma werden gekürzt.
+    r"(?P<time>\d{1,2}:\d{2}:\d{2}(?:\.\d++|(?:,[+-]?\d++(?!\.\d))+)?)"
     # Dezimalzahl, auch mit Exponent; keine IP-Adressen und dreiteiligen Versionen
     r"|(?<![\d.])[+-]?\d++\.(?P<decimals>\d++)(?P<exponent>[eE][+-]?\d++)?(?!\.?\d)"
     # Dezimalkomma, auch mehrere Zahlen hintereinander; keine Listen von Stationsnummern
@@ -74,13 +74,11 @@ _PRECISE_NUMBER = re.compile(
 
 def _round_number(match: re.Match[str]) -> str:
     text = match[0]
-    if match["comma"]:
+    if match["time"] or match["comma"]:
         # „48,207,16,374“: Wo eine Zahl endet, ist nicht zu erkennen. Daher jede
         # Zifferngruppe hinter einem Komma kürzen, egal wozu sie gehört.
-        return re.sub(r"(,[+-]?\d\d)\d+", r"\1", text)
-    if match["time"] or (
-        match["decimals"] and len(match["decimals"]) <= 2 and not match["exponent"]
-    ):
+        return re.sub(r"([.,][+-]?\d\d)\d+", r"\1", text)
+    if match["decimals"] and len(match["decimals"]) <= 2 and not match["exponent"]:
         return text
     value = float(text)
     # + 0.0 macht aus -0.0 eine 0.0

@@ -1,7 +1,9 @@
 """Keine genauen Koordinaten in Log und Fehlermeldungen (#162)."""
 from __future__ import annotations
 
+import itertools
 import logging
+import re
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
@@ -55,6 +57,11 @@ POINTS = [(48.207, 16.374), (48.2082, 16.3738), (48.20817, 16.37382)]
     ("lat_lon=48%2C207%2c16%2C374", "lat_lon=48,20,16,37"),
     ("lat=48%2C207%3B%20lon=%2D16%2E374", "lat=48,20; lon=-16.37"),
     ("48.207%2016.374", "48.21 16.37"),
+    # Uhrzeit davor
+    ("12:00:00,48.20817,16.37382", "12:00:00,48.21,16.37"),
+    ("12:00:00%2C48.20817%2C16.37382", "12:00:00,48.21,16.37"),
+    ("12:00:00,48,207,16,374", "12:00:00,48,20,16,37"),
+    ("12:00:00.123456+00:00 und 12:00:00,123", "12:00:00.12+00:00 und 12:00:00,12"),
     # Adressen verlieren nur ihre Abfrage
     ("url='https://a.at/v1/x?lat_lon=48.20817,16.37382'", "url='https://a.at/v1/x'"),
     ("(http://a.at/x?lat=48.20817) Ende", "(http://a.at/x) Ende"),
@@ -64,18 +71,40 @@ POINTS = [(48.207, 16.374), (48.2082, 16.3738), (48.20817, 16.37382)]
     ("48.21, 16.3 und 5", "48.21, 16.3 und 5"),
     ("192.168.178.21", "192.168.178.21"),
     ("Version 2024.11.123", "Version 2024.11.123"),
-    ("2026-12-29 12:00:00.123456+00:00", "2026-12-29 12:00:00.123456+00:00"),
+    ("2026-12-29 12:00:00+00:00", "2026-12-29 12:00:00+00:00"),
     ("a12e5f 11e5x nwp-v2-1h-1km", "a12e5f 11e5x nwp-v2-1h-1km"),
     ("550e8400-41e2-41d4-a716-446655440000", "550e8400-41e2-41d4-a716-446655440000"),
     ("1234567e-1234-41d4-a716-44665544000e", "1234567e-1234-41d4-a716-44665544000e"),
     ("11035,11036 und 48.2,1637", "11035,11036 und 48.2,1637"),
     ("1,2,3,4", "1,2,3,4"),
-    ("12:00:00,123", "12:00:00,123"),
     ("Kennung 41e2", "Kennung 41e2"),
     ("1.0e999", "1.0e999"),
 ])
 def test_redact_location(text, expected):
     assert redact_location(text) == expected
+
+
+BEFORE = [
+    "", "5,", "171.5,", "11035,", "x=", "[", "-", "12:00:00,", "12:00:00.123,", "12:30:",
+    "2026-12-29,", "10.0.0.1,", "1e-5,", "%20", "http://a.at/", "http://a.at/x(1)?p=",
+]
+BETWEEN = [",", ", ", ";", " ", ":", "_", "-", ",-", "/", "%2C", "&lon=", "],["]
+AFTER = ["", ",171", ",171.5", ".", "]", "°E", "E", ",12:00:00", "/x", "-1"]
+
+
+@pytest.mark.parametrize("lon_mark", [".", ",", "%2E", "%2C"])
+@pytest.mark.parametrize("lat_mark", [".", ",", "%2E", "%2C"])
+def test_no_context_keeps_an_exact_coordinate(lat_mark, lon_mark):
+    """Jede Schreibweise mit jedem Text davor, dazwischen und danach."""
+    exact = re.compile(r"(?<!\d)(48|16)([.,]|%2[EC])\d{3}")
+    leaks = []
+    for lat, lon in (("207", "374"), ("20817", "37382"), ("2", "374")):
+        for before, between, after in itertools.product(BEFORE, BETWEEN, AFTER):
+            text = f"{before}48{lat_mark}{lat}{between}16{lon_mark}{lon}{after}"
+            assert exact.search(text)
+            if exact.search(redact_location(text)):
+                leaks.append(text)
+    assert leaks == []
 
 
 @pytest.mark.parametrize("text", [
