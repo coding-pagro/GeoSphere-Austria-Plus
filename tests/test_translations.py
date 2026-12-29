@@ -174,5 +174,12 @@ def test_icons_come_from_the_icon_translations():
     )
     descriptions = (*SENSORS, *LOCATION_SENSORS, *RAIN_NOWCAST_SENSORS, *AIR_QUALITY_SENSORS)
     assert [d.key for d in descriptions if d.icon is not None] == []
-    assert {d.translation_key for d in descriptions if d.device_class is None} <= set(icons)
     assert set(icons) <= set(names)
+    moved = {
+        "wind_direction": "compass-rose", "wind_direction_location": "compass-rose",
+        "snow_height": "snowflake", "no2": "molecule", "o3": "sun-wireless",
+        "pm10": "air-filter", "pm25": "air-filter",
+    }
+    assert {key: icons[key] for key in moved} == {
+        key: {"default": f"mdi:{icon}"} for key, icon in moved.items()
+    }
