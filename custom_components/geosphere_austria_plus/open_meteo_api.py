@@ -8,14 +8,18 @@ from typing import Any
 import aiohttp
 from aiohttp import ClientTimeout
 
+from .daily_forecast import day_condition
 from .daily_window import LOCAL_TIME_ZONE, in_daily_window, local_day
 from .const import (
     OPEN_METEO_API_BASE,
     OPEN_METEO_DAILY_PARAMS,
     OPEN_METEO_FORECAST_DAYS,
     OPEN_METEO_MODEL,
-    WMO_TO_HA_CONDITION_MAP,
+    WMO_TO_SY_MAP,
 )
+
+# Open-Meteo gibt Schneefall in cm an: 7 cm Schnee entsprechen 10 mm Wasser.
+_SNOW_CM_PER_MM = 0.7
 
 
 async def fetch_open_meteo_daily(
@@ -38,7 +42,7 @@ async def fetch_open_meteo_daily(
         "precipitation_unit": "mm",
         "wind_speed_unit": "ms",
         "daily": OPEN_METEO_DAILY_PARAMS,
-        "hourly": "cloud_cover",
+        "hourly": "cloud_cover,weather_code",
         "timezone": LOCAL_TIME_ZONE,
     }
 
@@ -54,7 +58,10 @@ async def fetch_open_meteo_daily(
     utc_offset = _utc_offset(data)
     daily = data["daily"]
     times: list[str] = daily["time"]
-    daytime_cloud_cover = _daytime_cloud_cover_by_day(data.get("hourly"), lon, utc_offset)
+    hourly: dict[str, Any] = data.get("hourly") or {}
+    daytime_cloud_cover = _hourly_by_day(hourly, "cloud_cover", lon, utc_offset)
+    codes = _hourly_by_day(hourly, "weather_code")
+    daytime_codes = _hourly_by_day(hourly, "weather_code", lon, utc_offset)
     result: list[dict[str, Any]] = []
 
     for i, day_str in enumerate(times):
@@ -70,15 +77,26 @@ async def fetch_open_meteo_daily(
                 return None
             return arr[idx]
 
-        weather_code = _v("weather_code")
-        if weather_code is not None:
-            condition = WMO_TO_HA_CONDITION_MAP.get(int(weather_code), "partlycloudy")
-        else:
-            condition = "partlycloudy"
+        # Wie bei GeoSphere über das Tagesfenster: Open-Meteos cloud_cover_mean mittelt
+        # über 24 h und läge mit klaren Nächten deutlich darunter.
+        clouds = daytime_cloud_cover.get(day_str)
+        cloud_cover = sum(clouds) / len(clouds) if clouds else _v("cloud_cover_mean")
+        rain, snow = _rain_and_snow(_v("precipitation_sum"), _v("snowfall_sum"))
+        # Der Tagescode ist der höchste aller 24 Stunden. Er allein machte aus etwas
+        # Regen in der Nacht einen Regentag und gilt nur, wenn die Stunden fehlen.
+        daily_code = [_v("weather_code")]
+        condition = day_condition(
+            all_sy=_to_sy(codes.get(day_str, daily_code)),
+            daytime_sy=_to_sy(daytime_codes.get(day_str, []) if day_str in codes else daily_code),
+            rain=rain,
+            snow=snow,
+            cloud_cover=None if cloud_cover is None else cloud_cover / 100,
+            wind_max=_v("wind_speed_10m_max") or 0.0,
+        )
 
         entry: dict[str, Any] = {
             "datetime": dt_utc.isoformat(),
-            "condition": condition,
+            "condition": condition or "partlycloudy",
             "is_daytime": True,
         }
 
@@ -91,7 +109,6 @@ async def fetch_open_meteo_daily(
         _put(entry, "native_wind_gust_speed", _v("wind_gusts_10m_max"))
         _put(entry, "wind_bearing", _v("wind_direction_10m_dominant"))
         _put(entry, "humidity", _v("relative_humidity_2m_mean"))
-        cloud_cover = daytime_cloud_cover.get(day_str, _v("cloud_cover_mean"))
         _put(entry, "cloud_coverage", round(cloud_cover) if cloud_cover is not None else None)
         _put(entry, "native_pressure", _v("pressure_msl_mean"))
         _put(entry, "native_dew_point", _v("dew_point_2m_mean"))
@@ -118,24 +135,39 @@ def _utc_offset(data: dict[str, Any]) -> timedelta:
     return timedelta(seconds=seconds)
 
 
-def _daytime_cloud_cover_by_day(
-    hourly: dict[str, Any] | None, lon: float, utc_offset: timedelta
-) -> dict[str, float]:
-    """Mittlere Bewölkung (%) je Tag der Antwort über das Tagesfenster, wie bei GeoSphere.
-
-    Open-Meteos cloud_cover_mean mittelt über 24 h; mit klaren Nächten läge er
-    sonst deutlich unter dem Wert der GeoSphere-Tage davor.
-    """
-    if not hourly:
-        return {}
+def _hourly_by_day(
+    hourly: dict[str, Any],
+    key: str,
+    lon: float | None = None,
+    utc_offset: timedelta = timedelta(0),
+) -> dict[str, list[float]]:
+    """Vorhandene Stundenwerte je Tag der Antwort, mit lon nur jene im Tagesfenster."""
     by_day: dict[str, list[float]] = defaultdict(list)
-    for time_str, value in zip(hourly.get("time", []), hourly.get("cloud_cover", [])):
+    for time_str, value in zip(hourly.get("time", []), hourly.get(key, [])):
         if value is None:
             continue
         dt = datetime.fromisoformat(time_str)
-        if in_daily_window(dt - utc_offset, lon):
+        if lon is None or in_daily_window(dt - utc_offset, lon):
             by_day[dt.date().isoformat()].append(float(value))
-    return {day: sum(values) / len(values) for day, values in by_day.items()}
+    return by_day
+
+
+def _to_sy(codes: list[Any]) -> list[int]:
+    """WMO-Codes als GeoSphere-Symbolcodes; unbekannte und fehlende entfallen."""
+    known = (WMO_TO_SY_MAP.get(int(code)) for code in codes if code is not None)
+    return [sy for sy in known if sy is not None]
+
+
+def _rain_and_snow(total: float | None, snowfall_cm: float | None) -> tuple[float, float]:
+    """Tagessumme (mm) in Regen und Schnee geteilt.
+
+    rain_sum und showers_sum taugen dafür nicht: Schauer enthalten auch Schnee.
+    """
+    if total is None:
+        return 0.0, 0.0
+    snow = min(total, (snowfall_cm or 0.0) / _SNOW_CM_PER_MM)
+    # Gerundet gegen Fließkommareste, wie in daily_forecast.
+    return round(total - snow, 6), round(snow, 6)
 
 
 def _naive_utc(local: str | None, utc_offset: timedelta) -> str | None:

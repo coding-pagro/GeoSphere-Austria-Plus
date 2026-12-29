@@ -111,7 +111,7 @@ def _summarize(
     pressure = _mean(_values(entries, "pressure"))
     return DaySummary(
         day=day,
-        condition=_day_condition(
+        condition=day_condition(
             all_sy=_symbols(entries) if symbols else [],
             daytime_sy=_symbols(daytime) if symbols else [],
             rain=rain,
@@ -136,7 +136,7 @@ def _symbols(entries: list[dict[str, Any]]) -> list[int]:
     return [sy for entry in entries if (sy := coerce_sy(entry.get("sy"))) is not None]
 
 
-def _day_condition(
+def day_condition(
     *,
     all_sy: list[int],
     daytime_sy: list[int],
@@ -145,7 +145,10 @@ def _day_condition(
     cloud_cover: float | None,
     wind_max: float,
 ) -> str | None:
-    """Tagessymbol: Gewitter, dann Tagessumme, dann Symbol oder Bewölkung am Tag."""
+    """Tagessymbol: Gewitter, dann Tagessumme, dann Symbol oder Bewölkung am Tag.
+
+    Gilt auch für die Open-Meteo-Tage. Einheiten: mm, Bewölkung 0–1, Wind m/s.
+    """
     # Ein Gewitter zählt zu jeder Stunde des Tages, auch in der Nacht.
     if any(sy in THUNDER_SY for sy in all_sy):
         return "lightning-rainy"

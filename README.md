@@ -373,9 +373,9 @@ Ein Tag ist der ganze Kalendertag in österreichischer Ortszeit, von Mitternacht
 - **Gespeicherte Stunden:** GeoSphere liefert die Stunden erst ab dem Beginn des neuesten Modelllaufs. Die früheren merkt sich die Integration, auch über einen Neustart. **Am Tag der Installation** und nach einem Wechsel von Standort oder Modell fehlen sie: Höchst- und Tiefstwert sowie Niederschlag können an diesem Tag unvollständig sein.
 - **Letzter Tag:** Ein künftiger Tag erscheint nur, wenn alle Stunden bis Mitternacht vorliegen. Ohne Open-Meteo sind das heute und morgen, übermorgen kommt mit dem Modelllauf von 12 Uhr UTC am Nachmittag dazu.
 - **Tagessymbol:** Es gilt der erste zutreffende Punkt.
-  1. Gewitter zu irgendeiner Stunde des Tages, auch nachts (nur NWP).
+  1. Gewitter zu irgendeiner Stunde des Tages, auch nachts (nur NWP und Open-Meteo).
   2. Ab **1 mm** Niederschlag am Tag Regen, Schnee oder beides, ab mehr als 10 mm Regen `pouring`.
-  3. Ein Niederschlagssymbol des Modells am Tag, auch bei weniger als 1 mm (nur NWP).
+  3. Ein Niederschlagssymbol des Modells am Tag, auch bei weniger als 1 mm (nur NWP und Open-Meteo).
   4. Die mittlere Bewölkung am Tag, bei starkem Wind `windy`.
 
   „Am Tag“ heißt hier 6 bis 21 Uhr Sonnenzeit. Auf der Uhr sind das in Wien im Winter die Stunden von 6 bis 21 Uhr und im Sommer die von 7 bis 22 Uhr.
