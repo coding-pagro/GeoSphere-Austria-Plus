@@ -35,7 +35,7 @@ Stamping and value ranges were measured in `tools/inca_current/` (`#111`). INCA 
 `GeoSphereWeatherEntity` keeps two roles apart:
 
 - **Station (`_current`):** the TAWES record, `{}` without a station or without valid data (`_valid_data`: during an outage the cached record stays valid until the cache age limit). Condition, precipitation type, sunshine proxy, alignment, gusts and precipitation read only this.
-- **Values (`_observed`):** `_current`, or without a configured station the INCA record (`_location_current`). Temperature, dew point, humidity, pressure, wind speed and direction read this. A missing field falls back to the first forecast step; the models have no dew point and Nowcast has no pressure, so these stay empty.
+- **Values (`_observed`):** `_current`, or without a configured station the INCA record (`_location_current`). Temperature, dew point, humidity, pressure, wind speed and direction read this. A missing field falls back to the running forecast step (`_running_forecast_entry`, `#155`); the models have no dew point and Nowcast has no pressure, so these stay empty.
 
 Never feed the INCA record into `_current`: `condition` would take the station path, which needs `RR` and `SO`. INCA does not replace a station without valid data. `current_source` (`tawes`, `inca`, `model`) names the record that is asked first, not the origin of every field; `current_analysis_time` exists only with `inca`.
 
@@ -45,7 +45,7 @@ Never feed the INCA record into `_current`: `condition` would take the station p
 |-------|-----------|--------|----------|
 | NWP (default) | 1h / 1 km | Every 3 h | General-purpose forecast, ~60 h |
 | Ensemble | 1h / 1 km | Every 3 h | Smoother averaged forecast (median percentile) |
-| Nowcast | 15 min / 1 km | Sub-hourly | Radar-extrapolation precipitation, 2–3 h horizon, no daily forecast |
+| Nowcast | 15 min / 1 km | Every 15 min | Radar-extrapolation precipitation, 2–3 h horizon, no daily forecast |
 
 ### Parameter Normalisation Conventions
 
@@ -57,7 +57,7 @@ The three forecast models use different parameter naming and value semantics. `a
   - Unit conversions: `tcc` % → fraction `0–1`, `msl` Pa → hPa. No `mxt2m`/`mnt2m` → daily extremes come from min/max of hourly `t2m`.
 - **Ensemble (`ensemble-v2-1h-1km`):** Requests `_p50` (median) variants of the same parameters except `sy` (not offered). `ENSEMBLE_PARAM_MAP` is derived from `NWP_PARAM_MAP`; same normalisation as NWP.
 - **Legacy v1 models (`nwp-v1-1h-2500m`, `ensemble-v1-1h-2500m`):** Shut down by GeoSphere on 2026-11-04. `async_migrate_entry` (config entry VERSION 1 → 2) rewrites stored model IDs via `LEGACY_FORECAST_MODEL_MAP` and migrates weather entities' unique IDs (`geosphere_plus_{entry_id}_{model}`) so entity IDs survive.
-- **Nowcast (`nowcast-v1-15min-1km`):** Requests `t2m,rh2m,ff,dd,fx,rr,pt`. Wind components are reconstructed from scalar `ff`/`dd`. Precipitation type `pt` (GeoSphere's table: `1` rain, `3` freezing rain, `5` snow, `7` rain and snow, `255` none — see `const.py`) splits `rr` into `rain_acc`/`snow_acc`; the raw code stays on the entry as `pt`. `_with_freezing_rain` shows `pt == 3` as `snowy-rainy` in the forecast-based current condition and hourly Nowcast tiles, matching the TAWES path. `tcc` is unavailable (`None`).
+- **Nowcast (`nowcast-v1-15min-1km`):** Requests `t2m,rh2m,ff,dd,fx,rr,pt`. Wind components are reconstructed from scalar `ff`/`dd`. Precipitation type `pt` (GeoSphere's table: `1` rain, `3` freezing rain, `5` snow, `7` rain and snow, `255` none — see `const.py`) splits `rr` into `rain_acc`/`snow_acc`; the raw code stays on the entry as `pt`. `_with_freezing_rain` shows `pt == 3` as `snowy-rainy` in the forecast-based current condition and hourly Nowcast tiles, matching the TAWES path. `tcc` is unavailable (`None`); see [Running Step and Cloud Cover](#running-step-and-cloud-cover-155).
 
 ### Typed Forecast Attributes
 
@@ -84,7 +84,18 @@ Daily aggregation uses `daily_window.in_daily_window` (6–21 h local-solar wind
 2. **Fog:** `RF >= 97%` AND `FF < 2 m/s` → `fog`
 3. **Overcast / partly cloudy:** Based on `SO` (sunshine duration) while the sun is at least 5° high (`_SUNSHINE_MIN_ELEVATION_DEG`); below that `SO` is 0 under any sky, so the cloud cover of the current forecast hour is used instead. The Nowcast `tcc` blend uses the same rule (`_sunshine_cloud_fraction`).
 4. **Windy:** `FF >= 10 m/s`
-5. **Default:** `sunny` / `clear-night`
+5. **Default:** `sunny` / `clear-night`, also when no source knows the cloud cover (`#158`)
+
+### Running Step and Cloud Cover (`#155`)
+
+Without valid station data, `_condition_from_forecast` and the model values read only the step that is running now.
+
+- **Running step:** `_step_span` is the single place that maps stamps to time, `_running_step` picks the entry. An NWP/Ensemble entry covers `[t, t + 1 h)`, a Nowcast entry the 15 minutes up to `t`; exactly at a boundary the starting step counts, as in `rain_outlook`. A missing step is never replaced by a neighbour: values and condition are `None`.
+- **Exception:** `_nowcast_pt_now` takes the nearest step on purpose. It types rain that the station measured in the ten minutes before.
+- **Cloud cover for the Nowcast** comes from NWP only: for the current condition the NWP hour that contains now, for an hourly entry the hour its step starts in (`dt - 15 min`, so the 11:00 entry reads hour 10). With a station, `_resolve_tcc_with_context` blends the sunshine proxy into the hourly entries, weighted by `dt`.
+- **Unknown cloud cover is not a clear sky.** `nwp_to_condition` returns `None` when it is dry and calm and `tcc` is missing, for every model. Precipitation is unaffected, and wind above 10 m/s still gives `windy`. An hourly entry then has `condition: None` (Home Assistant shows no icon) and never copies the current condition.
+- **Hourly forecast:** Ended steps are dropped. The API returns NWP from the current hour on, but the Nowcast from the last quarter-hour stamp, whose step has already ended. At the full hour that step would look for an NWP hour that is no longer in the series.
+- **Daily forecast without any `tcc`:** NWP days with cloud and fog codes only use the highest daytime `sy`.
 
 ### Forecast Conditions (NWP / Ensemble)
 

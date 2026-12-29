@@ -58,6 +58,8 @@ ATTRIBUTION = "Data provided by GeoSphere Austria"
 # Update-Intervalle
 CURRENT_UPDATE_INTERVAL = 10    # Minuten
 FORECAST_UPDATE_INTERVAL = 60   # Minuten
+# Nowcast (#155): alle 15 min erscheint ein neuer Lauf
+NOWCAST_UPDATE_INTERVAL = 15    # Minuten
 WARNINGS_UPDATE_INTERVAL = 15   # Minuten
 AIR_QUALITY_UPDATE_INTERVAL = 60  # Minuten (Modell aktualisiert stündlich)
 # INCA-Analyse: stündliche Werte; v2 erschien im Forecast-Log 28–38 min nach der

@@ -835,6 +835,20 @@ class TestCacheMaxAge:
             assert mock_logger.warning.call_count == 2
 
 
+class TestForecastUpdateInterval:
+    """Der Nowcast erscheint alle 15 Minuten, die anderen Modelle alle 3 Stunden (#155)."""
+
+    @pytest.mark.parametrize(("model", "minutes"), [
+        ("nwp-v2-1h-1km", 60),
+        ("ensemble-v2-1h-1km", 60),
+        ("nowcast-v1-15min-1km", 15),
+    ])
+    def test_interval_per_model(self, model, minutes):
+        with patch.object(_BaseCoordinator, "__init__", return_value=None) as init:
+            GeoSphereForecastCoordinator(MagicMock(), 48.2, 16.37, model)
+        assert init.call_args.kwargs["update_interval"] == timedelta(minutes=minutes)
+
+
 class TestCacheMaxAgePerSource:
     """Jeder Coordinator bekommt das Höchstalter seiner Datenquelle aus const.py."""
 

@@ -23,7 +23,11 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_utc_time_change,
+)
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
@@ -161,6 +165,33 @@ def _parse_dt(ts: Any) -> datetime | None:
     return dt if dt.tzinfo is not None else None
 
 
+def _step_span(dt: datetime, *, nowcast: bool) -> tuple[datetime, datetime]:
+    """Beginn und Ende des Zeitschritts mit dem Zeitstempel dt.
+
+    NWP und Ensemble beschreiben die Stunde ab dem Zeitstempel, der Nowcast die
+    15 Minuten bis zum Zeitstempel.
+    """
+    return (dt - _NOWCAST_STEP, dt) if nowcast else (dt, dt + timedelta(hours=1))
+
+
+def _running_step(
+    entries: list[dict[str, Any]], now: datetime, *, nowcast: bool
+) -> dict[str, Any] | None:
+    """Eintrag, dessen Zeitschritt gerade läuft, sonst None (#155).
+
+    Genau an einer Grenze gilt der Schritt, der beginnt (wie rain_outlook).
+    Passen mehrere, gilt der erste.
+    """
+    for entry in entries:
+        dt = _parse_dt(entry.get("datetime"))
+        if dt is None:
+            continue
+        start, end = _step_span(dt, nowcast=nowcast)
+        if start <= now < end:
+            return entry
+    return None
+
+
 def _valid_data(coord: Any) -> Any:
     """Daten eines Coordinators, solange sein letzter Abruf gültig war, sonst None.
 
@@ -191,8 +222,13 @@ def _base_condition_from_sy(sy: int | float | None) -> str | None:
     return _SY_CONDITION_MAP.get(code)
 
 
-def _base_condition_from_tcc(tcc: float | None, rain_mm: float, snow_mm: float) -> str:
-    """Derive base HA condition from cloud cover and precipitation — no wind or night logic."""
+def _base_condition_from_tcc(
+    tcc: float | None, rain_mm: float, snow_mm: float
+) -> str | None:
+    """Derive base HA condition from cloud cover and precipitation — no wind or night logic.
+
+    None when it is dry and the cloud cover is unknown: that is not a clear sky (#155).
+    """
     if snow_mm > 0.1 and rain_mm > 0.1:
         return "snowy-rainy"
     if snow_mm > 0.1:
@@ -201,7 +237,9 @@ def _base_condition_from_tcc(tcc: float | None, rain_mm: float, snow_mm: float) 
         return "pouring"
     if rain_mm > 0.1:
         return "rainy"
-    if tcc is None or tcc <= 0.5:
+    if tcc is None:
+        return None
+    if tcc <= 0.5:
         return "sunny"
     if tcc <= 0.875:
         return "partlycloudy"
@@ -216,13 +254,16 @@ def nwp_to_condition(
     is_day: bool,
     sy: int | float | None = None,
 ) -> str | None:
-    """Derive HA weather condition from NWP parameters."""
+    """Derive HA weather condition from NWP parameters.
+
+    Strong wind is known without the cloud cover, so it still gives "windy".
+    """
     base = _base_condition_from_sy(sy) if sy is not None else None
     if base is None:
         base = _base_condition_from_tcc(tcc, rain_mm, snow_mm)
 
     if wind_ms > _WIND_STRONG_MS:
-        if base == "sunny":
+        if base is None or base == "sunny":
             return "windy"
         if base in ("partlycloudy", "cloudy"):
             return "windy-variant"
@@ -339,7 +380,7 @@ class GeoSphereWeatherEntity(
     Der Forecast-Koordinator ist immer verfügbar (primär).
     Der Current-Koordinator (TAWES-Station) ist optional — ohne ihn kommen
     die aktuellen Werte aus der INCA-Analyse am Standort (#128), soweit
-    vorhanden, sonst wie die Condition aus dem ersten Vorhersagepunkt.
+    vorhanden, sonst wie die Condition aus dem laufenden Vorhersageschritt.
     """
 
     _attr_has_entity_name = True
@@ -468,24 +509,17 @@ class GeoSphereWeatherEntity(
         return cast("list[dict[str, Any]]", _valid_data(self.coordinator) or [])
 
     @property
-    def _first_forecast_entry(self) -> dict[str, Any] | None:
-        """Erster gültiger Vorhersagepunkt (max. 1 h in der Vergangenheit)."""
-        now = datetime.now(timezone.utc)
-        for entry in self._forecast_raw:
-            ts_str = entry.get("datetime")
-            if not ts_str:
-                continue
-            try:
-                dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            if dt >= now - timedelta(hours=1):
-                return entry
-        return None
+    def _running_forecast_entry(self) -> dict[str, Any] | None:
+        """Laufender Vorhersageschritt; fehlt er, springt kein Nachbarschritt ein."""
+        return _running_step(
+            self._forecast_raw,
+            datetime.now(timezone.utc),
+            nowcast="nowcast" in self._model,
+        )
 
     # ------------------------------------------------------------------
     # Aktuelle Werte – aus TAWES, ohne konfigurierte Station aus der
-    # INCA-Analyse (_observed); fehlende Felder aus dem ersten Vorhersagepunkt.
+    # INCA-Analyse (_observed); fehlende Felder aus dem laufenden Vorhersageschritt.
     # Kein Forecast-Äquivalent: Taupunkt. Böen und Niederschlag liefert INCA
     # nicht, sie lesen nur die Station.
     # ------------------------------------------------------------------
@@ -495,7 +529,7 @@ class GeoSphereWeatherEntity(
         v: float | None = self._observed.get("TL")
         if v is not None:
             return v
-        entry = self._first_forecast_entry
+        entry = self._running_forecast_entry
         return cast("float | None", entry.get("t2m")) if entry else None
 
     @property
@@ -508,7 +542,7 @@ class GeoSphereWeatherEntity(
         v: float | None = self._observed.get("RF")
         if v is not None:
             return v
-        entry = self._first_forecast_entry
+        entry = self._running_forecast_entry
         return cast("float | None", entry.get("rh2m")) if entry else None
 
     @property
@@ -516,7 +550,7 @@ class GeoSphereWeatherEntity(
         v: float | None = self._observed.get("PRED") or self._observed.get("P")
         if v is not None:
             return v
-        entry = self._first_forecast_entry
+        entry = self._running_forecast_entry
         return cast("float | None", entry.get("pressure")) if entry else None
 
     @property
@@ -524,7 +558,7 @@ class GeoSphereWeatherEntity(
         v: float | None = self._observed.get("DD")
         if v is not None:
             return v
-        entry = self._first_forecast_entry
+        entry = self._running_forecast_entry
         if entry is None:
             return None
         # Nowcast liefert dd direkt; NWP/Ensemble: aus u10m/v10m berechnen
@@ -541,7 +575,7 @@ class GeoSphereWeatherEntity(
         v: float | None = self._observed.get("FF")
         if v is not None:
             return v
-        entry = self._first_forecast_entry
+        entry = self._running_forecast_entry
         if entry is None:
             return None
         # Nowcast liefert ff direkt; NWP/Ensemble: aus u10m/v10m berechnen
@@ -558,7 +592,7 @@ class GeoSphereWeatherEntity(
         v: float | None = self._current.get("FFX")
         if v is not None:
             return v
-        entry = self._first_forecast_entry
+        entry = self._running_forecast_entry
         return cast("float | None", entry.get("wind_gust_speed")) if entry else None
 
     @property
@@ -566,7 +600,7 @@ class GeoSphereWeatherEntity(
         v: float | None = self._current.get("RR")
         if v is not None:
             return v
-        entry = self._first_forecast_entry
+        entry = self._running_forecast_entry
         if entry is None:
             return None
         # Nach Normalisierung in api.py liefern alle Modelle rain_acc/snow_acc als mm/Zeitschritt:
@@ -664,7 +698,11 @@ class GeoSphereWeatherEntity(
         return []
 
     def _nowcast_pt_now(self) -> int | None:
-        """pt-Code des Nowcast-Schritts, der jetzt am nächsten liegt (max. 15 min)."""
+        """pt-Code des Nowcast-Schritts, der jetzt am nächsten liegt (max. 15 min).
+
+        Bewusst nicht der laufende Schritt: Der Code bestimmt die Art von Regen,
+        den die Station in den 10 Minuten davor gemessen hat.
+        """
         now = datetime.now(timezone.utc)
         best: tuple[timedelta, Any] | None = None
         for entry in self._model_data("nowcast"):
@@ -683,41 +721,33 @@ class GeoSphereWeatherEntity(
 
     def _nwp_sy_now(self) -> int | None:
         """sy-Code der laufenden NWP-Stunde (Eintrag beschreibt die Stunde ab Zeitstempel)."""
-        now = datetime.now(timezone.utc)
-        for entry in self._model_data("nwp"):
-            dt = _parse_dt(entry.get("datetime"))
-            if dt is not None and dt <= now < dt + timedelta(hours=1):
-                return _coerce_sy(entry.get("sy"))
-        return None
+        entry = _running_step(
+            self._model_data("nwp"), datetime.now(timezone.utc), nowcast=False
+        )
+        return _coerce_sy(entry.get("sy")) if entry else None
 
     def _condition_from_forecast(self) -> str | None:
-        """Aktuellen Zustand aus dem ersten verfügbaren Vorhersagepunkt ableiten."""
-        now = datetime.now(timezone.utc)
+        """Aktuellen Zustand aus dem laufenden Vorhersageschritt ableiten.
+
+        None ohne laufenden Schritt und, wenn es trocken und schwach windig ist,
+        ohne bekannte Bewölkung (Nowcast ohne NWP).
+        """
+        entry = self._running_forecast_entry
+        if entry is None:
+            return None
+        wind_speed = wind_speed_from_uv(entry.get("u10m") or 0.0, entry.get("v10m") or 0.0)
         # sy (symbol code) is only available in NWP model output; Ensemble and
         # Nowcast do not provide it, so we only pass it for NWP entries.
-        is_nwp = "nwp" in self._model
-        for entry in self._forecast_raw:
-            ts_str = entry.get("datetime")
-            if not ts_str:
-                continue
-            try:
-                dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            if dt < now - timedelta(hours=1):
-                continue
-            rain = entry.get("rain_acc") or 0.0
-            snow = entry.get("snow_acc") or 0.0
-            tcc = entry.get("tcc")
-            u10 = entry.get("u10m") or 0.0
-            v10 = entry.get("v10m") or 0.0
-            wind_speed = wind_speed_from_uv(u10, v10)
-            is_day = self._is_daytime()
-            sy = entry.get("sy") if is_nwp else None
-            return _with_freezing_rain(
-                nwp_to_condition(tcc, rain, snow, wind_speed, is_day, sy), entry
-            )
-        return None
+        sy = entry.get("sy") if "nwp" in self._model else None
+        condition = nwp_to_condition(
+            self._forecast_cloud_fraction_now(),
+            entry.get("rain_acc") or 0.0,
+            entry.get("snow_acc") or 0.0,
+            wind_speed,
+            self._is_daytime(),
+            sy,
+        )
+        return _with_freezing_rain(condition, entry)
 
     def _sunshine_is_measurable(self) -> bool:
         """True, wenn die Sonne hoch genug steht, dass SO Bewölkung anzeigt."""
@@ -737,12 +767,17 @@ class GeoSphereWeatherEntity(
         return 1.0 - min(float(so) / _SUN_SECONDS_MAX, 1.0)
 
     def _forecast_cloud_fraction_now(self) -> float | None:
-        """Bewölkungsanteil (0–1) der laufenden Vorhersagestunde, sonst None."""
-        entry = self._first_forecast_entry
-        tcc = entry.get("tcc") if entry else None
-        if tcc is None and "nowcast" in self._model:
-            tcc = self._resolve_tcc_for_nowcast(datetime.now(timezone.utc))
-        return cast("float | None", tcc)
+        """Bewölkungsanteil (0–1) der laufenden Vorhersagestunde, sonst None.
+
+        Der Nowcast liefert keine Bewölkung; für ihn gilt die laufende NWP-Stunde.
+        """
+        if "nowcast" in self._model:
+            entry = _running_step(
+                self._model_data("nwp"), datetime.now(timezone.utc), nowcast=False
+            )
+        else:
+            entry = self._running_forecast_entry
+        return cast("float | None", entry.get("tcc")) if entry else None
 
     def _is_daytime(self) -> bool:
         """Tag/Nacht aus sun.sun-Entity ableiten; Fallback auf berechneten Sonnenstand."""
@@ -935,14 +970,11 @@ class GeoSphereWeatherEntity(
     def _build_hourly_forecasts(self) -> list[Forecast]:
         forecasts: list[Forecast] = []
         now = datetime.now(timezone.utc)
+        is_nowcast = "nowcast" in self._model
 
         # Nowcast tcc-Kontext einmal pro Build vorbereiten (vermeidet, dass
         # jeder Forecast-Eintrag erneut über alle Forecast-Koordinatoren iteriert).
-        nowcast_tcc_ctx = (
-            self._prepare_nowcast_tcc_context()
-            if "nowcast" in self._model
-            else None
-        )
+        nowcast_tcc_ctx = self._prepare_nowcast_tcc_context() if is_nowcast else None
 
         for entry in self._aligned_forecast():
             ts_str = entry.get("datetime")
@@ -955,7 +987,10 @@ class GeoSphereWeatherEntity(
                 _LOGGER.debug("Ungültiger Zeitstempel: %s", ts_str)
                 continue
 
-            if dt < now - timedelta(hours=1):
+            # Beendete Schritte sind keine Vorhersage. Für einen Nowcast-Schritt
+            # der letzten Stunde fehlte auch die Bewölkung: Die API liefert NWP
+            # erst ab der laufenden Stunde.
+            if _step_span(dt, nowcast=is_nowcast)[1] <= now:
                 continue
 
             t2m = entry.get("t2m")
@@ -979,8 +1014,6 @@ class GeoSphereWeatherEntity(
             cond = _with_freezing_rain(
                 nwp_to_condition(tcc, rain, snow, wind_speed, is_day, sy), entry
             )
-            if cond is None:
-                cond = self.condition
 
             forecast_entry = Forecast(
                 datetime=dt.isoformat(),
@@ -1122,8 +1155,15 @@ class GeoSphereWeatherEntity(
                     # code: a few overcast afternoon hours should not override an otherwise
                     # sunny day. Consistent with Pirate Weather / NWS / Meteoblue practice
                     # of averaging cloud cover rather than maximising it for non-precipitation
-                    # days.
-                    cond = nwp_to_condition(tcc_day, 0.0, 0.0, wind_max or 0.0, True)
+                    # days. Without any tcc the worst code is the only cloud information.
+                    cond = nwp_to_condition(
+                        tcc_day,
+                        0.0,
+                        0.0,
+                        wind_max or 0.0,
+                        True,
+                        max_sy if tcc_day is None else None,
+                    )
             else:
                 # wind_max may be None (no wind vector available) → 0.0 as fallback
                 cond = nwp_to_condition(
@@ -1251,53 +1291,11 @@ class GeoSphereWeatherEntity(
         context: tuple[list[dict[str, Any]] | None, float | None],
         now: datetime,
     ) -> float | None:
-        """Reine Auflösungs-Logik mit vorberechnetem Kontext (Hot Path).
+        """Cloud-cover fraction (0–1) for the Nowcast entry stamped dt.
 
-        Identisch zur public `_resolve_tcc_for_nowcast(dt)`, aber ohne die
-        wiederholte Vorberechnung der Coordinator-Daten und der TAWES-SO-Werte.
-        """
-        nwp_data, tcc_tawes = context
-        _NOWCAST_HORIZON_S = 3 * 3600  # 3 hours in seconds
-
-        # ── 1. NWP tcc for this timestep ──────────────────────────────
-        tcc_nwp: float | None = None
-        if nwp_data:
-            try:
-                nearest = min(
-                    nwp_data,
-                    key=lambda e: abs(
-                        (
-                            datetime.fromisoformat(
-                                e["datetime"].replace("Z", "+00:00")
-                            )
-                            - dt
-                        ).total_seconds()
-                    ),
-                )
-                tcc_nwp = nearest.get("tcc")
-            except (ValueError, KeyError, TypeError):
-                pass
-
-        # ── 2. Blend / fallback ────────────────────────────────────────
-        if tcc_nwp is not None and tcc_tawes is not None:
-            elapsed = max((dt - now).total_seconds(), 0.0)
-            w_nwp = min(elapsed / _NOWCAST_HORIZON_S, 1.0)
-            return (1.0 - w_nwp) * tcc_tawes + w_nwp * tcc_nwp
-
-        if tcc_nwp is not None:
-            return tcc_nwp
-
-        if tcc_tawes is not None:
-            return tcc_tawes
-
-        return None
-
-    def _resolve_tcc_for_nowcast(self, dt: datetime) -> float | None:
-        """Resolve cloud-cover fraction (0–1) for a Nowcast timestep.
-
-        Nowcast provides no tcc (cloud cover) parameter.  To avoid all
-        Nowcast forecast tiles defaulting to "sunny", we derive tcc from
-        the best available external source using the following priority:
+        Nowcast provides no tcc (cloud cover) parameter. The context from
+        _prepare_nowcast_tcc_context carries the external sources, used with
+        the following priority:
 
         1. NWP + TAWES both available
            → time-weighted blend: at t=now 100 % TAWES ground-truth,
@@ -1306,22 +1304,29 @@ class GeoSphereWeatherEntity(
              state while following the model's cloud trend.
 
         2. NWP only (no TAWES station configured)
-           → NWP tcc for the nearest hourly timestep, used as-is.
+           → NWP tcc of the hour the entry lies in, used as-is. The entry
+             covers the 15 minutes up to dt, so 11:00 belongs to hour 10.
 
         3. TAWES only (no NWP model active)
            → constant proxy derived from TAWES sunshine duration SO:
              tcc_proxy = 1 − SO / 600.  Kept constant because we have
-             no directional information; better than "always sunny".
+             no directional information.
 
         4. Neither available
-           → returns None → caller falls through to sunny/clear-night.
-
-        Hinweis: Bei Forecast-Builds wird statt dieser Methode der Hot-Path
-        `_resolve_tcc_with_context` mit vorberechnetem Kontext aufgerufen.
+           → None: a dry entry then has no condition (#155).
         """
-        return self._resolve_tcc_with_context(
-            dt, self._prepare_nowcast_tcc_context(), datetime.now(timezone.utc)
-        )
+        nwp_data, tcc_tawes = context
+        _NOWCAST_HORIZON_S = 3 * 3600  # 3 hours in seconds
+
+        nwp_hour = _running_step(nwp_data or [], dt - _NOWCAST_STEP, nowcast=False)
+        tcc_nwp = cast("float | None", nwp_hour.get("tcc")) if nwp_hour else None
+
+        if tcc_nwp is not None and tcc_tawes is not None:
+            elapsed = max((dt - now).total_seconds(), 0.0)
+            w_nwp = min(elapsed / _NOWCAST_HORIZON_S, 1.0)
+            return (1.0 - w_nwp) * tcc_tawes + w_nwp * tcc_nwp
+
+        return tcc_nwp if tcc_nwp is not None else tcc_tawes
 
     # ------------------------------------------------------------------
     # Hilfsmethoden
@@ -1400,6 +1405,23 @@ class GeoSphereWeatherEntity(
                 )
             )
             self.async_on_remove(self._cancel_pending_alignment_push)
+        # In UTC, weil die Zeitschritte auf dem UTC-Raster liegen.
+        self.async_on_remove(
+            async_track_utc_time_change(
+                self.hass,
+                self._handle_step_boundary,
+                minute=[0, 15, 30, 45] if is_nowcast else 0,
+                second=0,
+            )
+        )
+
+    @callback
+    def _handle_step_boundary(self, _now: datetime) -> None:
+        """Ein neuer Zeitschritt beginnt: Zustand ohne Abruf neu berechnen (#155).
+
+        Nur der Zustand: Die Vorhersage ändert sich erst mit neuen Daten.
+        """
+        self.async_write_ha_state()
 
     # HA liefert Vorhersagen an abonnierte Karten (weather/subscribe_forecast)
     # nur über async_update_listeners aus — ein reines State-Update reicht nicht.
