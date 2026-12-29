@@ -162,10 +162,16 @@ async def test_failed_setup_leaves_nothing_behind(models, error):
     for coordinator in created:
         assert coordinator.shut_down
         assert coordinator._listeners == []
+    # Schon angelegte Entitäten haben eigene Zeitgeber
+    unload = hass.config_entries.async_unload_platforms
+    assert unload.await_count == (0 if error is None else 1)
 
 
-async def test_failed_setup_closes_the_history():
+@pytest.mark.parametrize("unload_error", [None, RuntimeError("unload")])
+async def test_failed_setup_closes_the_history(unload_error):
+    """Auch wenn das Aufräumen davor scheitert."""
     hass, entry = _hass(), _entry([])
+    hass.config_entries.async_unload_platforms.side_effect = unload_error
     histories = []
 
     async def _forward(*_args):
@@ -173,8 +179,9 @@ async def test_failed_setup_closes_the_history():
         raise asyncio.CancelledError
 
     hass.config_entries.async_forward_entry_setups = _forward
-    with patch.object(integration, "er"), pytest.raises(asyncio.CancelledError):
+    with patch.object(integration, "er"), pytest.raises(BaseException) as exc:
         await integration.async_setup_entry(hass, entry)
+    assert asyncio.CancelledError in (type(exc.value), type(exc.value.__context__))
     assert histories[0]._closed is True
 
 
@@ -206,6 +213,39 @@ async def test_regular_fetch_failing_after_unload_plans_nothing():
     await fetch
     assert warnings.last_update_success is False
     assert timers.delays == []
+
+
+@pytest.mark.parametrize("stop_while", ["waiting", "fetching"])
+async def test_station_series_does_not_reach_a_stopped_coordinator(stop_while):
+    """Der Nachholabruf der Stationsreihe überlebt das Entladen nicht."""
+    forecast = c.GeoSphereForecastCoordinator(_hass(), 48.2, 16.4, MODEL)
+    forecast.data = [{"datetime": "x"}]
+    forecast.last_update_success = forecast._station_forecast_stale = True
+    forecast.async_update_listeners = MagicMock()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def _update(_data):
+        started.set()
+        await release.wait()
+        forecast._station_forecast_stale = False
+
+    forecast._update_station_forecast = AsyncMock(side_effect=_update)
+    lock = forecast._fetch_lock()
+    if stop_while == "waiting":
+        await lock.acquire()
+    task = asyncio.create_task(forecast.async_retry_station_forecast())
+    if stop_while == "waiting":
+        await asyncio.sleep(0)
+        forecast.stop_retries()
+        release.set()
+        lock.release()
+    else:
+        await started.wait()
+        forecast.stop_retries()
+        release.set()
+    await task
+    assert forecast._update_station_forecast.await_count == (stop_while == "fetching")
+    forecast.async_update_listeners.assert_not_called()
 
 
 async def test_running_retry_is_cancelled():

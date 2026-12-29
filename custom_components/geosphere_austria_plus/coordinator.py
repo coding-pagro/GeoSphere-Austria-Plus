@@ -1202,6 +1202,8 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
                 await self._update_station_forecast(self.data)
         finally:
             self._station_retry_running = False
+        if self._retries_stopped:
+            return
         if not self._station_forecast_stale or (
             had_station and getattr(self, "_station_forecast", None) is None
         ):
@@ -1209,7 +1211,8 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
 
     def _station_retry_due(self) -> bool:
         return (
-            getattr(self, "_station_forecast_stale", False)
+            not self._retries_stopped
+            and getattr(self, "_station_forecast_stale", False)
             and self.last_update_success
             and self.data is not None
         )

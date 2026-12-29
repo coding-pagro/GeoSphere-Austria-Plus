@@ -1344,8 +1344,15 @@ class TestMalformedAnswer:
         ("get_forecast", {"features": [{"properties": {"parameters": []}}], "timestamps": ["x"]}),
         ("get_warnings", {"properties": {"warnings": [{"warnstufeid": "gelb"}]}}),
         ("get_warnings", {"properties": {"warnings": [{"warnstufeid": float("inf")}]}}),
+        ("get_warnings", {"properties": {"warnings": [{"rawinfo": {"end": 1000000000000}}]}}),
+        ("get_warnings", {"properties": {"warnings": [{"rawinfo": {"start": 10**30}}]}}),
         ("get_warnings", {"properties": None}),
         ("get_air_quality", {"features": ["x"]}),
+        ("get_air_quality", {"features": None}),
+        ("get_air_quality", {"timestamps": 1, "features": []}),
+        *(("get_air_quality", {"timestamps": [], "features": [
+            {"properties": {"parameters": {"no2surf": {"data": data}}}}
+        ]}) for data in (42, None, "42", ["x"])),
         ("get_rain_nowcast", {"reference_time": "0001-01-01T00:00+14:00"}),
     ])
     async def test_raises_api_error(self, method, payload):
@@ -1358,6 +1365,9 @@ class TestMalformedAnswer:
         ("get_warnings", {"properties": {"warnings": []}}, []),
         ("get_warnings", {}, []),
         ("get_air_quality", {"timestamps": [], "features": []}, {"timestamps": []}),
+        ("get_air_quality", {"timestamps": ["t"], "features": [
+            {"properties": {"parameters": {"no2surf": {"data": [None, 1, 2.5]}}}}
+        ]}, {"timestamps": ["t"], "no2surf": [None, 1, 2.5]}),
     ])
     async def test_empty_answer_stays_valid(self, method, payload, expected):
         assert await self._fetch(method, payload) == expected

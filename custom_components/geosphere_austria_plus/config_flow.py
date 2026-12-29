@@ -261,7 +261,8 @@ def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str
 
 def _location_unique_id(lat: float, lon: float) -> str:
     """Kennung eines Standorts, zugleich unique_id des Eintrags."""
-    return f"{round(lat, 5)}_{round(lon, 5)}"
+    # + 0.0 macht aus -0.0 eine 0.0
+    return f"{round(lat, 5) + 0.0}_{round(lon, 5) + 0.0}"
 
 
 def _entry_location_id(entry: config_entries.ConfigEntry) -> str | None:

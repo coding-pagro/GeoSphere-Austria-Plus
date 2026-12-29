@@ -225,3 +225,4 @@ async def test_overlapping_flows_save_only_once(first, inca):
 
 def test_id_format_is_unchanged():
     assert config_flow._location_unique_id(48.2081743, 16.3738189) == "48.20817_16.37382"
+    assert config_flow._location_unique_id(48.2, -0.000001) == "48.2_0.0"

@@ -146,7 +146,7 @@ All nine coordinator classes inherit `_RetryMixin`:
 - `stop_retries()` is final (unload, failed setup): a regular fetch that is still running and fails afterwards schedules nothing. `_cancel_pending_retry()` only drops the pending retry.
 - On success, cancels any pending retry and resets the backoff counter.
 - **Startup behavior:** Optional sources (TAWES, INCA, rain nowcast, warnings, air quality, Open-Meteo) keep their coordinator when the first refresh at setup fails (`_async_refresh_optional` in `__init__.py`): their entities are created as unavailable and recover with one of the accelerated retries. Dropping the coordinator instead would make the stale-entity cleanup remove those entities until the next reload. Only forecast coordinators abort setup (`ConfigEntryNotReady`, Home Assistant retries).
-- **Failed setup:** `async_setup_entry` cleans up itself, because HA skips the unload callbacks on cancellation and unexpected exceptions. It stops retries, own timers and the TAWES listener (`_stop_coordinators`, shared with unload), shuts the coordinators down and closes the forecast history. A coordinator must therefore be in `coordinators` before its first refresh.
+- **Failed setup:** `async_setup_entry` cleans up itself, because HA skips the unload callbacks on cancellation and unexpected exceptions. It stops retries, own timers and the TAWES listener (`_stop_coordinators`, shared with unload), unloads platforms that were already forwarded (their entities have own timers), shuts the coordinators down and closes the forecast history. A coordinator must therefore be in `coordinators` before its first refresh.
 
 ## Log Privacy (`#162`)
 

@@ -154,15 +154,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except BaseException:
         # Selbst aufräumen: Home Assistant ruft die Unload-Callbacks bei einem
         # Abbruch oder einer unerwarteten Ausnahme nicht auf.
-        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+        forwarded = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None) is not None
         _stop_coordinators(coordinators)
-        for coordinator in _iter_coordinators(coordinators):
-            await coordinator.async_shutdown()
-        # Zuletzt, weil es auf ein laufendes Schreiben wartet: Es darf der nächsten
-        # Einrichtung oder dem Entfernen nicht in die Quere kommen.
-        history: ForecastHistory | None = coordinators.get(DATA_FORECAST_HISTORY)
-        if history is not None:
-            await history.async_close()
+        try:
+            if forwarded:
+                # Schon angelegte Entitäten haben eigene Zeitgeber.
+                await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+            for coordinator in _iter_coordinators(coordinators):
+                await coordinator.async_shutdown()
+        finally:
+            # Zuletzt, weil es auf ein laufendes Schreiben wartet: Es darf der nächsten
+            # Einrichtung oder dem Entfernen nicht in die Quere kommen.
+            history: ForecastHistory | None = coordinators.get(DATA_FORECAST_HISTORY)
+            if history is not None:
+                await history.async_close()
         raise
     return True
 

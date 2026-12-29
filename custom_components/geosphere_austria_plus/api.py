@@ -47,7 +47,7 @@ TIMEOUT = aiohttp.ClientTimeout(total=60)
 # Was eine nicht erreichbare API oder eine fehlgeformte Antwort auslösen kann
 RESPONSE_ERRORS = (
     aiohttp.ClientError,
-    TimeoutError,
+    OSError,  # auch TimeoutError; fromtimestamp bei manchen ungültigen Zeiten
     ValueError,
     TypeError,
     AttributeError,
@@ -58,11 +58,14 @@ RESPONSE_ERRORS = (
 _URL_QUERY = re.compile(r"""(https?://[^\s?'"<>]*)\?[^\s'"<>)\]]*""")
 _PRECISE_NUMBER = re.compile(
     # Uhrzeit samt Sekundenbruchteilen: bleibt stehen
-    r"(?P<time>\d{1,2}:\d{2}:\d{2}(?:\.\d+)?)"
-    # Dezimalzahl, auch mit Exponent; keine IP-Adressen und Versionen
-    r"|(?<![\d.])[+-]?\d+\.(?P<decimals>\d+)(?P<exponent>[eE][+-]?\d+)?(?!\.?\d)"
-    # Ganzzahl mit Exponent, auch hinter einem kodierten Komma; keine Kennungen
-    r"|(?:(?<![\w.])|(?<=%2[Cc]))[+-]?\d+[eE][+-]?\d+(?![\w.]*\w)"
+    r"(?P<time>\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?)"
+    # Dezimalzahl, auch mit Exponent und kodiertem Punkt; keine IP-Adressen und Versionen
+    r"|(?<![\d.])[+-]?\d+(?:\.|%2[Ee])(?P<decimals>\d+)(?P<exponent>[eE][+-]?\d+)?(?!\.?\d)"
+    # Dezimalkomma; keine Tausendergruppen und Listen von Stationsnummern
+    r"|(?<![\d.])[+-]?\d{1,3},\d{4,}(?!\.?\d)"
+    r"|(?<![\d.,])[+-]?\d{1,3},\d{3}(?![.,]?\d)"
+    # Ganzzahl mit negativem Exponenten, auch hinter einem kodierten Komma; keine Kennungen
+    r"|(?:(?<![\w.-])|(?<=%2[Cc]))[+-]?\d+[eE]-\d+(?![\w.]*\w|-)"
 )
 
 
@@ -72,7 +75,7 @@ def _round_number(match: re.Match[str]) -> str:
         match["decimals"] and len(match["decimals"]) <= 2 and not match["exponent"]
     ):
         return text
-    value = float(text)
+    value = float(re.sub(r"%2[Ee]|,", ".", text))
     # + 0.0 macht aus -0.0 eine 0.0
     return str(round(value, 2) + 0.0) if math.isfinite(value) else text
 
@@ -84,6 +87,24 @@ def redact_location(text: str) -> str:
     gerundet (rund 1 km), wie in der Diagnose.
     """
     return _PRECISE_NUMBER.sub(_round_number, _URL_QUERY.sub(r"\1", text))
+
+
+def _warning_time(value: Any) -> int | None:
+    """Beginn oder Ende einer Warnung; wirft, wenn es kein darstellbarer Zeitpunkt ist."""
+    if value is None:
+        return None
+    moment = int(value)
+    datetime.fromtimestamp(moment, timezone.utc)
+    return moment
+
+
+def _pollutant_series(values: Any) -> list[float | None]:
+    """Stundenwerte eines Schadstoffs; einzelne dürfen fehlen."""
+    if not isinstance(values, list) or not all(
+        value is None or isinstance(value, (int, float)) for value in values
+    ):
+        raise TypeError("Schadstoffwerte sind keine Zahlenreihe")
+    return values
 
 
 class GeoSphereApiError(Exception):
@@ -977,14 +998,12 @@ class GeoSphereApi:
             result: list[dict[str, Any]] = []
             for w in raw_warnings:
                 raw = w.get("rawinfo", {})
-                begin_ts = raw.get("start")
-                end_ts = raw.get("end")
                 result.append({
                     "id": w.get("warnid"),
                     "type_id": w.get("warntypid"),
                     "level": int(w.get("warnstufeid") or 0),
-                    "begin": int(begin_ts) if begin_ts is not None else None,
-                    "end": int(end_ts) if end_ts is not None else None,
+                    "begin": _warning_time(raw.get("start")),
+                    "end": _warning_time(raw.get("end")),
                     "text": w.get("text", ""),
                     "effects": w.get("auswirkungen", ""),
                     "recommendations": w.get("empfehlungen", ""),
@@ -1019,13 +1038,15 @@ class GeoSphereApi:
 
             timestamps: list[str] = data.get("timestamps", [])
             features = data.get("features", [])
+            if not isinstance(timestamps, list) or not isinstance(features, list):
+                raise TypeError("timestamps oder features ist keine Liste")
             if not features:
                 return {"timestamps": timestamps}
 
             props = features[0].get("properties", {}).get("parameters", {})
             result: dict[str, Any] = {"timestamps": timestamps}
             for param, info in props.items():
-                result[param] = info.get("data", [])
+                result[param] = _pollutant_series(info.get("data", []))
             return result
         except RESPONSE_ERRORS as err:
             raise GeoSphereApiError(
