@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -96,10 +97,15 @@ def test_warning_levels_are_displayed_as_text(language, levels):
 
 def test_warning_levels_have_no_numeric_metadata():
     """Mit Einheit oder state_class zeigte Home Assistant die Zahl statt des Textes."""
-    for name in ("_attr_state_class", "_attr_native_unit_of_measurement", "_attr_device_class"):
-        assert name not in vars(GeoSphereWarningSensor)
-        assert name not in vars(GeoSphereCurrentWarningSensor)
-        assert name not in vars(GeoSphereUpcomingWarningSensor)
+    names = ("state_class", "device_class", "unit_of_measurement", "native_unit_of_measurement")
+    for cls in (
+        GeoSphereWarningSensor, GeoSphereCurrentWarningSensor, GeoSphereUpcomingWarningSensor
+    ):
+        sensor = cls(MagicMock(), "entry", "Wien")
+        assert getattr(sensor, "entity_description", None) is None
+        for name in names:
+            assert getattr(sensor, name, None) is None
+            assert getattr(sensor, f"_attr_{name}", None) is None
 
 
 def test_warning_sensors_share_their_icons():

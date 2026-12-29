@@ -90,7 +90,7 @@ Experimental and off by default (`DEFAULT_ENABLE_RAIN_NOWCAST`): in autumn and w
 
 Three sensors share `GeoSphereWarningsCoordinator`: `warning_level` counts every valid warning, `current_warning_level` those that have begun, `upcoming_warning_level` the rest. A warning is valid until `end > now` fails; without `begin` it has begun, without `end` it stays valid while the API returns it. So `warning_level` is always the maximum of the other two.
 
-The state is the number 0–3, so `numeric_state` triggers work; the frontend shows it as text through the `state` translations. That only works without `unit_of_measurement` and `state_class`: with either, Home Assistant formats the state as a number.
+`native_value` is the number 0–3. The state machine stores it as the string `"0"`–`"3"`: `numeric_state` triggers convert it, templates need `| int`. The frontend shows it as text through the `state` translations. That only works without `unit_of_measurement` and `state_class`: with either, Home Assistant formats the state as a number.
 
 - **Switching without a request:** a one-shot timer (`async_track_point_in_utc_time`) fires at the next `begin` or `end` of a valid warning and only calls `async_update_listeners()`. That method is overridden to plan the next boundary, so every fetch replaces the timer. It also works while the retry cache is served.
 - **Same moment for all:** `evaluation_time` is fixed during a notification, otherwise value and attributes could differ at a boundary. The next boundary is planned from that moment: one that passes during the notification fires right afterwards.

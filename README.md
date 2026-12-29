@@ -198,7 +198,8 @@ GeoSphere warnt bis zu vier Tage voraus. Drei Sensoren zeigen deshalb die höchs
 | Warnstufe angekündigt | Warnungen, die **erst beginnen** | vorbereiten, z. B. Gartenmöbel sichern |
 | Warnstufe | beide gemeinsam | Überblick, bestehende Automationen |
 
-- **In Automationen und Vorlagen** steht die Stufe als Zahl: 0 = keine, 1 = gelb, 2 = orange, 3 = rot. „Ab Orange“ heißt also „über 1“.
+- **In Automationen** gilt die Zahl dahinter: 0 = keine, 1 = gelb, 2 = orange, 3 = rot. „Ab Orange“ ist ein numerischer Auslöser mit „über 1“.
+- **In Vorlagen** muss der Zustand erst in eine Zahl umgewandelt werden: `{{ states('sensor.geosphere_current_warning_level') | int(0) > 1 }}`. Ein nicht verfügbarer Sensor zählt dabei als 0, also wie „Keine Warnung“.
 - **Attribute:** Jeder Sensor listet seine Warnungen mit Typ, Stufe, Zeitraum, Auswirkungen und Empfehlungen auf.
 - **Genauer Wechsel:** Die Sensoren schalten zum Beginn und zum Ende einer Warnung um, nicht erst beim nächsten Abruf. Das gilt auch, wenn die Warnungs-API kurz ausfällt.
 - **Fehlende Zeiten:** Eine Warnung ohne Beginn gilt als laufend, eine ohne Ende bleibt gültig, solange GeoSphere sie liefert.
@@ -467,7 +468,9 @@ automation:
 
 ### Beispiel-Automation: Orange oder rote Warnung
 
-Eine Nachricht kommt, wenn die Warnung angekündigt wird, eine zweite, wenn sie gilt.
+Eine Nachricht kommt, sobald die angekündigte Stufe auf Orange oder Rot steigt, eine weitere, sobald die aktuelle Stufe das tut.
+
+Der Auslöser reagiert nur, wenn ein Sensor die Schwelle überschreitet. Steht er schon auf Orange, gibt es für eine zusätzliche orange oder rote Warnung keine neue Nachricht.
 
 ```yaml
 automation:
