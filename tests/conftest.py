@@ -108,12 +108,6 @@ class _MockDataUpdateCoordinator:
         if self.last_update_success or previous_update_success:
             self.async_update_listeners()
 
-    async def async_config_entry_first_refresh(self):
-        """Mirror HA: a failed first refresh aborts the setup."""
-        await self.async_refresh()
-        if not self.last_update_success:
-            raise sys.modules["homeassistant.exceptions"].ConfigEntryNotReady("first refresh")
-
     async def async_shutdown(self):
         self.shut_down = True
 
@@ -344,7 +338,13 @@ class _MockOptionsFlow:
 _config_entries_mod = MagicMock()
 _config_entries_mod.ConfigFlow = _MockConfigFlow
 _config_entries_mod.OptionsFlow = _MockOptionsFlow
-_config_entries_mod.ConfigEntryNotReady = Exception
+
+
+class _MockConfigEntryNotReady(_MockUpdateFailed):
+    """Mirror HA: also takes translation_domain/key/placeholders."""
+
+
+_config_entries_mod.ConfigEntryNotReady = _MockConfigEntryNotReady
 _config_entries_mod.callback = lambda f: f
 
 # Production code now imports ConfigEntryNotReady from homeassistant.exceptions

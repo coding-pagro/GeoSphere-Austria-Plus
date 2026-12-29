@@ -84,7 +84,7 @@ Outside the integration, at the repository root:
 - `test_translations.py` — same keys in all translation files, texts for sensors and switches.
 - `test_log_privacy.py` — no exact coordinates in logs, error texts and exception chains (#162).
 - `test_location_move.py` — `unique_id` and collisions when an entry moves (#162): options, reconfigure, setup, overlapping flows.
-- `test_setup_cleanup.py` — retries from the first failure on, nothing left after a failed setup or unload (#162).
+- `test_setup_cleanup.py` — retries from the first failure on, nothing left after a failed setup or unload (#162), slow or failing forecast models (#167).
 - `test_diagnostics.py`, `test_system_health.py` — diagnostics and system health output.
 - `test_forecast_log.py` — `tools/forecast_log`: file version 6, INCA publication delay and retroactive changes, first-step evaluation (#112).
 - `test_inca_current.py` — `tools/inca_current`: INCA v2 against TAWES and NWP, default and freshness rules (#111).
@@ -94,7 +94,7 @@ Outside the integration, at the repository root:
 
 - **Translations sync:** `strings.json` (English source, HA convention), `translations/en.json`, and `translations/de.json` must all stay in sync whenever config/options fields, sensor translation keys, or error keys change.
 - **`_RetryMixin` MRO trap:** `tests/conftest.py` provides a stand-in `DataUpdateCoordinator`. Any type-only stub on a mixin **must** live under `if TYPE_CHECKING:` — a runtime method on `_RetryMixin` shadows `DataUpdateCoordinator` (`TestAsyncRefreshReachesBase` guards this).
-- **Optional sources at setup:** Never drop optional coordinators (TAWES, INCA, rain nowcast, warnings, air quality, Open-Meteo) when their first refresh fails (`_async_refresh_optional` in `__init__.py`); entities must be created unavailable so stale-entity cleanup does not delete them. Only forecast coordinators abort setup (`ConfigEntryNotReady`).
+- **Failed sources at setup:** Never drop a coordinator (TAWES, INCA, rain nowcast, forecast models, warnings, air quality, Open-Meteo) when its first refresh fails (`_async_refresh_optional` and, for forecasts, `async_first_refresh`); entities must be created unavailable so stale-entity cleanup does not delete them. Setup aborts (`ConfigEntryNotReady`) only if forecast models are selected and no source at all delivers data (`#167`).
 - **No exact coordinates in logs:** Raise `GeoSphereApiError` with `from None`, log exceptions through `describe_error()`, and log or name a location through `rounded_location()` (HA logs coordinator names and, on debug, whole exception chains).
 - **Setup cleanup:** Put a coordinator into `coordinators` before its first refresh; `async_setup_entry` stops everything in there when setup fails.
 - **Stale cache handling:** When cache age expires, `coordinator.data` still holds the old payload. Always read coordinator data through `_valid_data` (checks `last_update_success`) in `weather.py`.
