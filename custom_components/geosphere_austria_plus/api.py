@@ -55,33 +55,34 @@ RESPONSE_ERRORS = (
     OverflowError,
 )
 
-_URL_QUERY = re.compile(r"""(https?://[^\s?'"<>]*)\?[^\s'"<>)\]]*""")
+# Die Texte stammen auch von der API und können lang sein. Possessive Mengen (++)
+# halten die Laufzeit linear.
+_URL = re.compile(r"""https?://[^\s'"<>)\]]++""")
 # Kodierte Zeichen, die in oder zwischen Zahlen stehen: Leerzeichen + , - . ;
 _ENCODED = re.compile(r"%(20|2[BbCcDdEe]|3[Bb])")
-# Zwei Zahlen mit Dezimalkomma, nur durch ein Komma getrennt; keine Tausendergruppen
-_COMMA_PAIR = re.compile(
-    r"(?<![\d.,])(?=[\d,+-]*,\d{3})([+-]?\d{1,3}),(\d+),([+-]?\d{1,2}),(\d+)(?!\.?\d)"
-)
 _PRECISE_NUMBER = re.compile(
     # Uhrzeit samt Sekundenbruchteilen: bleibt stehen
-    r"(?P<time>\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?)"
+    r"(?P<time>\d{1,2}:\d{2}:\d{2}(?:[.,]\d++)?)"
     # Dezimalzahl, auch mit Exponent; keine IP-Adressen und dreiteiligen Versionen
-    r"|(?<![\d.])[+-]?\d+\.(?P<decimals>\d+)(?P<exponent>[eE][+-]?\d+)?(?!\.?\d)"
-    # Dezimalkomma; keine Tausendergruppen und Listen von Stationsnummern
-    r"|(?<![\d.])[+-]?\d{1,3},\d{4,}(?!\.?\d)"
-    r"|(?<![\d.,])[+-]?\d{1,3},\d{3}(?![.,]?\d)"
+    r"|(?<![\d.])[+-]?\d++\.(?P<decimals>\d++)(?P<exponent>[eE][+-]?\d++)?(?!\.?\d)"
+    # Dezimalkomma, auch mehrere Zahlen hintereinander; keine Listen von Stationsnummern
+    r"|(?<![\d.])(?P<comma>\d{1,3}(?:,[+-]?\d++(?!\.\d))+)"
     # Ganzzahl mit negativem Exponenten; keine Kennungen
-    r"|(?<![\w.-])[+-]?\d+[eE]-\d+(?![\w.]*\w|-)"
+    r"|(?<![\w.-])[+-]?\d++[eE]-\d++(?![\w.]*\w|-)"
 )
 
 
 def _round_number(match: re.Match[str]) -> str:
     text = match[0]
+    if match["comma"]:
+        # „48,207,16,374“: Wo eine Zahl endet, ist nicht zu erkennen. Daher jede
+        # Zifferngruppe hinter einem Komma kürzen, egal wozu sie gehört.
+        return re.sub(r"(,[+-]?\d\d)\d+", r"\1", text)
     if match["time"] or (
         match["decimals"] and len(match["decimals"]) <= 2 and not match["exponent"]
     ):
         return text
-    value = float(text.replace(",", "."))
+    value = float(text)
     # + 0.0 macht aus -0.0 eine 0.0
     return str(round(value, 2) + 0.0) if math.isfinite(value) else text
 
@@ -89,12 +90,11 @@ def _round_number(match: re.Match[str]) -> str:
 def redact_location(text: str) -> str:
     """Genaue Koordinaten aus einem Text für Log und Fehlermeldungen entfernen.
 
-    Adressen verlieren ihre Abfrage, Zahlen werden auf 2 Nachkommastellen
-    gerundet (rund 1 km), wie in der Diagnose.
+    Adressen verlieren ihre Abfrage, Zahlen behalten höchstens 2 Nachkommastellen
+    (rund 1 km), wie in der Diagnose.
     """
-    text = _URL_QUERY.sub(r"\1", text)
+    text = _URL.sub(lambda match: match[0].partition("?")[0], text)
     text = _ENCODED.sub(lambda match: chr(int(match[1], 16)), text)
-    text = _COMMA_PAIR.sub(r"\1.\2,\3.\4", text)
     return _PRECISE_NUMBER.sub(_round_number, text)
 
 

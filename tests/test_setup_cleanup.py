@@ -185,10 +185,29 @@ async def test_failed_setup_cleans_up_when_unloading_fails(unload, caplog):
     assert len(created) == 4
     assert all(coordinator.shut_down for coordinator in created)
     assert histories[0]._closed is True
-    logged = [m for m in caplog.messages if "Plattformen nicht entladen" in m]
+    logged = [m for m in caplog.messages if "Aufräumen unvollständig" in m]
     assert logged == (
-        ["Plattformen nicht entladen: 48.21"] if isinstance(unload, Exception) else []
+        ["Aufräumen unvollständig: 48.21"] if isinstance(unload, Exception) else []
     )
+
+
+async def test_failing_shutdown_does_not_stop_the_cleanup():
+    hass, entry, created = _hass(), _entry([]), []
+    histories = []
+
+    async def _forward(*_args):
+        histories.append(hass.data[DOMAIN]["id"]["forecast_history"])
+        created[0].async_shutdown = AsyncMock(side_effect=RuntimeError("shutdown"))
+        raise asyncio.CancelledError
+
+    hass.config_entries.async_forward_entry_setups = _forward
+    with _track(created), patch.object(integration, "er"):
+        with pytest.raises(asyncio.CancelledError):
+            await integration.async_setup_entry(hass, entry)
+    created[0].async_shutdown.assert_awaited_once()
+    assert all(coordinator.shut_down for coordinator in created[1:])
+    hass.config_entries.async_unload_platforms.assert_awaited_once()
+    assert histories[0]._closed is True
 
 
 async def test_cancelled_cleanup_still_closes_the_history():

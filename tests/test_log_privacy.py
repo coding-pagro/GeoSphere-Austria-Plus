@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -41,20 +42,23 @@ POINTS = [(48.207, 16.374), (48.2082, 16.3738), (48.20817, 16.37382)]
     ("4820817e-5", "48.21"),
     ("lat_lon=4820817e-5%2C1637382e-5", "lat_lon=48.21,16.37"),
     ("lat=48%2E20817&lon=16%2e37382", "lat=48.21&lon=16.37"),
-    ("lat=48,20817; lon=16,37382", "lat=48.21; lon=16.37"),
-    ("48,20817,16,37382 und 48,207", "48.21,16.37 und 48.21"),
-    ("48,207,16,374", "48.21,16.37"),
-    ("(48,207,16,37382)", "(48.21,16.37)"),
-    ("48,20817,16,374.", "48.21,16.37."),
-    ("48,207,16,37 und 48,21,16,374", "48.21,16.37 und 48.21,16.37"),
-    ("48,207,-16,374,171", "48.21,-16.37,171"),
-    ("48,207, 16,374; 48,207;16,374", "48.21, 16.37; 48.21;16.37"),
-    ("lat_lon=48%2C207%2c16%2C374", "lat_lon=48.21,16.37"),
-    ("lat=48%2C207%3B%20lon=%2D16%2E374", "lat=48.21; lon=-16.37"),
+    # Dezimalkomma: gekürzt statt gerundet
+    ("lat=48,20817; lon=16,37382", "lat=48,20; lon=16,37"),
+    ("48,207,16,374", "48,20,16,37"),
+    ("(48,207,116,37382)", "(48,20,11,37)"),
+    ("48,20817,16,374.", "48,20,16,37."),
+    ("48,2,16,374 und 48,21,16,37", "48,2,16,37 und 48,21,16,37"),
+    ("171,48,207,-16,374", "171,48,20,-16,37"),
+    ("48,207, 16,374; 48,207;-16,374", "48,20, 16,37; 48,20;-16,37"),
+    ("48,207,16.374 und 48.207,16,374", "48,20,16.37 und 48.21,16,37"),
+    ("48,16.374", "48,16.37"),
+    ("lat_lon=48%2C207%2c16%2C374", "lat_lon=48,20,16,37"),
+    ("lat=48%2C207%3B%20lon=%2D16%2E374", "lat=48,20; lon=-16.37"),
     ("48.207%2016.374", "48.21 16.37"),
     # Adressen verlieren nur ihre Abfrage
     ("url='https://a.at/v1/x?lat_lon=48.20817,16.37382'", "url='https://a.at/v1/x'"),
     ("(http://a.at/x?lat=48.20817) Ende", "(http://a.at/x) Ende"),
+    ("http://a.at/x(1)?lat=48.20817", "http://a.at/x(1)?lat=48.21"),
     ("503, url=https://a.at/x?lon=16.37382&lat=48.20817 weg", "503, url=https://a.at/x weg"),
     # Alles andere bleibt
     ("48.21, 16.3 und 5", "48.21, 16.3 und 5"),
@@ -64,14 +68,27 @@ POINTS = [(48.207, 16.374), (48.2082, 16.3738), (48.20817, 16.37382)]
     ("a12e5f 11e5x nwp-v2-1h-1km", "a12e5f 11e5x nwp-v2-1h-1km"),
     ("550e8400-41e2-41d4-a716-446655440000", "550e8400-41e2-41d4-a716-446655440000"),
     ("1234567e-1234-41d4-a716-44665544000e", "1234567e-1234-41d4-a716-44665544000e"),
-    ("1,234,567 und 11035,11036 und 48.2,1637", "1,234,567 und 11035,11036 und 48.2,1637"),
-    ("1,234,567,890 und 1,2,3,4", "1,234,567,890 und 1,2,3,4"),
+    ("11035,11036 und 48.2,1637", "11035,11036 und 48.2,1637"),
+    ("1,2,3,4", "1,2,3,4"),
     ("12:00:00,123", "12:00:00,123"),
     ("Kennung 41e2", "Kennung 41e2"),
     ("1.0e999", "1.0e999"),
 ])
 def test_redact_location(text, expected):
     assert redact_location(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "+" * 200_000,
+    "http://" * 30_000,
+    "1e-" + "1" * 200_000 + "x",
+    "48,207," * 30_000,
+], ids=["Vorzeichen", "Adressen", "Exponent", "Kommas"])
+def test_long_texts_do_not_block(text):
+    """Quadratischer Aufwand bräuchte hier 40 Sekunden und mehr."""
+    start = time.perf_counter()
+    redact_location(text)
+    assert time.perf_counter() - start < 5
 
 
 def test_error_texts_are_redacted():

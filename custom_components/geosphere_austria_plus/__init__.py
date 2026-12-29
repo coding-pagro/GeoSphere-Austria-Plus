@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator
+from functools import partial
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -156,16 +157,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Selbst aufräumen: Home Assistant ruft die Unload-Callbacks bei einem
         # Abbruch oder einer unerwarteten Ausnahme nicht auf.
         forwarded = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None) is not None
-        _stop_coordinators(coordinators)
-        for coordinator in _iter_coordinators(coordinators):
-            await coordinator.async_shutdown()
+        cleanups = [c.async_shutdown for c in _iter_coordinators(coordinators)]
+        if forwarded:
+            # Schon angelegte Entitäten haben eigene Zeitgeber.
+            cleanups.append(
+                partial(hass.config_entries.async_unload_platforms, entry, PLATFORMS)
+            )
         try:
-            if forwarded:
-                # Schon angelegte Entitäten haben eigene Zeitgeber.
-                await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-        except Exception as err:  # noqa: BLE001
-            # Weitergereicht wird der Grund, aus dem die Einrichtung scheiterte.
-            _LOGGER.warning("Plattformen nicht entladen: %s", describe_error(err))
+            _stop_coordinators(coordinators)
+            for cleanup in cleanups:
+                try:
+                    await cleanup()
+                except Exception as err:  # noqa: BLE001
+                    # Weitergereicht wird der Grund, aus dem die Einrichtung scheiterte.
+                    _LOGGER.warning("Aufräumen unvollständig: %s", describe_error(err))
         finally:
             # Zuletzt, weil es auf ein laufendes Schreiben wartet: Es darf der nächsten
             # Einrichtung oder dem Entfernen nicht in die Quere kommen.
