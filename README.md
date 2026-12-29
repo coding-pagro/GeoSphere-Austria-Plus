@@ -123,7 +123,7 @@ Die TAWES-Station ist optional. Woher die aktuellen Werte der Wetterentität kom
 | Ohne Station, INCA-Analyse aktuell | INCA-Analyse am Standort | Modell | `inca` |
 | Ohne Station, INCA veraltet, ausgefallen oder abgeschaltet | Modell | Modell | `model` |
 
-- **„Modell“** ist der erste Vorhersagepunkt des gewählten Modells. Fehlt der Station oder INCA ein einzelner Wert, kommt nur dieser aus dem Modell, zum Beispiel die Windrichtung bei völliger Windstille in der INCA-Analyse. Den Taupunkt liefert kein Modell und den Luftdruck der Nowcast nicht, diese Felder bleiben dann leer.
+- **„Modell“** ist der laufende Zeitschritt des gewählten Modells: bei NWP und Ensemble die laufende Stunde, beim Nowcast die laufende Viertelstunde. Enthalten die Modelldaten diesen Schritt nicht, bleiben die Werte leer. Fehlt der Station oder INCA ein einzelner Wert, kommt nur dieser aus dem Modell, zum Beispiel die Windrichtung bei völliger Windstille in der INCA-Analyse. Den Taupunkt liefert kein Modell und den Luftdruck der Nowcast nicht, diese Felder bleiben dann leer.
 - **Station vor INCA:** Mit Station nutzt die Wetterentität INCA nie, auch nicht, wenn die *Istwerte am Standort* eingeschaltet sind. Fällt TAWES aus, gelten die letzten Messwerte bis zum Höchstalter des Caches weiter, danach das Modell.
 - **Abschalten:** Ohne Station und mit ausgeschalteten *Istwerten am Standort* (Optionen) zeigt die Wetterentität die Modellwerte.
 - **Attribute:** `current_source` nennt die Quelle, die zuerst gefragt wird. Bei `inca` enthält `current_analysis_time` zusätzlich den Zeitstempel der Analyse (UTC). Alle Wetterentitäten eines Eintrags zeigen dann dieselben INCA-Werte.
@@ -227,7 +227,7 @@ Werte in µg/m³, auf ganze Zahlen gerundet. Der Index ist die schlechteste Stuf
 |---|---|---|---|
 | `nwp-v2-1h-1km` | 1 h / 1 km | ~60 h | **Numerische Wettervorhersage (Standard).** Kontrolllauf von C-LAEF AlpeAdria, neue Läufe alle 3 h – gute Gesamtgenauigkeit für Temperatur, Wind, Niederschlag und Luftdruck. |
 | `ensemble-v2-1h-1km` | 1 h / 1 km | ~60 h | **Ensemble-Vorhersage.** C-LAEF-Ensemble, verwendet wird der Median (p50) aller Läufe. Robuster als ein einzelner NWP-Lauf, glättet aber Extremereignisse ab. |
-| `nowcast-v1-15min-1km` | 15 min / 1 km | 2–3 h | **Nowcast.** Keine Modellrechnung, sondern Radarextrapolation – aktuell gemessene Niederschlagszellen werden fortgeschrieben. Am besten geeignet für die nächste Stunde; neu aufziehenden Regen erkennt er nur teilweise ([gemessene Trefferquote](#wie-zuverlässig-ist-der-regen-nowcast)). Liefert nur stündliche Vorhersage (kein Daily-Forecast). |
+| `nowcast-v1-15min-1km` | 15 min / 1 km | 2–3 h | **Nowcast.** Keine Modellrechnung, sondern Radarextrapolation – aktuell gemessene Niederschlagszellen werden fortgeschrieben. Am besten geeignet für die nächste Stunde; neu aufziehenden Regen erkennt er nur teilweise ([gemessene Trefferquote](#wie-zuverlässig-ist-der-regen-nowcast)). Liefert nur stündliche Vorhersage (kein Daily-Forecast) und keine Bewölkung; [die kommt aus NWP](#nowcast-braucht-nwp-für-die-bewölkung), wenn es mitgewählt ist. |
 
 **Empfehlung:** Für den Alltagseinsatz empfiehlt sich **NWP** (Standard). **Ensemble** liefert verlässlichere Tendenzen mit weniger Ausreißern. **Nowcast** ist sinnvoll, wenn es primär darum geht, ob es in den nächsten 1–2 Stunden regnet.
 
@@ -327,7 +327,16 @@ Ohne TAWES-Station gilt die Feuchttemperatur nicht. Dann liefert das Vorhersagem
 
 Die Sonnenscheindauer (SO) sagt nur etwas über die Bewölkung aus, solange die Sonne mindestens 5° über dem Horizont steht; darunter ist sie auch bei klarem Himmel null. Nachts, in der Dämmerung oder an Stationen ohne SO-Messung kommt die Bewölkung für Priorität 8 und 9 deshalb aus der laufenden Vorhersagestunde. Abschattung durch Berge erkennt die Integration nicht: Liegt die Station im Tal im Schatten, kann sie trotz klarem Himmel `cloudy` melden.
 
-Ist keine TAWES-Station konfiguriert, wird die Condition aus dem ersten verfügbaren Vorhersagepunkt abgeleitet. Die übrigen aktuellen Werte kommen, soweit vorhanden, aus der INCA-Analyse, siehe [Quelle der aktuellen Werte](#quelle-der-aktuellen-werte).
+Ist keine TAWES-Station konfiguriert, wird die Condition aus dem laufenden Zeitschritt des Vorhersagemodells abgeleitet. Die übrigen aktuellen Werte kommen, soweit vorhanden, aus der INCA-Analyse, siehe [Quelle der aktuellen Werte](#quelle-der-aktuellen-werte).
+
+#### Nowcast braucht NWP für die Bewölkung
+
+Der Nowcast liefert keine Bewölkung. Ist auch **NWP** gewählt, nimmt die Nowcast-Entität sie von dort; Ensemble reicht dafür nicht. Ohne bekannte Bewölkung gilt:
+
+- **Aktuelle Bedingung ohne Station:** Bei trockenem Wetter ist sie `unknown`, bei Wind über 10 m/s `windy`. Regen und Schnee zeigt sie weiter an.
+- **Stündliche Vorhersage:** Sie beginnt mit der laufenden Viertelstunde. Trockene Einträge haben keine Bedingung, die Wetterkarte zeigt dort kein Symbol. Bei Wind über 10 m/s steht auch hier `windy`. Mit Station hilft tagsüber die gemessene Sonnenscheindauer aus.
+
+Früher stand in beiden Fällen `sunny` oder `clear-night`, auch bei bedecktem Himmel. Automationen, die bei der Nowcast-Entität auf diese Zustände warten, brauchen zusätzlich das NWP-Modell.
 
 Für die **Vorhersage** werden vorrangig der GeoSphere-Symbolcode (`sy`, alle 32 Codes inkl. Gewitter), sowie Wolkenbedeckung (`tcc`), Niederschlag (`rain_acc`, `snow_acc`) und Wind aus dem NWP-Modell verwendet. Bei stündlichen Vorhersagen wird `sy` direkt verwendet; für Tagesvorhersagen wird der ungünstigste (signifikanteste) `sy`-Code der Tagesstunden herangezogen. Akkumulierte Niederschlagssummen können die symbolbasierte Bedingung überschreiben, jedoch nicht `lightning-rainy` abstufen. Hohe Windgeschwindigkeiten (≥ 10 m/s) ergeben `windy` bzw. `windy-variant` bei klaren oder bewölkten Bedingungen.
 
@@ -396,9 +405,9 @@ Der Cache gilt nur begrenzt. Ist der letzte erfolgreiche Abruf älter als die Gr
 | Vorhersage (NWP/Ensemble) | **6 h** |
 | Open-Meteo (Tagesverlängerung) | **24 h** |
 
-Fällt TAWES länger als die Grenze aus, zeigt die Wetterentität die Werte und die Bedingung des ersten Vorhersagepunkts. Die INCA-Analyse springt nicht ein, auch wenn die *Istwerte am Standort* eingeschaltet sind. Fällt Open-Meteo länger aus, endet die Tagesvorhersage mit den GeoSphere-Tagen. Auch innerhalb der Grenze zählt der Warnsensor nur Warnungen, deren Ende noch nicht erreicht ist, und die Luftqualitäts-Sensoren liefern keinen Wert mehr, sobald die Reihe keinen aktuellen Zeitschritt enthält.
+Fällt TAWES länger als die Grenze aus, zeigt die Wetterentität die Werte und die Bedingung des laufenden Vorhersageschritts. Die INCA-Analyse springt nicht ein, auch wenn die *Istwerte am Standort* eingeschaltet sind. Fällt Open-Meteo länger aus, endet die Tagesvorhersage mit den GeoSphere-Tagen. Auch innerhalb der Grenze zählt der Warnsensor nur Warnungen, deren Ende noch nicht erreicht ist, und die Luftqualitäts-Sensoren liefern keinen Wert mehr, sobald die Reihe keinen aktuellen Zeitschritt enthält.
 
-Zusätzlich planen die Coordinatoren bei einem Fehler beschleunigte Wiederholversuche mit Fibonacci-Abständen: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (Maximum). Sie laufen auch nach Ablauf der Grenze weiter; der erste erfolgreiche Abruf macht die Entitäten wieder verfügbar. Sobald die API wieder antwortet, fällt der Backoff zurück auf das reguläre Polling-Intervall (10 min für TAWES, 60 min für Vorhersage).
+Zusätzlich planen die Coordinatoren bei einem Fehler beschleunigte Wiederholversuche mit Fibonacci-Abständen: **1 → 2 → 3 → 5 → 8 → 13 → 21 → 30 min** (Maximum). Sie laufen auch nach Ablauf der Grenze weiter; der erste erfolgreiche Abruf macht die Entitäten wieder verfügbar. Sobald die API wieder antwortet, fällt der Backoff zurück auf das reguläre Polling-Intervall (10 min für TAWES, 15 min für die Nowcast-Vorhersage, 60 min für NWP und Ensemble).
 
 Die Diagnose zeigt je Coordinator das Alter der Daten (`data_age_seconds`), die Grenze (`max_cache_age_seconds`) und ob gerade wegen eines API-Fehlers der Cache ausgeliefert wird (`serving_cached_data`). Bei den Istwerten am Standort kommen Zeitstempel und Alter der letzten Analyse dazu (`analysis_time`, `analysis_age_seconds`), beim Regen-Nowcast Beginn und Alter des Modelllaufs (`reference_time`, `reference_age_seconds`).
 
@@ -419,10 +428,13 @@ Die Integration ist ein reines **Cloud-Polling**-Modul — sie hält keine offen
 | INCA (Niederschlag heute am Standort, optional) | **15 Minuten** | Summiert Stundenwerte (`tp`) seit lokaler Mitternacht; häufiger als stündlich, damit ein neuer Wert bald ankommt. Derselbe Abruf liefert die Summe des Vortags; ein zusätzlicher Abruf um `01:30`, falls dann noch die Vortagssumme steht |
 | INCA (Istwerte am Standort, optional) | **15 Minuten** | Stündliche Werte; häufiger als stündlich, damit eine neue Analyse bald ankommt |
 | Nowcast (Regen am Standort, optional) | **15 Minuten** | Alle 15 Minuten erscheint ein neuer Lauf; die Entitäten rechnen zusätzlich zu jeder Viertelstunde neu, ohne Abruf |
-| NWP/Ensemble/Nowcast (Vorhersage) | **60 Minuten** | NWP/Ensemble rechnen alle 3 h neu, Nowcast häufiger |
+| Nowcast (Vorhersage) | **15 Minuten** | Alle 15 Minuten erscheint ein neuer Lauf |
+| NWP/Ensemble (Vorhersage) | **60 Minuten** | Alle 3 h erscheint ein neuer Lauf |
 | Wetterwarnungen | **15 Minuten** | Reaktiver Push für neue Warnungen ist nicht verfügbar |
 | Luftqualität (chem-v2-1h-3km) | **60 Minuten** | Modell publiziert stündlich |
 | Open-Meteo (optional) | **60 Minuten** | Tagesverlängerung |
+
+Die Wetterentitäten berechnen Zustand und Vorhersage zusätzlich zu Beginn jedes Zeitschritts neu, ohne Abruf: NWP und Ensemble zur vollen Stunde, der Nowcast zu jeder Viertelstunde.
 
 Bei API-Fehlern liefern alle Koordinatoren die letzten erfolgreichen Daten bis zu einem Höchstalter weiter und versuchen einen beschleunigten Refresh mit Fibonacci-Backoff (siehe [Robustheit](#robustheit-gegen-api-ausfälle)).
 
@@ -503,7 +515,7 @@ automation:
 - **Niederschlag heute (Stationssensor) – Messort und Langzeitstatistik:** Der Sensor misst am Standort der gewählten TAWES-Station (nicht an den konfigurierten Koordinaten). Die letzten 10-Minuten-Werte eines Tages erscheinen erst nach Mitternacht. Der Sensor setzt deshalb später zurück (meist gegen `00:15`, spätestens `00:30`) und zählt sie noch zum alten Tag. Das hat zwei Folgen: Kurz nach `00:00` zeigt der Sensor noch die Summe des Vortags, nicht `0`; Automationen, die um Mitternacht den Tageswert lesen oder auf den Reset warten, müssen das berücksichtigen. Und die Langzeitstatistik verbucht den Nachtrag zu dem Zeitpunkt, an dem er eintrifft: Es geht nichts mehr verloren, Wochen- und Monatssummen stimmen. In stunden- und tagesgenauen Auswertungen der Statistik landet der Rest des alten Tages aber in der Stunde von 0 bis 1 Uhr des neuen Tages. Der vollständige Tageswert steht im Sensor selbst, unmittelbar vor dem Reset. Erscheint der letzte Wert bis `00:30` nicht (API-Ausfall), fehlt er in der Tages-Endsumme. Die Integration schreibt dann einmal eine Warnung ins Log (*„Rücksetzfrist … abgelaufen“*) mit der unvollständigen Summe; nach einem Neustart von Home Assistant kurz nach Mitternacht kann sie ausbleiben.
 - **Niederschlag heute (Standort) – letzte Stunde des Tages kommt verspätet:** Die INCA-Stunde, die um Mitternacht endet, erscheint erst nach dem Tageswechsel. Der Sensor wartet auf sie und setzt erst danach zurück, spätestens um `01:30`. Bis dahin (in Stichproben bis etwa `00:45`, nach Regen in der letzten Stunde bis etwa `01:00`) zeigt er die Summe des Vortags. Die Langzeitstatistik verbucht den Niederschlag von 23 bis 24 Uhr in der Stunde, in der er eintrifft, also nach Mitternacht: Wochen- und Monatssummen stimmen, stunden- und tagesgenaue Auswertungen der Statistik rechnen ihn dem neuen Tag zu. Fehlt die Stunde um `01:30` noch, ist sie in der Tagessumme des alten Tages nicht enthalten und zählt auch nicht zum neuen Tag; auch das meldet eine Warnung im Log. Ob GeoSphere veröffentlichte Stundenwerte nachträglich korrigiert, ist noch nicht belegt (der Forecast-Log zeichnet das für INCA v2 seit 2026-12-10 auf). Der Sensor rechnet die Summe bei jedem Abruf neu; eine Korrektur nach unten ließe sie im Tagesverlauf sinken.
 - **Istwerte (Standort) – Analyse mit Verzögerung:** Die Werte sind meist 0,5 bis 2 Stunden alt, bei einer fehlenden Stunde bis zu 3 Stunden, und werden in der Statistik zum Abrufzeitpunkt verbucht. Böen fehlen, die Windgeschwindigkeit ist in der Höhe nur eingeschränkt brauchbar. Details: [Istwerte am Standort](#istwerte-am-standort-inca-analyse).
-- **API-Rate-Limits:** Die GeoSphere-API erlaubt 5 Anfragen pro Sekunde und 240 pro Stunde und nennt beide Grenzen in jedem Antwort-Header. Ein Standort mit Station (inkl. Tagessumme), einem Vorhersagemodell und Luftqualität verursacht rund 14 Anfragen pro Stunde; jedes weitere Modell eine zusätzliche, der Sensor *Niederschlag heute (Standort)*, die *Istwerte am Standort* und der *Regen-Nowcast* je vier weitere. Mit *Angleichung an Messung* und TAWES-Station kommt je Modell eine weitere dazu (Vorhersage am Stationspunkt), außer die Station liegt praktisch am Standort.
+- **API-Rate-Limits:** Die GeoSphere-API erlaubt 5 Anfragen pro Sekunde und 240 pro Stunde und nennt beide Grenzen in jedem Antwort-Header. Ein Standort mit Station (inkl. Tagessumme), NWP und Luftqualität verursacht rund 14 Anfragen pro Stunde. Ensemble kostet eine weitere, das Nowcast-Modell, der Sensor *Niederschlag heute (Standort)*, die *Istwerte am Standort* und der *Regen-Nowcast* kosten je vier weitere. Mit *Angleichung an Messung* und TAWES-Station verdoppeln sich die Anfragen jedes Vorhersagemodells (zusätzlich die Vorhersage am Stationspunkt; Nowcast dann acht), außer die Station liegt praktisch am Standort.
 - **Warnungs-API ist deutsch-only:** Die Warntexte aus `warnungen.zamg.at` sind ausschließlich deutsch.
 
 ---
@@ -514,6 +526,7 @@ automation:
 |---|---|---|
 | Sensoren bleiben auf "Nicht verfügbar" | API hat noch keinen erfolgreichen Refresh geschafft, oder der Ausfall dauert länger als das Höchstalter des Caches | Im Log nach `geosphere_austria_plus` filtern; der nächste Versuch folgt automatisch (Wiederholversuche nach 1 bis 30 min, sonst im regulären Abrufintervall von 10 bis 60 min) |
 | Wetter-Entität fehlt | 0 Modelle in Konfiguration ausgewählt | In Optionen mindestens ein Forecast-Modell wählen |
+| Nowcast-Entität zeigt bei trockenem Wetter *„Unbekannt“* | Die Bewölkung ist nicht bekannt, der Nowcast liefert sie nicht | In Optionen zusätzlich NWP wählen ([Details](#nowcast-braucht-nwp-für-die-bewölkung)) |
 | TAWES-Sensoren fehlen | Keine TAWES-Station konfiguriert | In Optionen Station auswählen |
 | Forecast hat keine Daten | API-Modell antwortet zu langsam beim ersten Setup | Integration neu laden — `ConfigEntryNotReady` triggert automatischen Retry |
 | "Pressure (Reduced)" / "Global Radiation" / "Snow Height" / "Sunshine Duration" fehlen | Standardmäßig deaktiviert seit v2.10 | Im Entity-Register aktivieren (Einstellungen → Geräte & Dienste → Entität → Aktivieren) |

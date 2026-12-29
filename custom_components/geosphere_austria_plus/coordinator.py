@@ -40,6 +40,7 @@ from .const import (
     CURRENT_MAX_CACHE_AGE,
     FORECAST_MAX_CACHE_AGE,
     NOWCAST_MAX_CACHE_AGE,
+    NOWCAST_UPDATE_INTERVAL,
     OPEN_METEO_MAX_CACHE_AGE,
     WARNINGS_MAX_CACHE_AGE,
     CURRENT_UPDATE_INTERVAL,
@@ -934,7 +935,7 @@ _NOT_FETCHED: Any = object()
 
 
 class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):
-    """Koordinator für NWP/Ensemble-Vorhersagen.
+    """Koordinator für die Vorhersagen (NWP, Ensemble, Nowcast).
 
     Mit station_point (Angleichung an TAWES, #92) holt er zusätzlich die
     Vorhersage desselben Modells am Stationspunkt und hält sie in
@@ -964,14 +965,17 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         self._station_retry_running: bool = False
         self._api = GeoSphereApi(async_get_clientsession(hass))
         self._last_good_data: list[dict[str, Any]] | None = None
+        is_nowcast = "nowcast" in model
         super().__init__(
             hass,
             _LOGGER,
             name=f"{DOMAIN}_forecast_{model}_{lat}_{lon}",
-            update_interval=timedelta(minutes=FORECAST_UPDATE_INTERVAL),
+            update_interval=timedelta(
+                minutes=NOWCAST_UPDATE_INTERVAL if is_nowcast else FORECAST_UPDATE_INTERVAL
+            ),
         )
         self._retry_init(
-            NOWCAST_MAX_CACHE_AGE if "nowcast" in model else FORECAST_MAX_CACHE_AGE
+            NOWCAST_MAX_CACHE_AGE if is_nowcast else FORECAST_MAX_CACHE_AGE
         )
 
     def _station_forecast_max_age(self) -> timedelta:
@@ -1105,7 +1109,7 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
                 self._station_forecast_stale = False
 
     async def async_retry_station_forecast(self) -> None:
-        """Fehlende Stationsreihe nachholen, ohne auf den nächsten Stundenabruf zu warten.
+        """Fehlende Stationsreihe nachholen, ohne auf den nächsten regulären Abruf zu warten.
 
         Wird bei jedem TAWES-Update angestoßen (__init__.py). Tut nichts, solange
         die Reihe aktuell ist oder die Hauptvorhersage selbst nicht gültig ist.

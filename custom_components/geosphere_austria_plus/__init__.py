@@ -274,7 +274,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Fehlt eine Stationsreihe (TAWES beim Start ohne Daten oder Abruf
     # gescheitert), holt jedes TAWES-Update sie nach statt erst der nächste
-    # Stundenabruf der Vorhersage.
+    # reguläre Abruf der Vorhersage.
     if station_point is not None and current_coordinator is not None:
         entry.async_on_unload(
             current_coordinator.async_add_listener(

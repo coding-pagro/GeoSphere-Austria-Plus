@@ -56,8 +56,8 @@ def entity(current_coord, forecast_coord):
 # Helper
 # ---------------------------------------------------------------------------
 
-def _future_entry(hours_ahead: int = 2, **overrides) -> dict:
-    """Return a forecast dict for a point in the future."""
+def _future_entry(hours_ahead: float = 2, **overrides) -> dict:
+    """Return a forecast dict for a point in the future (0: the running NWP hour)."""
     dt = datetime.now(timezone.utc) + timedelta(hours=hours_ahead)
     base = {
         "datetime": dt.isoformat(),
@@ -308,7 +308,7 @@ class TestSunshineProxyAtLowSun:
         dt = datetime.now(timezone.utc) + timedelta(minutes=15)
         nowcast_coord.data = [{"datetime": dt.isoformat(), "t2m": 5.0, "rh2m": 80.0}]
         nwp_coord = MagicMock()
-        nwp_coord.data = [_nwp_entry_with_tcc(0.25, 0.1)]
+        nwp_coord.data = [_nwp_entry_with_tcc(-0.5, 0.1)]
         entity = _nowcast_entity(current_coord, nowcast_coord, {"nwp-v2-1h-1km": nwp_coord})
         entity._is_dt_daytime = lambda _dt: False
 
@@ -332,7 +332,7 @@ class TestSunshineProxyAtLowSun:
 
 
 # ---------------------------------------------------------------------------
-# Fallback-Properties ohne TAWES-Station (Werte aus erstem Forecast-Punkt)
+# Fallback-Properties ohne TAWES-Station (Werte aus dem laufenden Schritt)
 # ---------------------------------------------------------------------------
 
 class TestForecastFallbackProperties:
@@ -350,7 +350,7 @@ class TestForecastFallbackProperties:
         )
 
     def _set_forecast(self, forecast_coord, **overrides):
-        dt = datetime.now(timezone.utc) + timedelta(hours=1)
+        dt = datetime.now(timezone.utc)
         entry = {"datetime": dt.isoformat(), "t2m": 20.0, "rh2m": 55.0,
                  "u10m": 3.0, "v10m": 4.0, "rain_acc": 0.5}
         entry.update(overrides)
@@ -377,7 +377,7 @@ class TestForecastFallbackProperties:
             entry_id="x", model="nowcast-v1-15min-1km",
             location_name="Test", lon=16.0,
         )
-        dt = datetime.now(timezone.utc) + timedelta(hours=1)
+        dt = datetime.now(timezone.utc) + timedelta(minutes=10)
         forecast_coord.data = [{"datetime": dt.isoformat(), "ff": 7.5}]
         assert entity.native_wind_speed == pytest.approx(7.5)
 
@@ -468,9 +468,7 @@ class TestIsDaytime:
             assert entity._is_daytime() is True
 
     def test_falls_back_to_sun_position_when_hass_not_set(self, entity, current_coord):
-        # hass not set at all (before async_added_to_hass)
-        if hasattr(entity, "hass"):
-            del entity.hass
+        assert entity.hass is None  # before async_added_to_hass
         with patch(
             "custom_components.geosphere_austria_plus.weather.datetime"
         ) as mock_dt:
@@ -1568,24 +1566,24 @@ class TestWindFromVector:
     BEARING = (math.degrees(math.atan2(0.23, 2.64)) + 180) % 360
 
     def test_current_values(self, entity, forecast_coord):
-        forecast_coord.data = [_future_entry(u10m=0.23, v10m=2.64)]
+        forecast_coord.data = [_future_entry(0, u10m=0.23, v10m=2.64)]
         assert entity.native_wind_speed == self.SPEED
         assert entity.wind_bearing == self.BEARING
 
     @pytest.mark.parametrize("calm", [0.0, None])
     def test_current_values_are_none_at_calm(self, entity, forecast_coord, calm):
-        forecast_coord.data = [_future_entry(u10m=calm, v10m=calm)]
+        forecast_coord.data = [_future_entry(0, u10m=calm, v10m=calm)]
         assert entity.native_wind_speed is None
         assert entity.wind_bearing is None
 
     def test_current_values_with_one_component(self, entity, forecast_coord):
-        forecast_coord.data = [_future_entry(u10m=None, v10m=-3.0)]
+        forecast_coord.data = [_future_entry(0, u10m=None, v10m=-3.0)]
         assert entity.native_wind_speed == 3.0
         assert entity.wind_bearing == 0.0
 
     @pytest.mark.parametrize(("v10m", "condition"), [(9.9, "sunny"), (-10.1, "windy")])
     def test_condition(self, entity, forecast_coord, sun_high, v10m, condition):
-        forecast_coord.data = [_future_entry(u10m=0.0, v10m=v10m)]
+        forecast_coord.data = [_future_entry(0, u10m=0.0, v10m=v10m)]
         with patch.object(entity, "_is_daytime", return_value=True):
             assert entity.condition == condition
 
@@ -1719,7 +1717,7 @@ class TestSupportedFeatures:
 
 
 # ---------------------------------------------------------------------------
-# _resolve_tcc_for_nowcast – cloud-cover fallback chain
+# _resolve_tcc_with_context – cloud-cover fallback chain
 # ---------------------------------------------------------------------------
 
 def _nowcast_entity(current_coord, nowcast_coord, all_coords=None):
@@ -1740,9 +1738,16 @@ def _nwp_entry_with_tcc(hours_ahead: float, tcc: float) -> dict:
     return {"datetime": dt.isoformat(), "tcc": tcc}
 
 
+def _resolve_tcc(entity, dt):
+    """Bewölkung eines Nowcast-Eintrags, aufgelöst wie in _build_hourly_forecasts."""
+    return entity._resolve_tcc_with_context(
+        dt, entity._prepare_nowcast_tcc_context(), datetime.now(timezone.utc)
+    )
+
+
 @pytest.mark.usefixtures("sun_high")
 class TestResolveTccForNowcast:
-    """Unit-Tests für GeoSphereWeatherEntity._resolve_tcc_for_nowcast."""
+    """Unit-Tests für GeoSphereWeatherEntity._resolve_tcc_with_context."""
 
     # ── 4. No sources ──────────────────────────────────────────────────────
 
@@ -1751,7 +1756,7 @@ class TestResolveTccForNowcast:
         coord.data = None
         entity = _nowcast_entity(None, coord, {})
         dt = datetime.now(timezone.utc) + timedelta(minutes=30)
-        assert entity._resolve_tcc_for_nowcast(dt) is None
+        assert _resolve_tcc(entity, dt) is None
 
     # ── 3. TAWES only ─────────────────────────────────────────────────────
 
@@ -1760,9 +1765,7 @@ class TestResolveTccForNowcast:
         current = MagicMock()
         current.data = {"SO": 600}
         entity = _nowcast_entity(current, MagicMock(), {})
-        result = entity._resolve_tcc_for_nowcast(
-            datetime.now(timezone.utc) + timedelta(minutes=30)
-        )
+        result = _resolve_tcc(entity, datetime.now(timezone.utc) + timedelta(minutes=30))
         assert result == pytest.approx(0.0)
 
     def test_tawes_only_overcast(self):
@@ -1770,9 +1773,7 @@ class TestResolveTccForNowcast:
         current = MagicMock()
         current.data = {"SO": 0}
         entity = _nowcast_entity(current, MagicMock(), {})
-        result = entity._resolve_tcc_for_nowcast(
-            datetime.now(timezone.utc) + timedelta(minutes=30)
-        )
+        result = _resolve_tcc(entity, datetime.now(timezone.utc) + timedelta(minutes=30))
         assert result == pytest.approx(1.0)
 
     def test_tawes_only_half_covered(self):
@@ -1780,9 +1781,7 @@ class TestResolveTccForNowcast:
         current = MagicMock()
         current.data = {"SO": 300}
         entity = _nowcast_entity(current, MagicMock(), {})
-        result = entity._resolve_tcc_for_nowcast(
-            datetime.now(timezone.utc) + timedelta(minutes=30)
-        )
+        result = _resolve_tcc(entity, datetime.now(timezone.utc) + timedelta(minutes=30))
         assert result == pytest.approx(0.5)
 
     def test_tawes_only_so_missing_returns_none(self):
@@ -1790,9 +1789,7 @@ class TestResolveTccForNowcast:
         current = MagicMock()
         current.data = {"TL": 18.0}  # no SO key
         entity = _nowcast_entity(current, MagicMock(), {})
-        result = entity._resolve_tcc_for_nowcast(
-            datetime.now(timezone.utc) + timedelta(minutes=30)
-        )
+        result = _resolve_tcc(entity, datetime.now(timezone.utc) + timedelta(minutes=30))
         assert result is None
 
     def test_tawes_only_constant_across_timesteps(self):
@@ -1800,44 +1797,30 @@ class TestResolveTccForNowcast:
         current = MagicMock()
         current.data = {"SO": 0}  # overcast
         entity = _nowcast_entity(current, MagicMock(), {})
-        t1 = entity._resolve_tcc_for_nowcast(datetime.now(timezone.utc) + timedelta(minutes=15))
-        t2 = entity._resolve_tcc_for_nowcast(datetime.now(timezone.utc) + timedelta(hours=2))
+        t1 = _resolve_tcc(entity, datetime.now(timezone.utc) + timedelta(minutes=15))
+        t2 = _resolve_tcc(entity, datetime.now(timezone.utc) + timedelta(hours=2))
         assert t1 == pytest.approx(t2)
 
     # ── 2. NWP only ───────────────────────────────────────────────────────
 
-    def test_nwp_only_returns_nearest_tcc(self):
-        """NWP coordinator present, no TAWES → returns NWP tcc for nearest entry."""
+    @pytest.mark.parametrize(("minutes_ahead", "tcc"), [(50, 0.2), (70, 0.2), (80, 0.9)])
+    def test_nwp_only_returns_the_hour_the_entry_lies_in(self, minutes_ahead, tcc):
+        """Der Eintrag beschreibt die 15 min davor: +70 min beginnt noch in der ersten Stunde."""
         nwp_coord = MagicMock()
         nwp_coord.data = [
-            _nwp_entry_with_tcc(1, 0.2),
-            _nwp_entry_with_tcc(2, 0.9),
+            _nwp_entry_with_tcc(0, 0.2),
+            _nwp_entry_with_tcc(1, 0.9),
         ]
         entity = _nowcast_entity(None, MagicMock(), {"nwp-v2-1h-1km": nwp_coord})
-        dt = datetime.now(timezone.utc) + timedelta(minutes=50)  # closer to +1h
-        result = entity._resolve_tcc_for_nowcast(dt)
-        assert result == pytest.approx(0.2)
-
-    def test_nwp_only_picks_closest_entry(self):
-        """NWP entry selection uses nearest timestamp, not first."""
-        nwp_coord = MagicMock()
-        nwp_coord.data = [
-            _nwp_entry_with_tcc(1, 0.1),
-            _nwp_entry_with_tcc(2, 0.8),
-        ]
-        entity = _nowcast_entity(None, MagicMock(), {"nwp-v2-1h-1km": nwp_coord})
-        dt = datetime.now(timezone.utc) + timedelta(minutes=90)  # exactly between → +2h wins
-        result = entity._resolve_tcc_for_nowcast(dt)
-        assert result in (pytest.approx(0.1), pytest.approx(0.8))  # either is valid for tie
+        dt = datetime.now(timezone.utc) + timedelta(minutes=minutes_ahead)
+        assert _resolve_tcc(entity, dt) == pytest.approx(tcc)
 
     def test_nwp_only_no_data_returns_none(self):
         """NWP coordinator exists but has no data → falls back to None."""
         nwp_coord = MagicMock()
         nwp_coord.data = None
         entity = _nowcast_entity(None, MagicMock(), {"nwp-v2-1h-1km": nwp_coord})
-        result = entity._resolve_tcc_for_nowcast(
-            datetime.now(timezone.utc) + timedelta(minutes=30)
-        )
+        result = _resolve_tcc(entity, datetime.now(timezone.utc) + timedelta(minutes=30))
         assert result is None
 
     # ── 1. NWP + TAWES blend ──────────────────────────────────────────────
@@ -1847,9 +1830,9 @@ class TestResolveTccForNowcast:
         current = MagicMock()
         current.data = {"SO": 0}  # tcc_tawes = 1.0
         nwp_coord = MagicMock()
-        nwp_coord.data = [_nwp_entry_with_tcc(0, 0.0)]  # tcc_nwp = 0.0
+        nwp_coord.data = [_nwp_entry_with_tcc(-0.5, 0.0)]  # tcc_nwp = 0.0
         entity = _nowcast_entity(current, MagicMock(), {"nwp-v2-1h-1km": nwp_coord})
-        result = entity._resolve_tcc_for_nowcast(datetime.now(timezone.utc))
+        result = _resolve_tcc(entity, datetime.now(timezone.utc))
         assert result == pytest.approx(1.0, abs=0.05)  # close to TAWES at t=0
 
     def test_blend_at_3h_is_nwp(self):
@@ -1857,10 +1840,10 @@ class TestResolveTccForNowcast:
         current = MagicMock()
         current.data = {"SO": 0}  # tcc_tawes = 1.0
         nwp_coord = MagicMock()
-        nwp_coord.data = [_nwp_entry_with_tcc(3, 0.2)]  # tcc_nwp = 0.2
+        nwp_coord.data = [_nwp_entry_with_tcc(2.5, 0.2)]  # tcc_nwp = 0.2
         entity = _nowcast_entity(current, MagicMock(), {"nwp-v2-1h-1km": nwp_coord})
         dt = datetime.now(timezone.utc) + timedelta(hours=3)
-        result = entity._resolve_tcc_for_nowcast(dt)
+        result = _resolve_tcc(entity, dt)
         assert result == pytest.approx(0.2, abs=0.05)  # close to NWP at t=3h
 
     def test_blend_midpoint_is_average(self):
@@ -1868,10 +1851,10 @@ class TestResolveTccForNowcast:
         current = MagicMock()
         current.data = {"SO": 0}   # tcc_tawes = 1.0
         nwp_coord = MagicMock()
-        nwp_coord.data = [_nwp_entry_with_tcc(2, 0.0)]  # tcc_nwp = 0.0
+        nwp_coord.data = [_nwp_entry_with_tcc(1, 0.0)]  # tcc_nwp = 0.0
         entity = _nowcast_entity(current, MagicMock(), {"nwp-v2-1h-1km": nwp_coord})
         dt = datetime.now(timezone.utc) + timedelta(hours=1, minutes=30)
-        result = entity._resolve_tcc_for_nowcast(dt)
+        result = _resolve_tcc(entity, dt)
         assert result == pytest.approx(0.5, abs=0.05)
 
     def test_blend_increases_when_nwp_cloudier(self):
@@ -1879,10 +1862,10 @@ class TestResolveTccForNowcast:
         current = MagicMock()
         current.data = {"SO": 600}  # tcc_tawes = 0.0 (clear)
         nwp_coord = MagicMock()
-        nwp_coord.data = [_nwp_entry_with_tcc(3, 1.0)]  # tcc_nwp = 1.0 (overcast)
+        nwp_coord.data = [_nwp_entry_with_tcc(h - 0.5, 1.0) for h in range(4)]  # overcast
         entity = _nowcast_entity(current, MagicMock(), {"nwp-v2-1h-1km": nwp_coord})
         times = [datetime.now(timezone.utc) + timedelta(minutes=m) for m in [15, 60, 120, 180]]
-        results = [entity._resolve_tcc_for_nowcast(t) for t in times]
+        results = [_resolve_tcc(entity, t) for t in times]
         assert results == sorted(results)
 
     # ── Integration: hourly forecasts use resolved tcc ─────────────────────
@@ -1899,15 +1882,15 @@ class TestResolveTccForNowcast:
         assert len(forecasts) == 1
         assert forecasts[0]["condition"] in ("cloudy", "partlycloudy", "windy-variant")
 
-    def test_nowcast_hourly_condition_sunny_without_sources(self):
-        """Without TAWES or NWP, Nowcast falls back to sunny/clear-night (existing behaviour)."""
+    def test_nowcast_hourly_condition_unknown_without_sources(self):
+        """Without TAWES or NWP the sky is unknown, not sunny/clear-night (#155)."""
         nowcast_coord = MagicMock()
         dt = datetime.now(timezone.utc) + timedelta(minutes=30)
         nowcast_coord.data = [{"datetime": dt.isoformat(), "t2m": 15.0}]
         entity = _nowcast_entity(None, nowcast_coord, {})
         forecasts = entity._build_hourly_forecasts()
         assert len(forecasts) == 1
-        assert forecasts[0]["condition"] in ("sunny", "clear-night")
+        assert forecasts[0]["condition"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -2492,27 +2475,27 @@ class TestNowcastFreezingRain:
         return _nowcast_entity(no_station, nowcast)
 
     def test_current_condition_freezing_rain(self):
-        entity = self._entity([_future_entry(1, rain_acc=0.5, pt=3)])
+        entity = self._entity([_future_entry(0.1, rain_acc=0.5, pt=3)])
         assert entity.condition == "snowy-rainy"
 
     def test_current_condition_plain_rain_unchanged(self):
-        entity = self._entity([_future_entry(1, rain_acc=0.5, pt=1)])
+        entity = self._entity([_future_entry(0.1, rain_acc=0.5, pt=1)])
         assert entity.condition == "rainy"
 
     def test_freezing_rain_code_without_precipitation_is_ignored(self):
-        entity = self._entity([_future_entry(1, rain_acc=0.0, pt=3)])
+        entity = self._entity([_future_entry(0.1, rain_acc=0.0, pt=3)])
         assert entity.condition not in ("snowy-rainy", "rainy")
 
     def test_hourly_forecast_freezing_rain(self):
         entity = self._entity([
-            _future_entry(1, rain_acc=0.5, pt=3),
+            _future_entry(0.1, rain_acc=0.5, pt=3),
             _future_entry(2, rain_acc=0.5, pt=1),
         ])
         conditions = [f["condition"] for f in entity._build_hourly_forecasts()]
         assert conditions[:2] == ["snowy-rainy", "rainy"]
 
     def test_heavy_freezing_rain_overrides_pouring(self):
-        entity = self._entity([_future_entry(1, rain_acc=6.0, pt=3)])
+        entity = self._entity([_future_entry(0.1, rain_acc=6.0, pt=3)])
         assert entity.condition == "snowy-rainy"
         assert entity._build_hourly_forecasts()[0]["condition"] == "snowy-rainy"
 

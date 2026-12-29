@@ -17,6 +17,7 @@ Niederschlag: Stundensummen (mm/h). Prognose (Nowcast: 4 x 15 min, NWP: tp) gege
 Erster Schritt als aktueller Wert: Ohne Station zeigt die Integration den ersten Prognoseschritt als
   aktuellen Wert. Nachgestellt wie dort: Die Prognose eines Laufs gilt HOLD_MIN Minuten, angezeigt
   wird zum Zeitpunkt t der erste Schritt nach t - 60 min (ohne Interpolation), verglichen mit TL(t).
+  Fuer den Nowcast ist das der Stand vor #155: Seither gilt der laufende 15-min-Schritt, 15 min lang.
 
 INCA-Analyse (ab Dateiversion 4): Jeder Lauf enthaelt die Stundenwerte der letzten 27 Stunden
   (Dateiversion 4: inca-v1 RR, 5: inca-v2 tp, ab 6: alle Parameter von inca-v2; ausgewertet je

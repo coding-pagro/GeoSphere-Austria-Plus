@@ -48,6 +48,8 @@ class _MockWeatherEntity:
 
 
 class _MockCoordinatorEntity:
+    hass = None  # Mirror HA: Entity.hass is None until the entity is added
+
     def __class_getitem__(cls, item):
         return cls
 

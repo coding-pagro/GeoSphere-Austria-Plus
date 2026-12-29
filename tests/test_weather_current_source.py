@@ -53,9 +53,13 @@ MODEL_ONLY = ("native_wind_gust_speed", "native_precipitation")
 
 
 def _step(model, hours_ahead):
-    """Vorhersageschritt mit den Feldern, die api.py für das Modell liefert."""
+    """Vorhersageschritt mit den Feldern, die api.py für das Modell liefert.
+
+    Schritt 0 läuft gerade: NWP und Ensemble stempeln den Beginn, der Nowcast das Ende.
+    """
+    offset = timedelta(hours=hours_ahead, minutes=10 if model == NOWCAST else -30)
     step = {
-        "datetime": (datetime.now(timezone.utc) + timedelta(hours=hours_ahead)).isoformat(),
+        "datetime": (datetime.now(timezone.utc) + offset).isoformat(),
         "t2m": 6.0, "rh2m": 55.0, "u10m": 3.0, "v10m": 4.0,
         "rain_acc": 0.3, "snow_acc": 0.0, "wind_gust_speed": 9.0,
     }
@@ -79,7 +83,7 @@ def _location(record=INCA, ok=True, analysis_time=H11):
 def _entity(model=NWP, *, station=None, location=None, **kwargs):
     ent = GeoSphereWeatherEntity(
         current_coordinator=station,
-        forecast_coordinator=_coord([_step(model, h) for h in range(1, 60)]),
+        forecast_coordinator=_coord([_step(model, h) for h in range(60)]),
         entry_id="e",
         model=model,
         location_name="Test",
@@ -304,7 +308,7 @@ class TestSetup:
     @staticmethod
     async def _setup(coordinators):
         coordinators[DATA_FORECASTS] = {
-            model: _coord([_step(model, 1)]) for model in MODELS
+            model: _coord([_step(model, 0)]) for model in MODELS
         }
         hass = MagicMock()
         hass.data = {DOMAIN: {"e": coordinators}}
