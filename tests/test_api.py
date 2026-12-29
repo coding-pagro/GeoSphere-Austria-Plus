@@ -1352,7 +1352,7 @@ class TestMalformedAnswer:
         ("get_air_quality", {"timestamps": 1, "features": []}),
         *(("get_air_quality", {"timestamps": [], "features": [
             {"properties": {"parameters": {"no2surf": {"data": data}}}}
-        ]}) for data in (42, None, "42", ["x"])),
+        ]}) for data in (42, None, "42", ["x"], [True], [1, float("nan")], [float("inf")])),
         ("get_rain_nowcast", {"reference_time": "0001-01-01T00:00+14:00"}),
     ])
     async def test_raises_api_error(self, method, payload):

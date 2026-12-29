@@ -12,6 +12,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
+from .api import describe_error
 from .const import (
     DEFAULT_ENABLE_RAIN_NOWCAST,
     DOMAIN,
@@ -156,12 +157,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Abbruch oder einer unerwarteten Ausnahme nicht auf.
         forwarded = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None) is not None
         _stop_coordinators(coordinators)
+        for coordinator in _iter_coordinators(coordinators):
+            await coordinator.async_shutdown()
         try:
             if forwarded:
                 # Schon angelegte Entitäten haben eigene Zeitgeber.
                 await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-            for coordinator in _iter_coordinators(coordinators):
-                await coordinator.async_shutdown()
+        except Exception as err:  # noqa: BLE001
+            # Weitergereicht wird der Grund, aus dem die Einrichtung scheiterte.
+            _LOGGER.warning("Plattformen nicht entladen: %s", describe_error(err))
         finally:
             # Zuletzt, weil es auf ein laufendes Schreiben wartet: Es darf der nächsten
             # Einrichtung oder dem Entfernen nicht in die Quere kommen.

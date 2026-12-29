@@ -167,11 +167,11 @@ async def test_failed_setup_leaves_nothing_behind(models, error):
     assert unload.await_count == (0 if error is None else 1)
 
 
-@pytest.mark.parametrize("unload_error", [None, RuntimeError("unload")])
-async def test_failed_setup_closes_the_history(unload_error):
-    """Auch wenn das Aufräumen davor scheitert."""
-    hass, entry = _hass(), _entry([])
-    hass.config_entries.async_unload_platforms.side_effect = unload_error
+@pytest.mark.parametrize("unload", [True, False, RuntimeError("48.20817")])
+async def test_failed_setup_cleans_up_when_unloading_fails(unload, caplog):
+    """Der Rest wird trotzdem aufgeräumt, und der ursprüngliche Fehler bleibt."""
+    hass, entry, created = _hass(), _entry([]), []
+    hass.config_entries.async_unload_platforms.side_effect = [unload]
     histories = []
 
     async def _forward(*_args):
@@ -179,9 +179,32 @@ async def test_failed_setup_closes_the_history(unload_error):
         raise asyncio.CancelledError
 
     hass.config_entries.async_forward_entry_setups = _forward
-    with patch.object(integration, "er"), pytest.raises(BaseException) as exc:
-        await integration.async_setup_entry(hass, entry)
-    assert asyncio.CancelledError in (type(exc.value), type(exc.value.__context__))
+    with _track(created), patch.object(integration, "er"):
+        with pytest.raises(asyncio.CancelledError):
+            await integration.async_setup_entry(hass, entry)
+    assert len(created) == 4
+    assert all(coordinator.shut_down for coordinator in created)
+    assert histories[0]._closed is True
+    logged = [m for m in caplog.messages if "Plattformen nicht entladen" in m]
+    assert logged == (
+        ["Plattformen nicht entladen: 48.21"] if isinstance(unload, Exception) else []
+    )
+
+
+async def test_cancelled_cleanup_still_closes_the_history():
+    hass, entry, created = _hass(), _entry([]), []
+    hass.config_entries.async_unload_platforms.side_effect = asyncio.CancelledError
+    histories = []
+
+    async def _forward(*_args):
+        histories.append(hass.data[DOMAIN]["id"]["forecast_history"])
+        raise RuntimeError("Plattform")
+
+    hass.config_entries.async_forward_entry_setups = _forward
+    with _track(created), patch.object(integration, "er"):
+        with pytest.raises(asyncio.CancelledError):
+            await integration.async_setup_entry(hass, entry)
+    assert all(coordinator.shut_down for coordinator in created)
     assert histories[0]._closed is True
 
 

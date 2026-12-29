@@ -56,16 +56,22 @@ RESPONSE_ERRORS = (
 )
 
 _URL_QUERY = re.compile(r"""(https?://[^\s?'"<>]*)\?[^\s'"<>)\]]*""")
+# Kodierte Zeichen, die in oder zwischen Zahlen stehen: Leerzeichen + , - . ;
+_ENCODED = re.compile(r"%(20|2[BbCcDdEe]|3[Bb])")
+# Zwei Zahlen mit Dezimalkomma, nur durch ein Komma getrennt; keine Tausendergruppen
+_COMMA_PAIR = re.compile(
+    r"(?<![\d.,])(?=[\d,+-]*,\d{3})([+-]?\d{1,3}),(\d+),([+-]?\d{1,2}),(\d+)(?!\.?\d)"
+)
 _PRECISE_NUMBER = re.compile(
     # Uhrzeit samt Sekundenbruchteilen: bleibt stehen
     r"(?P<time>\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?)"
-    # Dezimalzahl, auch mit Exponent und kodiertem Punkt; keine IP-Adressen und Versionen
-    r"|(?<![\d.])[+-]?\d+(?:\.|%2[Ee])(?P<decimals>\d+)(?P<exponent>[eE][+-]?\d+)?(?!\.?\d)"
+    # Dezimalzahl, auch mit Exponent; keine IP-Adressen und dreiteiligen Versionen
+    r"|(?<![\d.])[+-]?\d+\.(?P<decimals>\d+)(?P<exponent>[eE][+-]?\d+)?(?!\.?\d)"
     # Dezimalkomma; keine Tausendergruppen und Listen von Stationsnummern
     r"|(?<![\d.])[+-]?\d{1,3},\d{4,}(?!\.?\d)"
     r"|(?<![\d.,])[+-]?\d{1,3},\d{3}(?![.,]?\d)"
-    # Ganzzahl mit negativem Exponenten, auch hinter einem kodierten Komma; keine Kennungen
-    r"|(?:(?<![\w.-])|(?<=%2[Cc]))[+-]?\d+[eE]-\d+(?![\w.]*\w|-)"
+    # Ganzzahl mit negativem Exponenten; keine Kennungen
+    r"|(?<![\w.-])[+-]?\d+[eE]-\d+(?![\w.]*\w|-)"
 )
 
 
@@ -75,7 +81,7 @@ def _round_number(match: re.Match[str]) -> str:
         match["decimals"] and len(match["decimals"]) <= 2 and not match["exponent"]
     ):
         return text
-    value = float(re.sub(r"%2[Ee]|,", ".", text))
+    value = float(text.replace(",", "."))
     # + 0.0 macht aus -0.0 eine 0.0
     return str(round(value, 2) + 0.0) if math.isfinite(value) else text
 
@@ -86,7 +92,10 @@ def redact_location(text: str) -> str:
     Adressen verlieren ihre Abfrage, Zahlen werden auf 2 Nachkommastellen
     gerundet (rund 1 km), wie in der Diagnose.
     """
-    return _PRECISE_NUMBER.sub(_round_number, _URL_QUERY.sub(r"\1", text))
+    text = _URL_QUERY.sub(r"\1", text)
+    text = _ENCODED.sub(lambda match: chr(int(match[1], 16)), text)
+    text = _COMMA_PAIR.sub(r"\1.\2,\3.\4", text)
+    return _PRECISE_NUMBER.sub(_round_number, text)
 
 
 def _warning_time(value: Any) -> int | None:
@@ -101,7 +110,13 @@ def _warning_time(value: Any) -> int | None:
 def _pollutant_series(values: Any) -> list[float | None]:
     """Stundenwerte eines Schadstoffs; einzelne dürfen fehlen."""
     if not isinstance(values, list) or not all(
-        value is None or isinstance(value, (int, float)) for value in values
+        value is None
+        or (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+        )
+        for value in values
     ):
         raise TypeError("Schadstoffwerte sind keine Zahlenreihe")
     return values
