@@ -85,7 +85,7 @@ Daily aggregation uses `daily_window.in_daily_window` (6–21 h local-solar wind
 3. **Overcast / partly cloudy:** Based on `SO` (sunshine duration) while the sun is at least 5° high (`_SUNSHINE_MIN_ELEVATION_DEG`); below that `SO` is 0 under any sky. There, and at stations without `SO`, the cloud cover of the current forecast hour is used instead. The Nowcast `tcc` blend uses the same rule (`_sunshine_cloud_fraction`).
 4. **Windy:** `FF >= 10 m/s`
 5. **Clear:** `sunny` / `clear-night` when the cloud cover is known
-6. **Unknown cloud cover:** `None` (`unknown`), never a clear sky (`#158`). `sy` is not a substitute here; it counts only without valid station data, see below.
+6. **Unknown cloud cover:** `None` (`unknown`), never a clear sky (`#158`). With valid station data `sy` never replaces the missing cloud cover; its thunderstorm codes still type measured precipitation (step 1). Without valid station data see below.
 
 ### Running Step and Cloud Cover (`#155`, `#158`)
 

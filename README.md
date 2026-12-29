@@ -338,9 +338,11 @@ Der Nowcast liefert keine Bewölkung. Die Nowcast-Entität nimmt sie aus **NWP**
 - **Aktuelle Bedingung mit Station:** Tagsüber zeigt die gemessene Sonnenscheindauer die Bewölkung. Nachts, bei Sonne unter 5° und an Stationen ohne diese Messung auch tagsüber ist die Bedingung bei trockenem Wetter `unknown`. Niederschlag, Nebel und Wind ab 10 m/s zeigt sie weiter an.
 - **Stündliche Vorhersage:** Sie beginnt mit der laufenden Viertelstunde. Trockene Einträge haben keine Bedingung, die Wetterkarte zeigt dort kein Symbol. Bei Wind über 10 m/s steht auch hier `windy`. Mit Station hilft tagsüber die gemessene Sonnenscheindauer aus.
 
-Früher stand in diesen Fällen `sunny` oder `clear-night`, auch bei bedecktem Himmel. **Automationen**, die bei der Nowcast-Entität auf diese Zustände warten, brauchen deshalb zusätzlich NWP oder Ensemble, auch mit Station.
+Früher stand in diesen Fällen `sunny` oder `clear-night`, auch bei bedecktem Himmel. Das betrifft **Automationen**, die auf diese Zustände warten:
 
-Die Entitäten von NWP und Ensemble kennen die Bewölkung aus dem eigenen Modell. Mit Station sind sie nur dann `unknown`, wenn sie dort für die laufende Stunde fehlt.
+- **Nowcast-Entität ohne Station:** Für beide Zustände braucht sie zusätzlich NWP oder Ensemble.
+- **Nowcast-Entität mit Station:** `sunny` erkennt sie allein, solange die Station eine verwertbare Sonnenscheindauer misst. Für `clear-night` und für `sunny` ohne diese Messung oder bei Sonne unter 5° braucht sie zusätzlich NWP oder Ensemble.
+- **NWP- und Ensemble-Entität:** Sie kennen die Bewölkung aus dem eigenen Modell. Fehlt sie dort für die laufende Stunde, können auch sie mit Station `unknown` sein.
 
 Für die **Vorhersage** werden vorrangig der GeoSphere-Symbolcode (`sy`, alle 32 Codes inkl. Gewitter), sowie Wolkenbedeckung (`tcc`), Niederschlag (`rain_acc`, `snow_acc`) und Wind aus dem NWP-Modell verwendet. Bei stündlichen Vorhersagen wird `sy` direkt verwendet; für Tagesvorhersagen wird der ungünstigste (signifikanteste) `sy`-Code der Tagesstunden herangezogen. Akkumulierte Niederschlagssummen können die symbolbasierte Bedingung überschreiben, jedoch nicht `lightning-rainy` abstufen. Hohe Windgeschwindigkeiten (≥ 10 m/s) ergeben `windy` bzw. `windy-variant` bei klaren oder bewölkten Bedingungen.
 
