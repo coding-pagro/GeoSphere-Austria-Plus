@@ -49,7 +49,7 @@ class DaySummary:
 def summarize_days(
     entries: list[dict[str, Any]], now: datetime, lon: float, *, symbols: bool
 ) -> list[DaySummary]:
-    """Tage ab heute, aufsteigend; künftige nur mit Stunden bis Mitternacht.
+    """Tage ab heute, aufsteigend; künftige nur mit allen Stunden bis Mitternacht.
 
     symbols: Das Modell liefert den Wettersymbolcode sy (nur NWP).
     """
@@ -62,14 +62,15 @@ def summarize_days(
     return [
         _summarize(day, hours, lon, symbols=symbols)
         for day, hours in sorted(days.items())
-        if day == today or (day > today and _reaches_midnight(day, hours))
+        if day == today or (day > today and _is_complete(day, hours))
     ]
 
 
-def _reaches_midnight(day: date, hours: list[tuple[datetime, dict[str, Any]]]) -> bool:
-    """True, wenn die letzte Stunde des Tages vorliegt."""
-    last = max(dt for dt, _ in hours)
-    return last + _STEP >= day_start(day + timedelta(days=1))
+def _is_complete(day: date, hours: list[tuple[datetime, dict[str, Any]]]) -> bool:
+    """True, wenn jede Stunde des Tages vorliegt (23, 24 oder 25)."""
+    start = day_start(day)
+    present = {dt for dt, _ in hours if (dt - start) % _STEP == timedelta(0)}
+    return len(present) == (day_start(day + timedelta(days=1)) - start) // _STEP
 
 
 def _values(entries: list[dict[str, Any]], key: str) -> list[float]:

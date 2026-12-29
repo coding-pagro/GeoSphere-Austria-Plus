@@ -77,7 +77,7 @@ Cloud cover is the mean over `daily_window.in_daily_window` (6–21 h local-sola
 
 - **A day is the calendar day in `Europe/Vienna`**, fixed and independent of the Home Assistant time zone (`daily_window.local_day` / `day_start`). Boundaries are computed from dates, never as ± 24 h, so clock-change days have 23 or 25 hours.
 - **Today covers the whole day**, including ended hours. They come from the request with `start` and from the stored hours (see `coordinators_and_resilience.md`). Missing hours at the start of the day are not checked: on the day of installation the values cover the hours there are.
-- **A future day must reach midnight** (last entry + 1 h ≥ next `day_start`), with and without Open-Meteo. A run has 60 usable hours, so the day after tomorrow is complete from the 12 UTC run on.
+- **A future day needs all of its 23, 24 or 25 hours** (`_is_complete`), with and without Open-Meteo. Today appears with the hours there are. A run has 60 usable hours, so the day after tomorrow is complete from the 12 UTC run on.
 - **Day condition**, first match wins: any thunderstorm `sy` of the day (also at night) → total of rain and snow ≥ `WET_DAY_MM` (1 mm; mixed if the smaller share is at least 1 mm or a third) → highest daytime `sy` ≥ 8, even below 1 mm → mean daytime cloud cover. Totals are rounded to 6 digits only to remove float residue.
 - **`datetime` stays `<local day>T00:00:00+00:00`.** The date in the text is the local day. Local midnight in UTC would carry the previous date and break templates that cut it off.
 - **Mixing:** per local day GeoSphere first, then Open-Meteo. If a day is missing in both, the forecast ends there instead of showing a gap.

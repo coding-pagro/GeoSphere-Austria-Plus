@@ -1446,6 +1446,10 @@ class TestForecastHistory:
         assert histories[0] is histories[1]
         assert histories[0] is hass.data[DOMAIN][entry.entry_id][DATA_FORECAST_HISTORY]
         assert list(histories[0]._hours) == ["nwp-v2-1h-1km"]
+        # Auch nach einem Fehler weiter hinten in der Einrichtung wird geschlossen
+        assert histories[0].async_close in [
+            call.args[0] for call in entry.async_on_unload.call_args_list
+        ]
 
     async def test_only_nowcast_removes_the_file(self):
         Store.files[self.KEY] = json.dumps({

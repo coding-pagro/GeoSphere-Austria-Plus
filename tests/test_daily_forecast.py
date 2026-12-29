@@ -168,6 +168,19 @@ class TestCompleteDays:
         entries = _hours(day_start(JUNE_15), _utc(last_hour) + HOUR)
         assert len(_days(entries)) == 1 + complete
 
+    @pytest.mark.parametrize("missing", ["2026-06-15T22:00", "2026-06-16T10:00"])
+    def test_future_day_needs_every_hour(self, missing):
+        entries = _day() + _day(date(2026, 6, 16))
+        assert len(_days(entries)) == 2
+        gap = [e for e in entries if e["datetime"] != _utc(missing).isoformat()]
+        assert len(gap) == len(entries) - 1
+        assert [summary.day for summary in _days(gap)] == [JUNE_15]
+        # Eine doppelte Stunde ersetzt die fehlende nicht
+        assert len(_days([*gap, gap[-1]])) == 1
+
+    def test_today_may_have_gaps(self):
+        assert len(_days(_day()[:5] + _day()[9:12])) == 1
+
     @pytest.mark.parametrize(("now", "run", "last"), [
         # Lauf mit 60 Stunden: Übermorgen ist erst ab dem Lauf von 12 Uhr UTC ganz
         ("2026-06-15T13:00", "2026-06-15T09:00", date(2026, 6, 16)),

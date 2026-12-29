@@ -174,6 +174,21 @@ class TestPersistence:
         history = await _loaded()
         assert await history.async_merge(NWP, _run(3), MIDNIGHT) == _run(3)
 
+    @pytest.mark.parametrize("value", ["kaputt", [1.0], {"a": 1}])
+    async def test_hours_with_damaged_values_are_dropped(self, value):
+        """Sonst scheiterte die Berechnung der Tageswerte."""
+        import json
+
+        hours = _run(0, 3)
+        hours[1]["rain_acc"] = value
+        hours[2]["snow_acc"] = None
+        Store.files[KEY] = json.dumps({"lat": 48.2, "lon": 16.37, "models": {NWP: hours}})
+        history = await _loaded()
+        assert _file()["models"][NWP] == [hours[0], hours[2]]
+        merged = await history.async_merge(NWP, _run(3), MIDNIGHT)
+        assert merged == [hours[0], hours[2], *_run(3)]
+        assert summarize_days(merged, MIDNIGHT, 16.37, symbols=True)[0].precipitation == 11.5
+
     async def test_load_error_keeps_the_file_untouched(self, caplog):
         """Etwa eine höhere Speicherversion nach einem Downgrade."""
         Store.files[KEY] = '"neuere Version"'
@@ -236,6 +251,25 @@ class TestWriting:
             assert not close.done()
             disk.release.set()
             await close
+        assert disk.written == [{NWP: 3}]
+
+    async def test_cancelled_close_still_waits_for_the_write(self):
+        """Der Thread von HA schreibt trotz Abbruch weiter, also gilt der Abbruch erst danach."""
+        history, disk = await _loaded(), _SlowDisk()
+        with patch.object(Store, "async_save", AsyncMock(side_effect=disk.save)):
+            merge = asyncio.create_task(history.async_merge(NWP, _run(0, 3), MIDNIGHT))
+            await disk.started.wait()
+            close = asyncio.create_task(history.async_close())
+            await asyncio.sleep(0)
+            for _ in range(2):
+                close.cancel()
+                for _ in range(3):
+                    await asyncio.sleep(0)
+                assert not close.done()
+            disk.release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await close
+            await merge
         assert disk.written == [{NWP: 3}]
 
     async def test_waiting_write_is_skipped_after_close(self):
@@ -333,6 +367,15 @@ class TestCoordinator:
         assert await coord._async_update_data() == first
         assert len(_file()["models"][NWP]) == 60
 
+    async def test_answer_with_only_ended_hours_keeps_the_last_forecast(self):
+        coord = await self._coordinator()
+        coord._api.get_forecast = AsyncMock(side_effect=[_run(0), _run(0, 9), _run(0, 10)])
+        first = await coord._async_update_data()
+        assert await coord._async_update_data() == first
+        assert len(_file()["models"][NWP]) == 60
+        # Die laufende Stunde (9 Uhr) reicht
+        assert len(await coord._async_update_data()) == 10
+
     async def test_request_across_midnight(self):
         coord = await self._coordinator()
         self.utcnow.return_value = NEXT_MIDNIGHT - timedelta(seconds=10)
@@ -370,6 +413,32 @@ class TestCoordinator:
         await asyncio.gather(*updates)
         assert coord._last_good_data[0]["t2m"] == 2.0
         assert _file()["models"][NWP][0]["t2m"] == 2.0
+
+    async def test_station_retry_waits_for_the_running_request(self):
+        """Sonst ersetzte seine ältere Antwort die neuere Stationsreihe."""
+        coord = await self._coordinator(station_point=lambda: (47.0, 15.0))
+        coord.last_update_success, coord.data = True, _run(0)
+        coord._station_forecast_stale = True
+        release, station_calls = asyncio.Event(), 0
+
+        async def _get(lat, *_):
+            nonlocal station_calls
+            station_calls += lat == 47.0
+            await release.wait()
+            return _run(0)
+
+        coord._api.get_forecast = _get
+        update = asyncio.create_task(coord._async_update_data())
+        await asyncio.sleep(0)
+        retry = asyncio.create_task(coord.async_retry_station_forecast())
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert not retry.done()
+        release.set()
+        await asyncio.gather(update, retry)
+        # Der reguläre Abruf hat die Reihe schon geholt
+        assert station_calls == 1
+        assert coord.station_forecast == _run(0)
 
     async def test_station_at_the_same_point_keeps_its_coverage(self):
         """Für den Versatz zählt die Reihe wie bisher erst ab der laufenden Stunde."""

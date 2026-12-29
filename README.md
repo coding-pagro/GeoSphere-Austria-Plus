@@ -352,12 +352,14 @@ Ein Tag ist der ganze Kalendertag in österreichischer Ortszeit, von Mitternacht
 
 - **Heute:** Höchst- und Tiefstwert, Niederschlag und Symbol gelten für den ganzen Tag, auch für die Stunden, die schon vorbei sind. Abends steht dort also weiter der Höchstwert vom Nachmittag. Das sind **Modellwerte, keine Messwerte**. Ob es heute noch regnet, zeigt die stündliche Vorhersage.
 - **Gespeicherte Stunden:** GeoSphere liefert die Stunden erst ab dem Beginn des neuesten Modelllaufs. Die früheren merkt sich die Integration, auch über einen Neustart. **Am Tag der Installation** und nach einem Wechsel von Standort oder Modell fehlen sie: Höchst- und Tiefstwert sowie Niederschlag können an diesem Tag unvollständig sein.
-- **Letzter Tag:** Ein künftiger Tag erscheint nur, wenn die Daten bis Mitternacht reichen. Ohne Open-Meteo sind das heute und morgen, übermorgen kommt mit dem Modelllauf von 12 Uhr UTC am Nachmittag dazu.
+- **Letzter Tag:** Ein künftiger Tag erscheint nur, wenn alle Stunden bis Mitternacht vorliegen. Ohne Open-Meteo sind das heute und morgen, übermorgen kommt mit dem Modelllauf von 12 Uhr UTC am Nachmittag dazu.
 - **Tagessymbol:** Es gilt der erste zutreffende Punkt.
   1. Gewitter zu irgendeiner Stunde des Tages, auch nachts (nur NWP).
   2. Ab **1 mm** Niederschlag am Tag Regen, Schnee oder beides, ab mehr als 10 mm Regen `pouring`.
-  3. Ein Niederschlagssymbol des Modells zwischen 6 und 21 Uhr, auch bei weniger als 1 mm (nur NWP).
-  4. Die mittlere Bewölkung zwischen 6 und 21 Uhr, bei starkem Wind `windy`.
+  3. Ein Niederschlagssymbol des Modells am Tag, auch bei weniger als 1 mm (nur NWP).
+  4. Die mittlere Bewölkung am Tag, bei starkem Wind `windy`.
+
+  „Am Tag“ heißt hier 6 bis 21 Uhr Sonnenzeit. Auf der Uhr sind das in Wien im Winter die Stunden von 6 bis 21 Uhr und im Sommer die von 7 bis 22 Uhr.
 - **Open-Meteo-Tage nach einer Zeitumstellung:** Open-Meteo rechnet alle Tage mit dem Zeitversatz von heute. Tage nach einer bevorstehenden Zeitumstellung sind dort um eine Stunde verschoben. Die GeoSphere-Tage sind nicht betroffen.
 
 ### Attribute
@@ -373,7 +375,7 @@ Zusätzlich zu den HA-Standardfeldern (Temperatur, Niederschlag, Wind, Böen, Lu
 
 - **`snow_altitude`** ist die Schneefallgrenze in Metern – hochrelevant im Bergland. Im Tagesforecast wird das Tagesminimum geliefert (= tiefstes Niveau, auf das Schneefall reicht).
 - **`cape`** quantifiziert das Gewitterpotenzial. Werte >1000 J/kg deuten auf Gewitter hin, >2500 auf schwere Gewitter. Im Tagesforecast wird das Tagesmaximum geliefert.
-- **`uv_index`** ist das WMO-UV-Tagesmaximum. Wird nur befüllt, wenn die Open-Meteo-Verlängerung aktiviert ist, und nur für die Tage, die Open-Meteo abdeckt (d. h. nach Ablauf der GeoSphere-Daten). Zusätzlich werden für diese Tage die HA-Standardfelder `apparent_temperature`, `dew_point`, `cloud_coverage`, `pressure`, `precipitation_probability` aus Open-Meteo befüllt. `cloud_coverage` ist dabei wie bei den GeoSphere-Tagen das Mittel über die Tagstunden (6 bis 21 Uhr Ortszeit), damit die Werte an der Grenze zwischen beiden Quellen vergleichbar bleiben.
+- **`uv_index`** ist das WMO-UV-Tagesmaximum. Wird nur befüllt, wenn die Open-Meteo-Verlängerung aktiviert ist, und nur für die Tage, die Open-Meteo abdeckt (d. h. nach Ablauf der GeoSphere-Daten). Zusätzlich werden für diese Tage die HA-Standardfelder `apparent_temperature`, `dew_point`, `cloud_coverage`, `pressure`, `precipitation_probability` aus Open-Meteo befüllt. `cloud_coverage` ist dabei wie bei den GeoSphere-Tagen das Mittel über die Tagstunden (6 bis 21 Uhr Sonnenzeit), damit die Werte an der Grenze zwischen beiden Quellen vergleichbar bleiben.
 
 ### Angleichung an eine Messung (experimentell)
 

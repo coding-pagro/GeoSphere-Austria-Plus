@@ -1035,10 +1035,14 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         verspätete Antwort aus einem älteren Lauf ersetzte sonst neuere Stunden,
         auch in der gespeicherten Reihe.
         """
+        async with self._fetch_lock():
+            return await self._async_fetch_forecast()
+
+    def _fetch_lock(self) -> asyncio.Lock:
+        """Sperre für alle Abrufe dieses Koordinators, auch der Stationsreihe."""
         if self._update_lock is None:
             self._update_lock = asyncio.Lock()
-        async with self._update_lock:
-            return await self._async_fetch_forecast()
+        return self._update_lock
 
     async def _async_fetch_forecast(self) -> list[dict[str, Any]]:
         # Die Stationsreihe läuft parallel zum Hauptabruf, damit sie die
@@ -1059,11 +1063,12 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
                 data = await self._api.get_forecast(self.lat, self.lon, self.model, start)
             if history is not None:
                 # Neu bestimmt: Der Abruf kann über Mitternacht gelaufen sein.
-                today = day_start(local_day(dt_util.utcnow()))
-                data = await history.async_merge(self.model, data, today)
-                if not data:
-                    # Als Fehler, sonst verdrängte die leere Antwort den Zwischenspeicher.
-                    raise GeoSphereApiError("Antwort ohne Vorhersagestunden")
+                now = dt_util.utcnow()
+                if not hours_from(data, now.replace(minute=0, second=0, microsecond=0)):
+                    # Als Fehler, sonst verdrängte eine leere Antwort oder eine nur mit
+                    # beendeten Stunden den Zwischenspeicher und die gespeicherte Reihe.
+                    raise GeoSphereApiError("Antwort ohne laufende oder künftige Stunden")
+                data = await history.async_merge(self.model, data, day_start(local_day(now)))
                 self.running_hour = requested.replace(minute=0, second=0, microsecond=0)
             self._retry_on_success(data)
         except GeoSphereApiError as err:
@@ -1152,23 +1157,30 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         Wird bei jedem TAWES-Update angestoßen (__init__.py). Tut nichts, solange
         die Reihe aktuell ist oder die Hauptvorhersage selbst nicht gültig ist.
         """
-        if (
-            not getattr(self, "_station_forecast_stale", False)
-            or getattr(self, "_station_retry_running", False)
-            or not self.last_update_success
-            or self.data is None
-        ):
+        if getattr(self, "_station_retry_running", False) or not self._station_retry_due():
             return
-        had_station = getattr(self, "_station_forecast", None) is not None
         self._station_retry_running = True
         try:
-            await self._update_station_forecast(self.data)
+            async with self._fetch_lock():
+                # Erneut prüfen: Der reguläre Abruf, auf den die Sperre gewartet hat,
+                # kann die Reihe schon geholt haben.
+                if not self._station_retry_due():
+                    return
+                had_station = getattr(self, "_station_forecast", None) is not None
+                await self._update_station_forecast(self.data)
         finally:
             self._station_retry_running = False
         if not self._station_forecast_stale or (
             had_station and getattr(self, "_station_forecast", None) is None
         ):
             self.async_update_listeners()
+
+    def _station_retry_due(self) -> bool:
+        return (
+            getattr(self, "_station_forecast_stale", False)
+            and self.last_update_success
+            and self.data is not None
+        )
 
 
 class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):

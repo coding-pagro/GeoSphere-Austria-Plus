@@ -575,7 +575,7 @@ class TestForecastCloudCoverage:
             + timedelta(days=1)
         )
         # lon=16.37: das Tagesfenster 6–21 Uhr Ortszeit sind die UTC-Stunden 5–19.
-        forecast_coord.data = [
+        forecast_coord.data = _whole_day([
             {
                 "datetime": (base + timedelta(hours=hour)).isoformat(),
                 "t2m": 15.0,
@@ -587,7 +587,7 @@ class TestForecastCloudCoverage:
                 "tcc": 0.8 if 5 <= hour <= 19 else 0.0,
             }
             for hour in range(24)
-        ]
+        ])
 
         assert entity._build_daily_forecasts()[0].cloud_coverage == 80
 
@@ -820,14 +820,13 @@ def midday(monkeypatch):
     monkeypatch.setitem(globals(), "datetime", _Midday)
 
 
-def _to_midnight(entries: list[dict]) -> list[dict]:
-    """Letzte Stunde des Ortstags ohne Werte anhängen, damit der Tag als ganzer zählt."""
-    last_hour = day_start(
-        local_day(datetime.fromisoformat(entries[0]["datetime"])) + timedelta(days=1)
-    ) - timedelta(hours=1)
-    if any(datetime.fromisoformat(e["datetime"]) == last_hour for e in entries):
-        return entries
-    return [*entries, {"datetime": last_hour.isoformat()}]
+def _whole_day(entries: list[dict]) -> list[dict]:
+    """Fehlende Stunden des Ortstags ohne Werte anhängen, damit der Tag als ganzer zählt."""
+    day = local_day(datetime.fromisoformat(entries[0]["datetime"]))
+    start, end = day_start(day), day_start(day + timedelta(days=1))
+    present = {datetime.fromisoformat(e["datetime"]) for e in entries}
+    hours = (start + timedelta(hours=i) for i in range(int((end - start) / timedelta(hours=1))))
+    return [*entries, *({"datetime": h.isoformat()} for h in hours if h not in present)]
 
 
 @pytest.mark.usefixtures("midday")
@@ -847,7 +846,7 @@ class TestBuildDailyForecasts:
             datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
             + timedelta(days=day_offset)
         )
-        return _to_midnight([
+        return _whole_day([
             {
                 "datetime": (base_dt + timedelta(hours=i)).isoformat(),
                 "t2m": 10.0,
@@ -882,7 +881,7 @@ class TestBuildDailyForecasts:
             }
             row.update(overrides)
             entries.append(row)
-        return _to_midnight(entries)
+        return _whole_day(entries)
 
     def test_returns_one_entry_per_day(self, entity, current_coord, forecast_coord):
         current_coord.data = {}
@@ -1046,7 +1045,7 @@ class TestBuildDailyForecasts:
                 "tcc": 0.75 if is_day_approx else 0.0,
                 "sy": 4 if is_day_approx else 1,
             })
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].condition == "partlycloudy"
 
@@ -1082,7 +1081,7 @@ class TestBuildDailyForecasts:
                 "tcc": 0.1 if (is_day_approx and sunny) else (0.9 if is_day_approx else 0.0),
                 "sy": 1 if (is_day_approx and sunny) else (5 if is_day_approx else 1),
             })
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].condition == "sunny"
 
@@ -1116,7 +1115,7 @@ class TestBuildDailyForecasts:
             })
         # One midday hour gets a rain-shower code
         entries[12]["sy"] = 9
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].condition == "rainy"
 
@@ -1281,7 +1280,7 @@ class TestBuildDailyForecastsEnsemble:
         )
         if snow_values is None:
             snow_values = [0.0] * len(rain_values)
-        return _to_midnight([
+        return _whole_day([
             {
                 "datetime": (base_dt + timedelta(hours=i)).isoformat(),
                 "t2m": 10.0,
@@ -1493,7 +1492,7 @@ class TestDailyForecastWindGust:
             if gust is not None:
                 entry["wind_gust_speed"] = gust
             entries.append(entry)
-        return _to_midnight(entries)
+        return _whole_day(entries)
 
     def test_daily_gust_is_max_over_day(self, entity, current_coord, forecast_coord):
         """Daily wind_gust_speed is the maximum scalar gust across all hourly entries."""
@@ -1524,7 +1523,7 @@ class TestDailyForecastWindGust:
             }
             for i in range(4)
         ]
-        forecast_coord.data = _to_midnight(entries)
+        forecast_coord.data = _whole_day(entries)
 
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].native_wind_gust_speed is None
@@ -1560,7 +1559,7 @@ class TestDailyForecastWindGust:
             }
             for i, g in enumerate([7.0, 12.0, 9.0])
         ]
-        forecast_coord.data = _to_midnight(entries)
+        forecast_coord.data = _whole_day(entries)
 
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].native_wind_gust_speed == pytest.approx(12.0)
@@ -1583,7 +1582,7 @@ class TestDailyForecastWindGust:
             }
             for i in range(3)
         ]
-        forecast_coord.data = _to_midnight(entries)
+        forecast_coord.data = _whole_day(entries)
 
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].native_wind_speed is None
@@ -1640,7 +1639,7 @@ class TestWindFromVector:
         noon = datetime.now(timezone.utc).replace(
             hour=11, minute=0, second=0, microsecond=0
         ) + timedelta(days=1)
-        forecast_coord.data = _to_midnight([
+        forecast_coord.data = _whole_day([
             _future_entry(datetime=(noon + timedelta(hours=i)).isoformat(), u10m=u, v10m=v)
             for i, (u, v) in enumerate(vectors)
         ])
@@ -1705,7 +1704,7 @@ class TestAsyncForecastMethods:
                     "tcc": 0.3,
                 }
             )
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
 
         result = await entity.async_forecast_daily()
         assert isinstance(result, list)
@@ -1984,10 +1983,10 @@ class TestBuildDailyForecastsWithOpenMeteo:
         ]
 
     def test_gs_complete_day_preferred_over_om(self, forecast_coord):
-        """A GeoSphere day that reaches local midnight wins over the OM entry for that date."""
+        """A GeoSphere day with all of its local hours wins over the OM entry for that date."""
         om = _om_coordinator([_om_day(1, condition="pouring")])
         entity = self._entity_with_om(forecast_coord, om)
-        forecast_coord.data = self._gs_day_entries(day_offset=1, count=24)
+        forecast_coord.data = _whole_day(self._gs_day_entries(day_offset=1, count=24))
 
         forecasts = entity._build_daily_forecasts()
 
@@ -2089,7 +2088,7 @@ class TestBuildDailyForecastsWithOpenMeteo:
 
     def test_om_absent_returns_gs_days(self, forecast_coord):
         """When OM coordinator has no data, result is GS days only (no crash)."""
-        forecast_coord.data = self._gs_day_entries(day_offset=1, count=24)
+        forecast_coord.data = _whole_day(self._gs_day_entries(day_offset=1, count=24))
         om = _om_coordinator([])  # empty data
         entity = self._entity_with_om(forecast_coord, om)
 
@@ -2100,7 +2099,7 @@ class TestBuildDailyForecastsWithOpenMeteo:
     def test_tail_days_filled_by_om(self, forecast_coord):
         """Days beyond GeoSphere's ~3-day horizon come from Open-Meteo."""
         # GS covers only day+1 (complete)
-        forecast_coord.data = self._gs_day_entries(day_offset=1, count=24)
+        forecast_coord.data = _whole_day(self._gs_day_entries(day_offset=1, count=24))
         # OM covers days 1-10
         om = _om_coordinator([_om_day(i, condition="cloudy") for i in range(1, 11)])
         entity = self._entity_with_om(forecast_coord, om)
@@ -2706,6 +2705,16 @@ class TestLocalDailyForecast:
         ]
         # Ohne Open-Meteo dieselben eigenen Tage, kein angebrochener dahinter
         assert self._forecast(forecast_coord) == result[:own_days]
+
+    def test_day_with_a_gap_comes_from_open_meteo(self, forecast_coord, at):
+        at("2026-07-15T10:00")
+        entries = self._run("2026-07-15T06:00")
+        gap = datetime(2026, 7, 16, 12, tzinfo=timezone.utc).isoformat()
+        forecast_coord.data = [e for e in entries if e["datetime"] != gap]
+        result = self._forecast(forecast_coord, self._om("2026-07-15"))
+        assert [f["condition"] == "fog" for f in result[:3]] == [False, True, True]
+        assert [f["datetime"][8:10] for f in result[:3]] == ["15", "16", "17"]
+        assert len(self._forecast(forecast_coord)) == 1
 
     def test_missing_day_ends_the_forecast(self, forecast_coord, at):
         at("2026-07-15T10:00")

@@ -118,9 +118,9 @@ The API returns past hours only back to the start of the newest run. `ForecastHi
 - **The whole series is stored**, not only today. After an outage across midnight, the first hours of the new day come from the last run before it.
 - **Discarding:** Another location or a deselected model is removed from the file on load, not only at the next successful fetch. Ended days go with the next merge, for all models. `async_remove_entry` deletes the file.
 - **Reading fails** (also a newer storage version): a warning, and nothing is written until the next reload.
-- **Writing:** HA writes in an executor thread that a cancelled fetch does not stop. Each write is therefore its own shielded task. `async_close` (unload, failed setup) blocks further writes and waits for the running one. Otherwise it could overwrite the file of the reloaded entry or recreate a deleted one. While HA is stopping, nothing is written: HA would postpone the write beyond `async_close`, and the file from the last fetch is sufficient.
-- **Fetches of a forecast coordinator run one after the other** (`_update_lock`). HA 2024.11 does not prevent parallel ones, and a late answer of an older run would replace newer hours.
-- **An answer without usable hours is an error** (NWP, Ensemble), so cache and retry apply instead of an empty forecast.
+- **Writing:** HA writes in an executor thread that a cancelled fetch does not stop. Each write is therefore its own shielded task. `async_close` (unload, failed setup) blocks further writes and waits for the running one, even if it is cancelled itself. Otherwise it could overwrite the file of the reloaded entry or recreate a deleted one. While HA is stopping, nothing is written: HA would postpone the write beyond `async_close`, and the file from the last fetch is sufficient.
+- **Fetches of a forecast coordinator run one after the other** (`_update_lock`), including the retry of the station series. HA 2024.11 does not prevent parallel ones, and a late answer of an older run would replace newer hours.
+- **An answer without a running or future hour is an error** (NWP, Ensemble), so cache and retry apply instead of an empty forecast.
 
 ## Resilience Layer (`_RetryMixin`)
 

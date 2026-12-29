@@ -54,6 +54,19 @@ def merge_hours(stored: Hours, fresh: Hours, day_start: datetime) -> Hours:
     return _hours_between(stored, day_start, first) + fresh
 
 
+def _is_intact(entry: Any) -> bool:
+    """True für eine gespeicherte Stunde mit Zeitstempel und nur Zahlen als Werten."""
+    return (
+        isinstance(entry, dict)
+        and parse_time(entry.get("datetime")) is not None
+        and all(
+            value is None or isinstance(value, (int, float))
+            for key, value in entry.items()
+            if key != "datetime"
+        )
+    )
+
+
 def _store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
     return Store(hass, _STORAGE_VERSION, f"{DOMAIN}.{entry_id}.forecast_hours")
 
@@ -109,7 +122,7 @@ class ForecastHistory:
         if not isinstance(models, dict):
             return {}
         return {
-            model: [entry for entry in hours if isinstance(entry, dict)]
+            model: [entry for entry in hours if _is_intact(entry)]
             for model, hours in models.items()
             if model in self._models and isinstance(hours, list)
         }
@@ -168,7 +181,16 @@ class ForecastHistory:
         """Nichts mehr schreiben und ein laufendes Schreiben abwarten.
 
         Ein Abruf, der das Entladen überdauert, überschriebe sonst die Datei des
-        neu geladenen Eintrags oder legte eine gelöschte Datei wieder an.
+        neu geladenen Eintrags oder legte eine gelöschte Datei wieder an. Auch ein
+        Abbruch gilt deshalb erst, wenn das Schreiben fertig ist.
         """
         self._closed = True
-        await asyncio.gather(*self._writes)
+        cancelled: asyncio.CancelledError | None = None
+        while self._writes:
+            try:
+                # Bricht die Aufgaben, anders als gather, nicht mit ab.
+                await asyncio.wait(self._writes)
+            except asyncio.CancelledError as err:
+                cancelled = err
+        if cancelled is not None:
+            raise cancelled

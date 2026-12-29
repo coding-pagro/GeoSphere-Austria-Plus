@@ -285,6 +285,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # oder dem Entfernen nicht in die Quere kommen.
         await history.async_close()
         raise
+    # Scheitert die Einrichtung erst weiter unten, ruft Home Assistant das ebenfalls auf.
+    entry.async_on_unload(history.async_close)
 
     # Fehlt eine Stationsreihe (TAWES beim Start ohne Daten oder Abruf
     # gescheitert), holt jedes TAWES-Update sie nach statt erst der nächste

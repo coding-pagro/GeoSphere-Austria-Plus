@@ -378,7 +378,7 @@ class TestHourlyForecast:
 
 
 class TestDailyForecastWithoutCloudCover:
-    TOMORROW = _at(0, day=16)
+    TOMORROW = _at(22, day=15)  # Mitternacht Ortszeit
 
     def _day(self, model, **values):
         steps = [_step(self.TOMORROW + timedelta(hours=h), **values) for h in range(24)]
