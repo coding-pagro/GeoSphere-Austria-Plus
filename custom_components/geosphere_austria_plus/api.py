@@ -62,11 +62,11 @@ _URL = re.compile(r"""https?://[^\s'"<>)\]]++""")
 _ENCODED = re.compile(r"%(20|2[BbCcDdEe]|3[Bb])")
 _PRECISE_NUMBER = re.compile(
     # Uhrzeit: Nur Sekundenbruchteile und Zahlen hinter einem Komma werden gekürzt.
-    r"(?P<time>\d{1,2}:\d{2}:\d{2}(?:\.\d++|(?:,[+-]?\d++(?!\.\d))+)?)"
+    r"(?P<time>\d{1,2}:\d{2}:\d{2}(?!\d|[eE]-\d)(?:\.\d++|(?:,[+-]?\d++(?!\.\d|[eE]-\d))+)?)"
     # Dezimalzahl, auch mit Exponent; keine IP-Adressen und dreiteiligen Versionen
     r"|(?<![\d.])[+-]?\d++\.(?P<decimals>\d++)(?P<exponent>[eE][+-]?\d++)?(?!\.?\d)"
     # Dezimalkomma, auch mehrere Zahlen hintereinander; keine Listen von Stationsnummern
-    r"|(?<![\d.])(?P<comma>\d{1,3}(?:,[+-]?\d++(?!\.\d))+)"
+    r"|(?<![\d.])(?P<comma>\d{1,3}(?:,[+-]?\d++(?!\.\d|[eE]-\d))+)"
     # Ganzzahl mit negativem Exponenten; keine Kennungen
     r"|(?<![\w.-])[+-]?\d++[eE]-\d++(?![\w.]*\w|-)"
 )

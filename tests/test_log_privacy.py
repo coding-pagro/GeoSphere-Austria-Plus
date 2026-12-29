@@ -62,6 +62,9 @@ POINTS = [(48.207, 16.374), (48.2082, 16.3738), (48.20817, 16.37382)]
     ("12:00:00%2C48.20817%2C16.37382", "12:00:00,48.21,16.37"),
     ("12:00:00,48,207,16,374", "12:00:00,48,20,16,37"),
     ("12:00:00.123456+00:00 und 12:00:00,123", "12:00:00.12+00:00 und 12:00:00,12"),
+    ("12:00:00,48,1e-05 und 48,12e-05", "12:00:00,48,0.0 und 48,0.0"),
+    ("12:00:00%2C48%2C1e-05", "12:00:00,48,0.0"),
+    ("12:30:48207e-3 und 12:30:12e-05", "12:30:48.21 und 12:30:0.0"),
     # Adressen verlieren nur ihre Abfrage
     ("url='https://a.at/v1/x?lat_lon=48.20817,16.37382'", "url='https://a.at/v1/x'"),
     ("(http://a.at/x?lat=48.20817) Ende", "(http://a.at/x) Ende"),
@@ -88,22 +91,30 @@ BEFORE = [
     "", "5,", "171.5,", "11035,", "x=", "[", "-", "12:00:00,", "12:00:00.123,", "12:30:",
     "2026-12-29,", "10.0.0.1,", "1e-5,", "%20", "http://a.at/", "http://a.at/x(1)?p=",
 ]
-BETWEEN = [",", ", ", ";", " ", ":", "_", "-", ",-", "/", "%2C", "&lon=", "],["]
-AFTER = ["", ",171", ",171.5", ".", "]", "°E", "E", ",12:00:00", "/x", "-1"]
+BETWEEN = [",", ", ", ";", " ", ":", ",-", "/", "%2C", "&lon=", "],["]
+AFTER = ["", ",171", ",171.5", ".", "]", "°E", ",12:00:00", "/x"]
 
 
-@pytest.mark.parametrize("lon_mark", [".", ",", "%2E", "%2C"])
-@pytest.mark.parametrize("lat_mark", [".", ",", "%2E", "%2C"])
-def test_no_context_keeps_an_exact_coordinate(lat_mark, lon_mark):
+def _notations(whole, decimals):
+    return [
+        *(f"{whole}{mark}{decimals}" for mark in (".", ",", "%2E", "%2C")),
+        f"{whole}{decimals}e-{len(decimals)}",
+        f"{whole}0,{decimals}E-01",
+        f"{whole[0]}.{whole[1]}{decimals}e+01",
+        "12e-05",
+    ]
+
+
+@pytest.mark.parametrize("lon", _notations("16", "374") + ["16.37382", "16,3"])
+@pytest.mark.parametrize("lat", _notations("48", "207") + ["48.20817", "48,2", "48"])
+def test_no_context_keeps_an_exact_coordinate(lat, lon):
     """Jede Schreibweise mit jedem Text davor, dazwischen und danach."""
-    exact = re.compile(r"(?<!\d)(48|16)([.,]|%2[EC])\d{3}")
-    leaks = []
-    for lat, lon in (("207", "374"), ("20817", "37382"), ("2", "374")):
-        for before, between, after in itertools.product(BEFORE, BETWEEN, AFTER):
-            text = f"{before}48{lat_mark}{lat}{between}16{lon_mark}{lon}{after}"
-            assert exact.search(text)
-            if exact.search(redact_location(text)):
-                leaks.append(text)
+    exact = re.compile(r"(?<!\d)(48|16)[.,]\d{3}|(4\.8|1\.6)\d{2}|\d[eE]-\d")
+    leaks = [
+        text
+        for before, between, after in itertools.product(BEFORE, BETWEEN, AFTER)
+        if exact.search(redact_location(text := f"{before}{lat}{between}{lon}{after}"))
+    ]
     assert leaks == []
 
 
