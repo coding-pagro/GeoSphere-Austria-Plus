@@ -32,7 +32,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 | `open_meteo_api.py` | Optional Open-Meteo fallback/tail forecast client. |
 | `coordinator.py` | Nine `DataUpdateCoordinator` subclasses + `_RetryMixin` (cache, max cache age, Fibonacci backoff). |
 | `weather.py` | `GeoSphereWeatherEntity`: current condition logic, hourly/daily forecasts, typed forecast extras (`solar_irradiance`, `snow_altitude`, `cape`). |
-| `sensor.py` | 13 TAWES sensors (gust = `FFX`, snow depth = `SCHNEE` — `FX`/`SH` do not exist), INCA current values at the location, daily precipitation (TAWES & INCA), air quality + AQI, warnings. |
+| `sensor.py` | 13 TAWES sensors (gust = `FFX`, snow depth = `SCHNEE` — `FX`/`SH` do not exist), INCA current values at the location, daily precipitation (TAWES & INCA), air quality + AQI, warnings (all, current, upcoming). |
 | `binary_sensor.py` | "Rain expected" from the rain nowcast (`#131`). |
 | `config_flow.py` | Config, options, and reconfigure UI flows; station validation. |
 | `const.py` | Endpoints, model parameter maps, AQI breakpoints, condition thresholds, cache ages, polling intervals. |
@@ -71,7 +71,8 @@ Outside the integration, at the repository root:
 - `test_open_meteo_api.py` — Open-Meteo daily client (`fetch_open_meteo_daily`).
 - `test_sensor.py` — sensor descriptions, `native_value` extraction.
 - `test_air_quality.py` — AQI aggregation, EU-index breakpoints.
-- `test_warnings.py` — warnings parser, level aggregation.
+- `test_warnings.py` — warnings parser, level aggregation, current/upcoming selection.
+- `test_warning_boundaries.py` — warnings switch at begin/end (#138): timer, API outage, unload.
 - `test_init.py` — entry setup, options data flow, v1 → v2 migration.
 - `test_config_flow.py` — config/options/reconfigure UI, station validation.
 - `test_translations.py` — same keys in all translation files, texts for sensors and switches.
@@ -92,7 +93,7 @@ Outside the integration, at the repository root:
 
 Do **not** preload these for unrelated tasks; read the relevant file only when working in that subsystem:
 
-- `docs/architecture/coordinators_and_resilience.md` — Coordinator data flow, `_RetryMixin` cache ages & Fibonacci backoff, daily precipitation delayed reset (`#101`), INCA location precipitation, INCA current values (`#113`), and rain nowcast (`#131`).
+- `docs/architecture/coordinators_and_resilience.md` — Coordinator data flow, `_RetryMixin` cache ages & Fibonacci backoff, daily precipitation delayed reset (`#101`), INCA location precipitation, INCA current values (`#113`), rain nowcast (`#131`), and current/upcoming warnings (`#138`).
 - `docs/architecture/api_and_models.md` — API endpoints, INCA current-value mapping, NWP/Ensemble/Nowcast parameter normalisation & v1→v2 migration, weather condition derivation, and typed forecast attributes.
 - `docs/architecture/forecast_alignment.md` — Experimental temperature alignment (`#92`), reference selection, decay weighting, station-point forecasts, and throttled pushes.
 

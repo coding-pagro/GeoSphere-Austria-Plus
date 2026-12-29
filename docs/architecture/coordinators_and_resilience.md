@@ -86,6 +86,17 @@ Experimental and off by default (`DEFAULT_ENABLE_RAIN_NOWCAST`): in autumn and w
 - Switch `enable_rain_nowcast`: options and reconfigure only, off without a stored value, with or without a station. It is not in `_INCA_SWITCHES`: no station-dependent default and no domain probe. Outside the dataset only the nowcast answer stops the polling (`IncaDomainMixin`, `_domain_label`).
 - The amount has no `state_class`: it is a forecast, not a measurement.
 
+## Current and Upcoming Warnings (`#138`)
+
+Three sensors share `GeoSphereWarningsCoordinator`: `warning_level` counts every valid warning, `current_warning_level` those that have begun, `upcoming_warning_level` the rest. A warning is valid until `end > now` fails; without `begin` it has begun, without `end` it stays valid while the API returns it. So `warning_level` is always the maximum of the other two.
+
+`native_value` is the number 0–3. The state machine stores it as the string `"0"`–`"3"`: `numeric_state` triggers convert it, templates need `| int`. The frontend shows it as text through the `state` translations. That only works without `unit_of_measurement` and `state_class`: with either, Home Assistant formats the state as a number.
+
+- **Switching without a request:** a one-shot timer (`async_track_point_in_utc_time`) fires at the next `begin` or `end` of a valid warning and only calls `async_update_listeners()`. That method is overridden to plan the next boundary, so every fetch replaces the timer. It also works while the retry cache is served.
+- **Same moment for all:** `evaluation_time` is fixed during a notification, otherwise value and attributes could differ at a boundary. The next boundary is planned from that moment: one that passes during the notification fires right afterwards.
+- **`finally`:** HA 2024.11 passes on the exception of a listener and skips the remaining ones. Planning still happens; a failed sensor is updated with the next notification.
+- **No timer** before `start_boundary_listener()`, after `cancel_boundary_listener()` (a running fetch cannot plan a new one) and while `last_update_success` is false.
+
 ## Running Precipitation Total (`#116`)
 
 `GeoSpherePrecipitationTotalSensor` / `GeoSpherePrecipitationLocationTotalSensor` (`sensor.py`, `TOTAL_INCREASING`) sit on the same coordinator as the daily sensor. The booking logic is `PrecipitationTotal` in `precipitation_total.py` (HA-free).

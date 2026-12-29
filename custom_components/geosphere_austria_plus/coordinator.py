@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 import aiohttp
 from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.event import async_call_later, async_track_time_change
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_point_in_utc_time,
+    async_track_time_change,
+)
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -1126,7 +1130,16 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
 
 
 class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[str, Any]]]):
-    """Koordinator für Wetterwarnungen (warnungen.zamg.at)."""
+    """Koordinator für Wetterwarnungen (warnungen.zamg.at).
+
+    Ein Einmal-Timer rechnet die Warnsensoren zum nächsten Beginn oder Ende einer
+    Warnung neu (#138), ohne Abruf und auch während eines Ausfalls der API.
+    """
+
+    # Klassenattribute, damit Koordinatoren ohne __init__ (Tests) sie auch haben
+    _cancel_boundary: CALLBACK_TYPE | None = None
+    _boundary_active: bool = False
+    _evaluation_time: float | None = None
 
     def __init__(self, hass: HomeAssistant, lat: float, lon: float) -> None:
         self.lat = lat
@@ -1140,6 +1153,89 @@ class GeoSphereWarningsCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             update_interval=timedelta(minutes=WARNINGS_UPDATE_INTERVAL),
         )
         self._retry_init(WARNINGS_MAX_CACHE_AGE)
+
+    @property
+    def evaluation_time(self) -> float:
+        """Zeitpunkt, für den die Sensoren rechnen (Unix-Sekunden).
+
+        Während einer Benachrichtigung für alle Sensoren derselbe. Sonst könnten
+        Wert und Attribute an einer Grenze auseinanderlaufen.
+        """
+        if self._evaluation_time is not None:
+            return self._evaluation_time
+        return dt_util.utcnow().timestamp()
+
+    @callback
+    def async_update_listeners(self) -> None:
+        """Sensoren benachrichtigen und die nächste Grenze planen.
+
+        Geplant wird ab dem Zeitpunkt vor der Benachrichtigung. Eine Grenze, die
+        währenddessen verstreicht, löst dadurch sofort danach aus. `finally`,
+        weil HA 2024.11 die Ausnahme eines Listeners durchreicht.
+        """
+        now = dt_util.utcnow().timestamp()
+        self._evaluation_time = now
+        try:
+            super().async_update_listeners()
+        finally:
+            self._evaluation_time = None
+            self._schedule_boundary(now)
+
+    def start_boundary_listener(self) -> None:
+        """Timer einschalten (idempotent) und einmal neu rechnen.
+
+        Seit dem ersten Abruf kann schon eine Grenze verstrichen sein.
+        """
+        if self._boundary_active:
+            return
+        self._boundary_active = True
+        self.async_update_listeners()
+
+    def cancel_boundary_listener(self) -> None:
+        """Timer beim Unload abmelden (idempotent).
+
+        Ein noch laufender Abruf plant danach keinen neuen.
+        """
+        self._boundary_active = False
+        self._clear_boundary()
+
+    def _clear_boundary(self) -> None:
+        if self._cancel_boundary is not None:
+            self._cancel_boundary()
+            self._cancel_boundary = None
+
+    def _next_boundary(self, now: float) -> int | None:
+        """Nächster Beginn oder nächstes Ende einer noch gültigen Warnung."""
+        return min(
+            (
+                moment
+                for w in self.data or []
+                if w.get("end") is None or w["end"] > now
+                for moment in (w.get("begin"), w.get("end"))
+                if moment is not None and moment > now
+            ),
+            default=None,
+        )
+
+    def _schedule_boundary(self, now: float) -> None:
+        self._clear_boundary()
+        # Ohne gültige Daten sind die Sensoren nicht verfügbar. Der nächste
+        # erfolgreiche Abruf plant wieder.
+        if not self._boundary_active or not self.last_update_success:
+            return
+        boundary = self._next_boundary(now)
+        if boundary is None:
+            return
+
+        # @callback ist Pflicht, sonst liefe der Timer im Executor-Thread (#53).
+        @callback
+        def _on_boundary(_now: datetime) -> None:
+            self._cancel_boundary = None
+            self.async_update_listeners()
+
+        self._cancel_boundary = async_track_point_in_utc_time(
+            self.hass, _on_boundary, datetime.fromtimestamp(boundary, timezone.utc)
+        )
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         try:

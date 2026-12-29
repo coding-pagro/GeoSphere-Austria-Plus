@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import pytest
-from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 
 from custom_components.geosphere_austria_plus.api import GeoSphereApi, GeoSphereApiError
-from custom_components.geosphere_austria_plus.sensor import GeoSphereWarningSensor
+from custom_components.geosphere_austria_plus.sensor import (
+    GeoSphereCurrentWarningSensor,
+    GeoSphereUpcomingWarningSensor,
+    GeoSphereWarningSensor,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -19,6 +23,7 @@ from custom_components.geosphere_austria_plus.sensor import GeoSphereWarningSens
 def _make_coordinator(warnings: list | None = None):
     coord = MagicMock()
     coord.data = warnings
+    coord.evaluation_time = datetime.now(timezone.utc).timestamp()
     return coord
 
 
@@ -378,14 +383,85 @@ class TestWarningSensorExpiredWarnings:
 
     def test_warning_expires_while_cache_is_served(self):
         """Gleiche Daten, später abgefragt: Nach Ablauf zählt die Warnung nicht mehr."""
-        now = datetime.now(timezone.utc)
-        sensor = _make_sensor(warnings=[_warning(level=2, end=int(now.timestamp()) + 60)])
-        with patch(
-            "custom_components.geosphere_austria_plus.sensor.datetime",
-            wraps=datetime,
-        ) as mock_dt:
-            mock_dt.now.return_value = now
-            assert sensor.native_value == 2
-            mock_dt.now.return_value = now + timedelta(minutes=5)
-            assert sensor.native_value == 0
+        sensor = _make_sensor(warnings=[_warning(level=2, end=_NOW_TS + 60)])
+        sensor.coordinator.evaluation_time = _NOW_TS
+        assert sensor.native_value == 2
+        sensor.coordinator.evaluation_time = _NOW_TS + 300
+        assert sensor.native_value == 0
 
+
+# ---------------------------------------------------------------------------
+# Laufende und angekündigte Warnungen (#138)
+# ---------------------------------------------------------------------------
+
+class TestCurrentAndUpcomingWarnings:
+    """Jede gültige Warnung zählt bei genau einem der beiden Sensoren."""
+
+    @staticmethod
+    def _sensors(*warnings):
+        coordinator = _make_coordinator(list(warnings))
+        coordinator.evaluation_time = float(_NOW_TS)
+        return [
+            cls(coordinator, "test_entry_id", "WIEN HOHE WARTE")
+            for cls in (
+                GeoSphereWarningSensor,
+                GeoSphereCurrentWarningSensor,
+                GeoSphereUpcomingWarningSensor,
+            )
+        ]
+
+    @pytest.mark.parametrize(("begin", "end", "current", "upcoming"), [
+        (_NOW_TS - 60, _NOW_TS + 60, 2, 0),
+        (_NOW_TS + 60, _NOW_TS + 120, 0, 2),
+        (_NOW_TS, _NOW_TS + 60, 2, 0),           # beginnt genau jetzt
+        (_NOW_TS - 60, _NOW_TS, 0, 0),           # endet genau jetzt
+        (_NOW_TS - 120, _NOW_TS - 60, 0, 0),
+        (None, _NOW_TS + 60, 2, 0),              # ohne Beginn
+        (_NOW_TS - 60, None, 2, 0),              # ohne Ende
+        (_NOW_TS + 60, None, 0, 2),
+        (None, None, 2, 0),
+        (_NOW_TS + 60, _NOW_TS - 60, 0, 0),      # ungültig
+    ])
+    def test_single_warning(self, begin, end, current, upcoming):
+        sensors = self._sensors(_warning(level=2, begin=begin, end=end))
+        assert [s.native_value for s in sensors] == [max(current, upcoming), current, upcoming]
+        assert [len(s.extra_state_attributes["warnings"]) for s in sensors] == [
+            int(level > 0) for level in (max(current, upcoming), current, upcoming)
+        ]
+
+    def test_attributes_are_split_and_keep_their_format(self):
+        running = _warning(type_id=1, level=1)
+        announced = _warning(type_id=2, level=3, begin=_NOW_TS + 3600)
+        everything, current, upcoming = self._sensors(announced, running)
+        assert [s.native_value for s in (everything, current, upcoming)] == [3, 1, 3]
+        all_entries = everything.extra_state_attributes["warnings"]
+        assert upcoming.extra_state_attributes == {"warnings": all_entries[:1]}
+        assert current.extra_state_attributes == {"warnings": all_entries[1:]}
+
+    def test_no_data(self):
+        coordinator = _make_coordinator(None)
+        for cls in (GeoSphereCurrentWarningSensor, GeoSphereUpcomingWarningSensor):
+            sensor = cls(coordinator, "test_entry_id", "WIEN HOHE WARTE")
+            assert sensor.native_value == 0
+            assert sensor.extra_state_attributes == {"warnings": []}
+
+    def test_metadata(self):
+        sensors = self._sensors()
+        keys = ["warning_level", "current_warning_level", "upcoming_warning_level"]
+        assert [s._attr_translation_key for s in sensors] == keys
+        assert [s._attr_unique_id for s in sensors] == [
+            f"geosphere_plus_test_entry_id_{key}" for key in keys
+        ]
+        assert all(s._attr_device_info == sensors[0]._attr_device_info for s in sensors)
+
+    async def test_missing_level_counts_as_zero(self):
+        """`null` ergäbe sonst einen TypeError in jedem Sensor."""
+        payload = {"properties": {"warnings": [{
+            "warnid": 1, "warntypid": 1, "warnstufeid": None,
+            "rawinfo": {"start": str(_BEGIN_TS), "end": str(_END_TS)}, "text": "x",
+        }]}}
+        session = MagicMock()
+        session.get = MagicMock(return_value=_make_mock_response(payload))
+        warnings = await GeoSphereApi(session).get_warnings(48.2, 16.4)
+        assert warnings[0]["level"] == 0
+        assert [s.native_value for s in self._sensors(*warnings)] == [0, 0, 0]

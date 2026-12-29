@@ -10,6 +10,24 @@
           "3": "mdi:alert-circle"
         }
       },
+      "current_warning_level": {
+        "default": "mdi:alert-outline",
+        "state": {
+          "0": "mdi:alert-outline",
+          "1": "mdi:alert",
+          "2": "mdi:alert-circle",
+          "3": "mdi:alert-circle"
+        }
+      },
+      "upcoming_warning_level": {
+        "default": "mdi:alert-outline",
+        "state": {
+          "0": "mdi:alert-outline",
+          "1": "mdi:alert",
+          "2": "mdi:alert-circle",
+          "3": "mdi:alert-circle"
+        }
+      },
       "aqi": {
         "default": "mdi:leaf",
         "state": {

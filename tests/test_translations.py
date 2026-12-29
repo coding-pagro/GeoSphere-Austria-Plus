@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -16,6 +17,9 @@ from custom_components.geosphere_austria_plus.sensor import (
     LOCATION_SENSORS,
     RAIN_NOWCAST_SENSORS,
     SENSORS,
+    GeoSphereCurrentWarningSensor,
+    GeoSphereUpcomingWarningSensor,
+    GeoSphereWarningSensor,
     LocationAnalysisTimeSensor,
 )
 
@@ -63,6 +67,50 @@ def test_every_described_sensor_has_a_name(language):
     assert [key for key in keys if key not in names] == []
     binary = TEXTS[language]["entity"]["binary_sensor"]
     assert RainExpectedBinarySensor._attr_translation_key in binary
+
+
+_WARNING_KEYS = [
+    cls._attr_translation_key
+    for cls in (
+        GeoSphereWarningSensor, GeoSphereCurrentWarningSensor, GeoSphereUpcomingWarningSensor
+    )
+]
+
+
+@pytest.mark.parametrize("language", TEXTS)
+def test_warning_sensors_have_different_names(language):
+    names = TEXTS[language]["entity"]["sensor"]
+    assert len({names[key]["name"] for key in _WARNING_KEYS}) == 3
+
+
+@pytest.mark.parametrize(("language", "levels"), [
+    ("strings", ["No warning", "Yellow", "Orange", "Red"]),
+    ("en", ["No warning", "Yellow", "Orange", "Red"]),
+    ("de", ["Keine Warnung", "Gelb", "Orange", "Rot"]),
+])
+def test_warning_levels_are_displayed_as_text(language, levels):
+    """Der Zustand bleibt die Zahl, Home Assistant zeigt dazu den Text."""
+    sensors = TEXTS[language]["entity"]["sensor"]
+    for key in _WARNING_KEYS:
+        assert sensors[key]["state"] == dict(zip("0123", levels, strict=True))
+
+
+def test_warning_levels_have_no_numeric_metadata():
+    """Mit Einheit oder state_class zeigte Home Assistant die Zahl statt des Textes."""
+    names = ("state_class", "device_class", "unit_of_measurement", "native_unit_of_measurement")
+    for cls in (
+        GeoSphereWarningSensor, GeoSphereCurrentWarningSensor, GeoSphereUpcomingWarningSensor
+    ):
+        sensor = cls(MagicMock(), "entry", "Wien")
+        assert getattr(sensor, "entity_description", None) is None
+        for name in names:
+            assert getattr(sensor, name, None) is None
+            assert getattr(sensor, f"_attr_{name}", None) is None
+
+
+def test_warning_sensors_share_their_icons():
+    icons = json.loads((_BASE / "icons.json").read_text(encoding="utf-8"))["entity"]["sensor"]
+    assert [icons[key] for key in _WARNING_KEYS] == [icons["warning_level"]] * 3
 
 
 @pytest.mark.parametrize("language", TEXTS)

@@ -396,9 +396,11 @@ async def async_setup_entry(
 
     warnings_coordinator = coordinators.get(DATA_WARNINGS)
     if warnings_coordinator is not None:
-        entities.append(
-            GeoSphereWarningSensor(warnings_coordinator, entry_id, location_name)
-        )
+        entities += [
+            GeoSphereWarningSensor(warnings_coordinator, entry_id, location_name),
+            GeoSphereCurrentWarningSensor(warnings_coordinator, entry_id, location_name),
+            GeoSphereUpcomingWarningSensor(warnings_coordinator, entry_id, location_name),
+        ]
 
     aq_coordinator = coordinators.get(DATA_AIR_QUALITY)
     if aq_coordinator is not None:
@@ -747,7 +749,10 @@ class GeoSpherePrecipitationLocationTotalSensor(GeoSpherePrecipitationTotalSenso
 class GeoSphereWarningSensor(
     CoordinatorEntity[GeoSphereWarningsCoordinator], SensorEntity
 ):
-    """Höchste aktive Warnstufe für eine Station (0 = keine, 1–3 = gelb/orange/rot)."""
+    """Höchste Stufe aller gültigen Warnungen (0 = keine, 1–3 = gelb/orange/rot).
+
+    Laufende und angekündigte Warnungen zählen gemeinsam.
+    """
 
     _attr_has_entity_name = True
     _attr_attribution = ATTRIBUTION
@@ -760,25 +765,30 @@ class GeoSphereWarningSensor(
         location_name: str,
     ) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = f"geosphere_plus_{entry_id}_warning_level"
+        self._attr_unique_id = f"geosphere_plus_{entry_id}_{self._attr_translation_key}"
         self._attr_device_info = _make_device_info(entry_id, location_name)
 
+    @staticmethod
+    def _includes(warning: dict[str, Any], now: float) -> bool:
+        """Zählt diese gültige Warnung bei diesem Sensor?"""
+        return True
+
     def _active_warnings(self) -> list[dict[str, Any]]:
-        """Warnungen, deren Ende noch nicht erreicht ist (ohne Ende: aktiv).
+        """Warnungen, deren Ende noch nicht erreicht ist (ohne Ende: gültig).
 
         Die API liefert nur laufende und kommende Warnungen; der Filter greift,
         wenn der Coordinator bei einem Ausfall noch zwischengespeicherte Daten
         ausliefert.
         """
-        now = datetime.now(timezone.utc).timestamp()
+        now = self.coordinator.evaluation_time
         return [
             w for w in (self.coordinator.data or [])
-            if w.get("end") is None or w["end"] > now
+            if (w.get("end") is None or w["end"] > now) and self._includes(w, now)
         ]
 
     @property
     def native_value(self) -> int:
-        """Höchste aktive Warnstufe (0 wenn keine Warnungen)."""
+        """Höchste Stufe der Warnungen dieses Sensors (0 ohne Warnung)."""
         warnings = self._active_warnings()
         if not warnings:
             return 0
@@ -786,7 +796,7 @@ class GeoSphereWarningSensor(
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Alle aktiven Warnungen als strukturierte Attribute."""
+        """Die Warnungen dieses Sensors als strukturierte Attribute."""
         warnings = self._active_warnings()
         result = []
         for w in warnings:
@@ -810,6 +820,30 @@ class GeoSphereWarningSensor(
                 entry["recommendations"] = w["recommendations"]
             result.append(entry)
         return {"warnings": result}
+
+
+class GeoSphereCurrentWarningSensor(GeoSphereWarningSensor):
+    """Höchste Stufe der Warnungen, die gerade gelten (#138)."""
+
+    _attr_translation_key = "current_warning_level"
+
+    @staticmethod
+    def _includes(warning: dict[str, Any], now: float) -> bool:
+        """Begonnen. Eine Warnung ohne Beginn gilt als laufend."""
+        begin = warning.get("begin")
+        return begin is None or begin <= now
+
+
+class GeoSphereUpcomingWarningSensor(GeoSphereWarningSensor):
+    """Höchste Stufe der Warnungen, die erst beginnen (#138)."""
+
+    _attr_translation_key = "upcoming_warning_level"
+
+    @staticmethod
+    def _includes(warning: dict[str, Any], now: float) -> bool:
+        """Der Beginn liegt noch vor uns."""
+        begin = warning.get("begin")
+        return begin is not None and begin > now
 
 
 class _AirQualityBase(

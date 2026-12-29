@@ -22,7 +22,7 @@
 **Eine andere Integration passt besser,** wenn du
 
 - nur Messwerte einer Station brauchst: [GeoSphere Austria](https://www.home-assistant.io/integrations/zamg/), in Home Assistant eingebaut, ohne Vorhersage;
-- nur amtliche Warnungen brauchst: [GeoSphere Austria Warnings](https://www.home-assistant.io/integrations/geosphere_austria_warnings/), ebenfalls eingebaut; sie trennt laufende und angekündigte Warnungen;
+- nur amtliche Warnungen brauchst: [GeoSphere Austria Warnings](https://www.home-assistant.io/integrations/geosphere_austria_warnings/), ebenfalls eingebaut;
 - eine Regenwahrscheinlichkeit je Stunde oder fertige Gewitter-Sensoren brauchst: [Austria Weather (GeoSphere)](https://github.com/slettmayer/ha-geosphere-next). Plus hat beides noch nicht;
 - einen Ort außerhalb Österreichs abfragen willst: zum Beispiel [Open-Meteo](https://www.home-assistant.io/integrations/open_meteo/).
 
@@ -190,7 +190,19 @@ Grenzen:
 
 ### Wetterwarnungen
 
-Der Warnungs-Sensor zeigt die **höchste aktive Warnstufe** (0 = keine, 1 = gelb, 2 = orange, 3 = rot). Als Attribute werden alle aktiven Warnungen mit Typ, Stufe, Zeitraum, Auswirkungen und Empfehlungen aufgelistet.
+GeoSphere warnt bis zu vier Tage voraus. Drei Sensoren zeigen deshalb die höchste Warnstufe als Text: *Keine Warnung*, *Gelb*, *Orange* oder *Rot*.
+
+| Sensor | Zählt | Geeignet für |
+|---|---|---|
+| Warnstufe aktuell | Warnungen, die **gerade gelten** | sofort reagieren, z. B. Markise einfahren |
+| Warnstufe angekündigt | Warnungen, die **erst beginnen** | vorbereiten, z. B. Gartenmöbel sichern |
+| Warnstufe | beide gemeinsam | Überblick, bestehende Automationen |
+
+- **In Automationen** gilt die Zahl dahinter: 0 = keine, 1 = gelb, 2 = orange, 3 = rot. „Ab Orange“ ist ein numerischer Auslöser mit „über 1“.
+- **In Vorlagen** muss der Zustand erst in eine Zahl umgewandelt werden: `{{ states('sensor.geosphere_current_warning_level') | int(0) > 1 }}`. Ein nicht verfügbarer Sensor zählt dabei als 0, also wie „Keine Warnung“.
+- **Attribute:** Jeder Sensor listet seine Warnungen mit Typ, Stufe, Zeitraum, Auswirkungen und Empfehlungen auf.
+- **Genauer Wechsel:** Die Sensoren schalten zum Beginn und zum Ende einer Warnung um, nicht erst beim nächsten Abruf. Das gilt auch, wenn die Warnungs-API kurz ausfällt.
+- **Fehlende Zeiten:** Eine Warnung ohne Beginn gilt als laufend, eine ohne Ende bleibt gültig, solange GeoSphere sie liefert.
 
 Unterstützte Warntypen: Sturm, Regen, Schnee, Glatteis, Gewitter, Hitze, Kälte.
 
@@ -257,7 +269,7 @@ Plus steht noch nicht im Katalog des Marketplace. Zum Hinzufügen muss das Marke
 | Längengrad | Geografische Länge des Standorts | `16.356` |
 | TAWES-Station | Nächste Wetterstation (optional) | `11035` (Wien/Hohe Warte) |
 | Vorhersagemodelle | 0–3 Modelle (NWP, Ensemble, Nowcast) | NWP (Standard) |
-| Wetterwarnungen | Warnungs-Sensor aktivieren | ✅ (Standard) |
+| Wetterwarnungen | Drei Warnungs-Sensoren aktivieren | ✅ (Standard) |
 | Luftqualität | Luftqualitäts-Sensoren aktivieren | ✅ (Standard) |
 | Tagesniederschlag am Standort | Sensor *Niederschlag heute (Standort)* aus der INCA-Analyse (nur Optionen und Rekonfigurieren) | ✅ ohne Station, ❌ mit Station |
 | Istwerte am Standort | Sensoren für Temperatur, Feuchte, Wind, Luftdruck usw. aus der INCA-Analyse, ohne Station auch für die Wetterentität (nur Optionen und Rekonfigurieren) | ✅ ohne Station, ❌ mit Station |
@@ -267,7 +279,7 @@ Plus steht noch nicht im Katalog des Marketplace. Zum Hinzufügen muss das Marke
 | Angleichung an Messung | Temperaturvorhersage an eine aktuelle Messung angleichen (experimentell, siehe unten) | ❌ (opt-in) |
 | Eigener Außensensor | Temperatursensor aus Home Assistant als Referenz für die Angleichung (optional) | `sensor.aussen_temperatur` |
 
-Pro Standort wird **ein Gerät** angelegt. Jedes gewählte Vorhersagemodell erscheint als eigene Wetterentität darunter; die TAWES-Sensoren (sofern Station gewählt), der Warnungs-Sensor und die Luftqualitäts-Sensoren werden einmalig pro Gerät angelegt.
+Pro Standort wird **ein Gerät** angelegt. Jedes gewählte Vorhersagemodell erscheint als eigene Wetterentität darunter; die TAWES-Sensoren (sofern Station gewählt), die Warnungs-Sensoren und die Luftqualitäts-Sensoren werden einmalig pro Gerät angelegt.
 
 Alle Parameter können nach der Ersteinrichtung über **Einstellungen → Geräte & Dienste → Konfigurieren** geändert werden.
 
@@ -421,7 +433,7 @@ Bei API-Fehlern liefern alle Koordinatoren die letzten erfolgreichen Daten bis z
 Die Integration wird typischerweise eingesetzt für:
 
 1. **Lokale Wetteranzeige am Smart-Display** (Lovelace `weather-forecast`-Karte mit stündlicher Vorhersage).
-2. **Unwetter-Alerts via Notification**: Automation, die bei `sensor.geosphere_warning_level >= 2` (orange/rot) eine Push-Nachricht versendet.
+2. **Unwetter-Alerts via Notification**: Automation, die eine Push-Nachricht versendet, sobald eine orange oder rote Warnung gilt (`sensor.geosphere_current_warning_level` über 1) oder angekündigt ist (`sensor.geosphere_upcoming_warning_level` über 1).
 3. **PV-Steuerung mit Globalstrahlung** (`sensor.geosphere_global_radiation`) und der Gewitter-Vorhersage (Condition `lightning-rainy` bzw. `cape` je Stunde, abrufbar über `weather.get_forecasts`) — z. B. Wechselrichter-Standby vor Gewittern.
 4. **Schneefall-Trigger im Bergland**: `forecast.snow_altitude < ele_haus` aktiviert Schneeräum-Reminder.
 5. **Luftqualitäts-Display** im Dashboard mit AQI-Sensor + Pollen-Sensoren aus anderen Integrationen.
@@ -454,20 +466,31 @@ automation:
           message: "GeoSphere erwartet in den nächsten 3 Stunden ein Gewitter."
 ```
 
-### Beispiel-Automation: Reaktion auf rote Warnung
+### Beispiel-Automation: Orange oder rote Warnung
+
+Eine Nachricht kommt, sobald die angekündigte Stufe auf Orange oder Rot steigt, eine weitere, sobald die aktuelle Stufe das tut.
+
+Der Auslöser reagiert nur, wenn ein Sensor die Schwelle überschreitet. Steht er schon auf Orange, gibt es für eine zusätzliche orange oder rote Warnung keine neue Nachricht.
 
 ```yaml
 automation:
-  - alias: Rote-Warnung-Push
+  - alias: Warnung-Push
     trigger:
-      - platform: state
-        entity_id: sensor.geosphere_warning_level
-        to: "3"
+      - platform: numeric_state
+        entity_id: sensor.geosphere_upcoming_warning_level
+        above: 1
+        id: angekündigt
+      - platform: numeric_state
+        entity_id: sensor.geosphere_current_warning_level
+        above: 1
+        id: gilt jetzt
     action:
+      - variables:
+          warnung: "{{ trigger.to_state.attributes.warnings | sort(attribute='level', reverse=true) | first }}"
       - service: notify.alle_geraete
         data:
-          title: "{{ trigger.to_state.attributes.warnings[0].type }}"
-          message: "{{ trigger.to_state.attributes.warnings[0].text }}"
+          title: "{{ warnung.type }} ({{ trigger.id }})"
+          message: "{{ warnung.text }}"
 ```
 
 ---
