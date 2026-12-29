@@ -814,7 +814,6 @@ class GeoSphereWarningSensor(
                 "type": WARNING_TYPES.get(w["type_id"], str(w["type_id"])),
                 "level": w["level"],
                 "level_name": WARNING_LEVELS.get(w["level"], str(w["level"])),
-                "text": w["text"],
             }
             if w.get("begin") is not None:
                 entry["begin"] = datetime.fromtimestamp(
@@ -824,10 +823,9 @@ class GeoSphereWarningSensor(
                 entry["end"] = datetime.fromtimestamp(
                     w["end"], tz=timezone.utc
                 ).isoformat()
-            if w.get("effects"):
-                entry["effects"] = w["effects"]
-            if w.get("recommendations"):
-                entry["recommendations"] = w["recommendations"]
+            for key in ("text", "effects", "recommendations", "reason"):
+                if w.get(key):
+                    entry[key] = w[key]
             result.append(entry)
         return {"warnings": result}
 

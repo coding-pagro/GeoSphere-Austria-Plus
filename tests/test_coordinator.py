@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import pytest
@@ -486,6 +487,64 @@ class TestOpenMeteoCoordinatorErrorPaths:
             "Open-Meteo nicht erreichbar, verwende letzte bekannte Daten "
             "(Retry in 1 min): Zeitüberschreitung"
         ) in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_an_outage_is_logged_once_with_its_end(self, caplog):
+        """Sonst schreibt jeder Wiederholungsversuch eine Warnung ins Log."""
+        caplog.set_level(logging.DEBUG, logger="custom_components.geosphere_austria_plus")
+        coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
+        coord._session = MagicMock()
+        coord._last_good_data = [{"datetime": "2026-11-28"}]
+        fetch = AsyncMock(side_effect=TimeoutError())
+
+        def levels():
+            result = [record.levelname for record in caplog.records]
+            caplog.clear()
+            return result
+
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily", fetch
+        ):
+            for _ in range(2):  # auch der nächste Ausfall meldet sich wieder
+                fetch.side_effect = TimeoutError()
+                for _ in range(3):
+                    await coord._async_update_data()
+                assert levels() == ["WARNING", "DEBUG", "DEBUG"]
+                fetch.side_effect = None
+                fetch.return_value = [{"datetime": "2026-11-29"}]
+                await coord._async_update_data()
+                assert "Open-Meteo wieder erreichbar" in caplog.text
+                assert levels() == ["INFO"]
+                await coord._async_update_data()
+                assert levels() == []
+
+    @pytest.mark.parametrize("end", ["expired", "dropped", "stopped"])
+    @pytest.mark.asyncio
+    async def test_no_own_message_after_the_cache_or_unload(self, caplog, end):
+        """Ohne Cache meldet Home Assistant die Rückkehr, nach dem Entladen niemand."""
+        caplog.set_level(logging.INFO, logger="custom_components.geosphere_austria_plus")
+        coord = _make_coordinator(GeoSphereOpenMeteoDailyCoordinator, lat=48.2, lon=16.37)
+        coord._session = MagicMock()
+        coord._last_good_data = [{"datetime": "2026-11-28"}]
+        fetch = AsyncMock(side_effect=TimeoutError())
+        with patch(
+            "custom_components.geosphere_austria_plus.coordinator.fetch_open_meteo_daily", fetch
+        ):
+            await coord._async_update_data()
+            if end == "stopped":
+                coord.stop_retries()
+            else:
+                if end == "expired":
+                    _age_cache(coord, OPEN_METEO_MAX_CACHE_AGE + 1)
+                else:
+                    coord._last_good_data = None
+                with pytest.raises(_UpdateFailed):
+                    await coord._async_update_data()
+            fetch.side_effect = None
+            fetch.return_value = [{"datetime": "2026-11-29"}]
+            await coord._async_update_data()
+        assert "nicht erreichbar" in caplog.text
+        assert "wieder erreichbar" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_timeout_is_named_when_the_cache_expired(self, caplog):

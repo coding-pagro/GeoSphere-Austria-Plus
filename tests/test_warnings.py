@@ -53,6 +53,7 @@ _SAMPLE_WARNING = {
     "text": "Orangene Sturmwarnung",
     "auswirkungen": "* Äste können brechen",
     "empfehlungen": "* Seien Sie vorsichtig",
+    "meteotext": "Eine straffe Nordwestströmung sorgt für Windböen.",
     "rawinfo": {"start": "1679896800", "end": "1679932800"},
 }
 
@@ -107,6 +108,7 @@ class TestGetWarnings:
         assert w["text"] == "Orangene Sturmwarnung"
         assert w["effects"] == "* Äste können brechen"
         assert w["recommendations"] == "* Seien Sie vorsichtig"
+        assert w["reason"] == "Eine straffe Nordwestströmung sorgt für Windböen."
         assert w["begin"] == 1679896800
         assert w["end"] == 1679932800
 
@@ -114,7 +116,8 @@ class TestGetWarnings:
         """Bis v3.5.0b2 kam jede echte Warnung als Stufe 0 ohne Typ und Text an."""
         payload = {"properties": {"warnings": _REAL_WARNINGS}}
         session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
-        warnings = await GeoSphereApi(session).get_warnings(47.63, 15.83)
+        warnings = await GeoSphereApi(session).get_warnings(47.63, 15.83, "en")
+        assert "lang=en" in session.get.call_args.args[0]
 
         sensor = _make_sensor(warnings)
         sensor.coordinator.evaluation_time = 1798500000  # während der Warnung
@@ -124,7 +127,7 @@ class TestGetWarnings:
         assert attributes["text"].startswith("Yellow Storm Warning")
         assert attributes["begin"] == "2026-12-28T08:00:00+00:00"
         assert attributes["end"] == "2026-12-29T09:00:00+00:00"
-        assert "recommendations" not in attributes
+        assert "recommendations" not in attributes and "reason" not in attributes
 
         sensor.coordinator.evaluation_time = 1798534800  # beendet
         assert sensor.native_value == 0
@@ -219,6 +222,26 @@ class TestGetWarnings:
 # GeoSphereWarningSensor – native_value
 # ---------------------------------------------------------------------------
 
+class TestWarningLanguage:
+    """GeoSphere liefert die Texte auf Deutsch und Englisch (#152)."""
+
+    @pytest.mark.parametrize(("language", "expected"), [
+        ("de", "de"), ("de-CH", "de"), ("en", "en"), ("en-GB", "en"), ("it", "en"),
+    ])
+    async def test_follows_home_assistant(self, language, expected):
+        hass = MagicMock()
+        hass.config.language = language
+        coordinator = GeoSphereWarningsCoordinator(hass, 48.2, 16.4)
+        coordinator._api = MagicMock(get_warnings=AsyncMock(return_value=[]))
+        await coordinator.async_refresh()
+        coordinator._api.get_warnings.assert_awaited_once_with(48.2, 16.4, expected)
+
+        # Die Sprache lässt sich im Betrieb umstellen.
+        hass.config.language = "en" if expected == "de" else "de"
+        await coordinator.async_refresh()
+        assert coordinator._api.get_warnings.await_args.args[2] == hass.config.language
+
+
 class TestWarningSensorNativeValue:
     def test_returns_0_when_no_data(self):
         sensor = _make_sensor(warnings=None)
@@ -287,11 +310,13 @@ _END_TS = _NOW_TS + 6 * 3600
 
 
 def _warning(type_id=1, level=2, begin=_BEGIN_TS, end=_END_TS,
-             text="Sturmwarnung", effects="Äste", recommendations="Vorsicht"):
+             text="Sturmwarnung", effects="Äste", recommendations="Vorsicht",
+             reason="Nordwestströmung"):
     return {
         "type_id": type_id, "level": level,
         "begin": begin, "end": end,
         "text": text, "effects": effects, "recommendations": recommendations,
+        "reason": reason,
     }
 
 
@@ -341,16 +366,18 @@ class TestWarningSensorAttributes:
         assert "begin" not in attrs
         assert "end" not in attrs
 
-    def test_empty_effects_omitted(self):
-        sensor = _make_sensor(warnings=[_warning(effects="", recommendations="")])
-        attrs = sensor.extra_state_attributes["warnings"][0]
-        assert "effects" not in attrs
-        assert "recommendations" not in attrs
+    TEXTS = ("text", "effects", "recommendations", "reason")
 
-    def test_text_always_present(self):
-        sensor = _make_sensor(warnings=[_warning(text="Achtung Sturm")])
+    def test_texts(self):
+        sensor = _make_sensor(warnings=[_warning(**{key: f"<{key}>" for key in self.TEXTS})])
         attrs = sensor.extra_state_attributes["warnings"][0]
-        assert attrs["text"] == "Achtung Sturm"
+        assert {key: attrs[key] for key in self.TEXTS} == {k: f"<{k}>" for k in self.TEXTS}
+
+    @pytest.mark.parametrize("empty", [None, ""])
+    def test_empty_texts_omitted(self, empty):
+        sensor = _make_sensor(warnings=[_warning(**dict.fromkeys(self.TEXTS, empty))])
+        attrs = sensor.extra_state_attributes["warnings"][0]
+        assert not set(self.TEXTS) & set(attrs)
 
     def test_level_present_in_attributes(self):
         sensor = _make_sensor(warnings=[_warning(level=3)])
