@@ -387,6 +387,19 @@ class TestGetForecast:
         assert "cape" not in url_called
         assert "msl" not in url_called
 
+    @pytest.mark.parametrize("model", ["nwp-v2-1h-1km", "ensemble-v2-1h-1km"])
+    async def test_start_is_sent_in_utc(self, model):
+        """Beginn der Reihe nur, wenn er angegeben ist (#156)."""
+        session = MagicMock()
+        session.get = MagicMock(return_value=_make_mock_response({"features": []}))
+        api = GeoSphereApi(session)
+        start = datetime(2026, 7, 15, tzinfo=timezone(timedelta(hours=2)))
+
+        await api.get_forecast(48.21, 16.37, model, start)
+        assert session.get.call_args[0][0].endswith("&start=2026-07-14T22:00")
+        await api.get_forecast(48.21, 16.37, model)
+        assert "start" not in session.get.call_args[0][0]
+
     async def test_nwp_model_uses_v2_params(self):
         """NWP v2 requests the GRIB short names incl. sy, snowlmt, cape and msl."""
         payload = {"features": [{"properties": {"parameters": {}}}]}

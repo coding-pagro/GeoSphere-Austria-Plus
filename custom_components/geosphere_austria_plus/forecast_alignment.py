@@ -3,7 +3,7 @@
 Reine Funktionen ohne Home-Assistant-Abhängigkeit.
 
 Versatz = Messung − Modell-t2m zum Messzeitpunkt. Er wird auf jede Vorhersage-
-stunde addiert und klingt mit dem Vorlauf ab: Gewicht exp(−Vorlauf / tau). Das
+stunde addiert und klingt mit dem Abstand zur Messung ab: Gewicht exp(−Abstand / tau). Das
 Forecast-Log (tools/forecast_log) zeigt bis 6 h Vorlauf die besten Werte für
 tau zwischen 12 und 24 h; ein konstanter Versatz wäre bei langem Vorlauf zu
 stark (Fall 05./06.12.2026: +7,6 °C am Morgen, nachts 2 °C zu warm).
@@ -51,6 +51,21 @@ def temperature_series(entries: list[dict[str, Any]] | None) -> list[tuple[datet
         series.append((dt, float(t2m)))
     series.sort(key=lambda item: item[0])
     return series
+
+
+def hours_from(entries: list[dict[str, Any]], first: datetime | None) -> list[dict[str, Any]]:
+    """Einträge ab first; ohne first alle.
+
+    Der Versatz wird nur mit der Reihe ab der Stunde gerechnet, die beim Abruf
+    lief. Die Stunden davor braucht nur die Tagesvorhersage (#156).
+    """
+    if first is None:
+        return entries
+    return [
+        entry
+        for entry in entries
+        if (dt := parse_time(entry.get("datetime"))) is not None and dt >= first
+    ]
 
 
 def interpolate(
@@ -103,8 +118,14 @@ def compute_alignment(
 
 
 def decay_weight(lead: timedelta, tau_hours: float) -> float:
-    """Gewicht des Versatzes nach dem Vorlauf: 1 bei 0 h, exp(−Vorlauf/tau) danach."""
-    hours = max(0.0, lead.total_seconds() / 3600)
+    """Gewicht des Versatzes: 1 in der Stunde der Messung, davor und danach exp(−Abstand/tau).
+
+    lead ist der Abstand des Stundenbeginns von der Messung. Beendete Stunden
+    zählen nur in der Tagesvorhersage (#156): Ein Versatz vom Abend sagt über den
+    Mittag so wenig aus wie über den nächsten Morgen.
+    """
+    hours = lead.total_seconds() / 3600
+    hours = hours if hours >= 0 else max(0.0, -hours - 1.0)
     if tau_hours <= 0:
         return 0.0
     return math.exp(-hours / tau_hours)

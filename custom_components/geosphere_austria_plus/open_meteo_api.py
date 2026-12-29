@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import aiohttp
 from aiohttp import ClientTimeout
 
-from .daily_window import in_daily_window
+from .daily_window import LOCAL_TIME_ZONE, in_daily_window, local_day
 from .const import (
     OPEN_METEO_API_BASE,
     OPEN_METEO_DAILY_PARAMS,
@@ -23,7 +23,12 @@ async def fetch_open_meteo_daily(
     lat: float,
     lon: float,
 ) -> list[dict[str, Any]]:
-    """Return a list of per-day HA-Forecast-shaped dicts for up to 16 days."""
+    """Return a list of per-day HA-Forecast-shaped dicts for up to 16 days.
+
+    Days are Austrian calendar days, like the GeoSphere days before them (#156).
+    Open-Meteo applies the UTC offset of the request to the whole answer, so days
+    behind an upcoming clock change are shifted by one hour.
+    """
     params: dict[str, Any] = {
         "latitude": lat,
         "longitude": lon,
@@ -34,6 +39,7 @@ async def fetch_open_meteo_daily(
         "wind_speed_unit": "ms",
         "daily": OPEN_METEO_DAILY_PARAMS,
         "hourly": "cloud_cover",
+        "timezone": LOCAL_TIME_ZONE,
     }
 
     async with session.get(
@@ -44,10 +50,11 @@ async def fetch_open_meteo_daily(
         response.raise_for_status()
         data: dict[str, Any] = await response.json()
 
-    today = datetime.now(timezone.utc).date()
+    today = local_day(datetime.now(timezone.utc))
+    utc_offset = _utc_offset(data)
     daily = data["daily"]
     times: list[str] = daily["time"]
-    daytime_cloud_cover = _daytime_cloud_cover_by_day(data.get("hourly"), lon)
+    daytime_cloud_cover = _daytime_cloud_cover_by_day(data.get("hourly"), lon, utc_offset)
     result: list[dict[str, Any]] = []
 
     for i, day_str in enumerate(times):
@@ -94,8 +101,8 @@ async def fetch_open_meteo_daily(
         # GeoSphere daily forecasts expose no solar field either, so omitting it
         # keeps both sources consistent rather than surfacing an incompatible value.
         _put(entry, "sunshine_duration", _v("sunshine_duration"))
-        _put(entry, "sunrise", _v("sunrise"))
-        _put(entry, "sunset", _v("sunset"))
+        _put(entry, "sunrise", _naive_utc(_v("sunrise"), utc_offset))
+        _put(entry, "sunset", _naive_utc(_v("sunset"), utc_offset))
         _put(entry, "precipitation_hours", _v("precipitation_hours"))
 
         result.append(entry)
@@ -103,10 +110,18 @@ async def fetch_open_meteo_daily(
     return result
 
 
+def _utc_offset(data: dict[str, Any]) -> timedelta:
+    """UTC-Versatz der Antwort. Ohne ihn wären alle Zeiten falsch, also ein Fehler."""
+    seconds = data.get("utc_offset_seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        raise ValueError(f"utc_offset_seconds fehlt oder ist ungültig: {seconds!r}")
+    return timedelta(seconds=seconds)
+
+
 def _daytime_cloud_cover_by_day(
-    hourly: dict[str, Any] | None, lon: float
+    hourly: dict[str, Any] | None, lon: float, utc_offset: timedelta
 ) -> dict[str, float]:
-    """Mittlere Bewölkung (%) je UTC-Tag über das Tagesfenster, wie bei GeoSphere.
+    """Mittlere Bewölkung (%) je Tag der Antwort über das Tagesfenster, wie bei GeoSphere.
 
     Open-Meteos cloud_cover_mean mittelt über 24 h; mit klaren Nächten läge er
     sonst deutlich unter dem Wert der GeoSphere-Tage davor.
@@ -118,9 +133,16 @@ def _daytime_cloud_cover_by_day(
         if value is None:
             continue
         dt = datetime.fromisoformat(time_str)
-        if in_daily_window(dt, lon):
+        if in_daily_window(dt - utc_offset, lon):
             by_day[dt.date().isoformat()].append(float(value))
     return {day: sum(values) / len(values) for day, values in by_day.items()}
+
+
+def _naive_utc(local: str | None, utc_offset: timedelta) -> str | None:
+    """Ortszeit der Antwort als UTC ohne Zeitzone, wie Open-Meteo sie ohne timezone liefert."""
+    if local is None:
+        return None
+    return (datetime.fromisoformat(local) - utc_offset).isoformat(timespec="minutes")
 
 
 def _put(entry: dict[str, Any], key: str, value: Any) -> None:

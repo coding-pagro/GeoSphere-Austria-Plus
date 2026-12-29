@@ -344,13 +344,29 @@ Früher stand in diesen Fällen `sunny` oder `clear-night`, auch bei bedecktem H
 - **Nowcast-Entität mit Station:** `sunny` erkennt sie allein, solange die Station eine verwertbare Sonnenscheindauer misst. Für `clear-night` und für `sunny` ohne diese Messung oder bei Sonne unter 5° braucht sie zusätzlich NWP oder Ensemble.
 - **NWP- und Ensemble-Entität:** Sie kennen die Bewölkung aus dem eigenen Modell. Fehlt sie dort für die laufende Stunde, können auch sie mit Station `unknown` sein.
 
-Für die **Vorhersage** werden vorrangig der GeoSphere-Symbolcode (`sy`, alle 32 Codes inkl. Gewitter), sowie Wolkenbedeckung (`tcc`), Niederschlag (`rain_acc`, `snow_acc`) und Wind aus dem NWP-Modell verwendet. Bei stündlichen Vorhersagen wird `sy` direkt verwendet; für Tagesvorhersagen wird der ungünstigste (signifikanteste) `sy`-Code der Tagesstunden herangezogen. Akkumulierte Niederschlagssummen können die symbolbasierte Bedingung überschreiben, jedoch nicht `lightning-rainy` abstufen. Hohe Windgeschwindigkeiten (≥ 10 m/s) ergeben `windy` bzw. `windy-variant` bei klaren oder bewölkten Bedingungen.
+Für die **Vorhersage** werden vorrangig der GeoSphere-Symbolcode (`sy`, alle 32 Codes inkl. Gewitter), sowie Wolkenbedeckung (`tcc`), Niederschlag (`rain_acc`, `snow_acc`) und Wind aus dem NWP-Modell verwendet. Bei stündlichen Vorhersagen wird `sy` direkt verwendet, für das Tagessymbol gelten eigene Regeln (siehe [Tagesvorhersage](#tagesvorhersage)). Hohe Windgeschwindigkeiten (≥ 10 m/s) ergeben `windy` bzw. `windy-variant` bei klaren oder bewölkten Bedingungen.
 
 ---
 
 ## Vorhersage
 
 Die GeoSphere-Modelle **NWP** und **Ensemble** liefern stündliche Daten für rund 60 Stunden; die Integration exponiert daraus die nächsten **48 Stunden** als `hourly`-Forecast und 2–3 Tage als `daily`-Forecast. Optional kann in den Einstellungen **Open-Meteo** aktiviert werden — das verlängert den Daily-Forecast auf **3 bis 14 Tage** (konfigurierbar, Default 7). Die ersten Tage stammen dabei weiterhin von GeoSphere; Open-Meteo füllt ausschließlich den Bereich, den GeoSphere nicht mehr abdeckt.
+
+### Tagesvorhersage
+
+Ein Tag ist der ganze Kalendertag in österreichischer Ortszeit, von Mitternacht bis Mitternacht. Alle Werte eines Eintrags beschreiben denselben Tag.
+
+- **Heute:** Höchst- und Tiefstwert, Niederschlag und Symbol gelten für den ganzen Tag, auch für die Stunden, die schon vorbei sind. Abends steht dort also weiter der Höchstwert vom Nachmittag. Das sind **Modellwerte, keine Messwerte**. Ob es heute noch regnet, zeigt die stündliche Vorhersage.
+- **Gespeicherte Stunden:** GeoSphere liefert die Stunden erst ab dem Beginn des neuesten Modelllaufs. Die früheren merkt sich die Integration, auch über einen Neustart. **Am Tag der Installation** und nach einem Wechsel von Standort oder Modell fehlen sie: Höchst- und Tiefstwert sowie Niederschlag können an diesem Tag unvollständig sein.
+- **Letzter Tag:** Ein künftiger Tag erscheint nur, wenn alle Stunden bis Mitternacht vorliegen. Ohne Open-Meteo sind das heute und morgen, übermorgen kommt mit dem Modelllauf von 12 Uhr UTC am Nachmittag dazu.
+- **Tagessymbol:** Es gilt der erste zutreffende Punkt.
+  1. Gewitter zu irgendeiner Stunde des Tages, auch nachts (nur NWP).
+  2. Ab **1 mm** Niederschlag am Tag Regen, Schnee oder beides, ab mehr als 10 mm Regen `pouring`.
+  3. Ein Niederschlagssymbol des Modells am Tag, auch bei weniger als 1 mm (nur NWP).
+  4. Die mittlere Bewölkung am Tag, bei starkem Wind `windy`.
+
+  „Am Tag“ heißt hier 6 bis 21 Uhr Sonnenzeit. Auf der Uhr sind das in Wien im Winter die Stunden von 6 bis 21 Uhr und im Sommer die von 7 bis 22 Uhr.
+- **Open-Meteo-Tage nach einer Zeitumstellung:** Open-Meteo rechnet alle Tage mit dem Zeitversatz von heute. Tage nach einer bevorstehenden Zeitumstellung sind dort um eine Stunde verschoben. Die GeoSphere-Tage sind nicht betroffen.
 
 ### Attribute
 
@@ -365,7 +381,7 @@ Zusätzlich zu den HA-Standardfeldern (Temperatur, Niederschlag, Wind, Böen, Lu
 
 - **`snow_altitude`** ist die Schneefallgrenze in Metern – hochrelevant im Bergland. Im Tagesforecast wird das Tagesminimum geliefert (= tiefstes Niveau, auf das Schneefall reicht).
 - **`cape`** quantifiziert das Gewitterpotenzial. Werte >1000 J/kg deuten auf Gewitter hin, >2500 auf schwere Gewitter. Im Tagesforecast wird das Tagesmaximum geliefert.
-- **`uv_index`** ist das WMO-UV-Tagesmaximum. Wird nur befüllt, wenn die Open-Meteo-Verlängerung aktiviert ist, und nur für die Tage, die Open-Meteo abdeckt (d. h. nach Ablauf der GeoSphere-Daten). Zusätzlich werden für diese Tage die HA-Standardfelder `apparent_temperature`, `dew_point`, `cloud_coverage`, `pressure`, `precipitation_probability` aus Open-Meteo befüllt. `cloud_coverage` ist dabei wie bei den GeoSphere-Tagen das Mittel über die Tagstunden (6 bis 21 Uhr Ortszeit), damit die Werte an der Grenze zwischen beiden Quellen vergleichbar bleiben.
+- **`uv_index`** ist das WMO-UV-Tagesmaximum. Wird nur befüllt, wenn die Open-Meteo-Verlängerung aktiviert ist, und nur für die Tage, die Open-Meteo abdeckt (d. h. nach Ablauf der GeoSphere-Daten). Zusätzlich werden für diese Tage die HA-Standardfelder `apparent_temperature`, `dew_point`, `cloud_coverage`, `pressure`, `precipitation_probability` aus Open-Meteo befüllt. `cloud_coverage` ist dabei wie bei den GeoSphere-Tagen das Mittel über die Tagstunden (6 bis 21 Uhr Sonnenzeit), damit die Werte an der Grenze zwischen beiden Quellen vergleichbar bleiben.
 
 ### Angleichung an eine Messung (experimentell)
 
@@ -373,8 +389,8 @@ Wettermodelle liegen bei bestimmten Lagen mehrere Grad neben der Messung. Typisc
 
 - **Referenz:** Ist ein **eigener Außensensor** gewählt und liefert er einen gültigen Wert, wird er verwendet. Gültig heißt: eine Zahl zwischen −50 und 50 °C (°F wird umgerechnet), höchstens 2 Stunden alt. Die Grenze ist großzügig, weil viele Sensoren nur bei einer Änderung melden und die Temperatur bei Nebel lange gleich bleibt. Sonst dient die **TAWES-Station** als Referenz, sofern eine gewählt ist. Fehlt dort einmal ein Messwert, gilt der letzte Versatz noch 30 Minuten weiter. Ohne gültige Referenz bleibt die Vorhersage unverändert.
 - **Versatz:** Beim eigenen Sensor ist es Messung − Modell am Standort. Bei TAWES wird der Versatz am **Stationspunkt** bestimmt (`TL` gegen das Modell dort) und auf die Vorhersage am Standort addiert. So bleibt der Unterschied erhalten, den das Modell zwischen Station und Standort rechnet, etwa durch Höhe oder Stadtlage. Der Versatz ist auf ±10 °C begrenzt.
-- **Abklingen:** Der Versatz wirkt mit dem Gewicht exp(−Vorlauf / 12 h): nach 12 h noch zu rund 37 %, nach 24 h zu rund 14 %. Weiter hinten folgt die Vorhersage wieder dem Modell.
-- **Wirkung:** Betroffen ist nur die Temperatur (`temperature`) der stündlichen Vorhersage aller Modelle und damit auch Min/Max der Tagesvorhersage. Taupunkt, Luftfeuchte und die aktuelle Temperatur der Entität bleiben unverändert, die Open-Meteo-Tage ebenso. Ändert sich der eigene Sensor, wird die Vorhersage höchstens alle 10 Minuten neu an Karten gesendet.
+- **Abklingen:** Der Versatz wirkt mit dem Gewicht exp(−Vorlauf / 12 h): nach 12 h noch zu rund 37 %, nach 24 h zu rund 14 %. Weiter hinten folgt die Vorhersage wieder dem Modell. Für die Stunden, die heute schon vorbei sind, klingt er genauso nach hinten ab.
+- **Wirkung:** Betroffen ist nur die Temperatur (`temperature`) der stündlichen Vorhersage aller Modelle und damit auch Min/Max der Tagesvorhersage. Höchst- und Tiefstwert von heute können sich dadurch auch im Nachhinein noch etwas ändern, abends etwa der Höchstwert vom Mittag. Taupunkt, Luftfeuchte und die aktuelle Temperatur der Entität bleiben unverändert, die Open-Meteo-Tage ebenso. Ändert sich der eigene Sensor, wird die Vorhersage höchstens alle 10 Minuten neu an Karten gesendet.
 
 Grundlage ist das Forecast-Log in `tools/forecast_log` mit 658 NWP-Läufen an 25 Stationen (25.10. bis 05.12.2026). Im Flachland liegt das rohe NWP im Mittel 1,1 °C zu kalt. Der typische Fehler (RMSE) sinkt mit der Angleichung deutlich:
 

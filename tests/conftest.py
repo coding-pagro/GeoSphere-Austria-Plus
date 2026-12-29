@@ -1,10 +1,13 @@
 """Mock Home Assistant modules before any integration code is imported."""
+import json as _json
 import sys
 import types
 from dataclasses import dataclass as _dataclass
 from datetime import date as _date, datetime as _datetime, time as _time, timezone as _timezone
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo as _ZoneInfo, ZoneInfoNotFoundError as _ZoneInfoNotFoundError
+
+import pytest as _pytest
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +219,35 @@ _restore_state_mod = MagicMock()
 _restore_state_mod.ExtraStoredData = _MockExtraStoredData
 _restore_state_mod.RestoreEntity = _MockRestoreEntity
 
+
+class _MockStore:
+    """Mirror HA's Store: one file per key, shared by all instances of the key.
+
+    Like HA it hands out what it has serialised, never the object it was given.
+    """
+
+    files: dict[str, str] = {}
+
+    def __class_getitem__(cls, item):
+        return cls
+
+    def __init__(self, hass, version, key):
+        self.key = key
+
+    async def async_load(self):
+        raw = self.files.get(self.key)
+        return None if raw is None else _json.loads(raw)
+
+    async def async_save(self, data):
+        self.files[self.key] = _json.dumps(data)
+
+    async def async_remove(self):
+        self.files.pop(self.key, None)
+
+
+_storage_mod = MagicMock()
+_storage_mod.Store = _MockStore
+
 _coordinator_mod = MagicMock()
 _coordinator_mod.DataUpdateCoordinator = _MockDataUpdateCoordinator
 _coordinator_mod.UpdateFailed = _MockUpdateFailed
@@ -393,6 +425,7 @@ sys.modules.update(
         "homeassistant.helpers.entity": _entity_mod,
         "homeassistant.helpers.entity_platform": MagicMock(),
         "homeassistant.helpers.restore_state": _restore_state_mod,
+        "homeassistant.helpers.storage": _storage_mod,
         "homeassistant.helpers.event": MagicMock(),
         "homeassistant.helpers.update_coordinator": _coordinator_mod,
         "homeassistant.helpers.selector": _selector_mod,
@@ -418,3 +451,9 @@ def _forward_async_call_later(hass, delay, callback):  # type: ignore[no-untyped
 
 
 _coordinator_module.async_call_later = _forward_async_call_later
+
+
+@_pytest.fixture(autouse=True)
+def _empty_store():
+    """Start every test without stored files."""
+    _MockStore.files.clear()

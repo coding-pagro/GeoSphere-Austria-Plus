@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import pytest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 
+from custom_components.geosphere_austria_plus import open_meteo_api
+from custom_components.geosphere_austria_plus.daily_window import local_day
 from custom_components.geosphere_austria_plus.open_meteo_api import fetch_open_meteo_daily
 from custom_components.geosphere_austria_plus.const import (
     OPEN_METEO_API_BASE,
@@ -35,16 +37,20 @@ def _make_session(json_data: dict) -> aiohttp.ClientSession:
 def _make_daily_response(days: list[str], **vars: list) -> dict:
     """Build a minimal Open-Meteo response with the given per-day arrays."""
     return {
+        "utc_offset_seconds": 3600,
         "daily": {
             "time": days,
             **vars,
-        }
+        },
     }
 
 
+def _today() -> date:
+    return local_day(datetime.now(timezone.utc))
+
+
 def _today_plus(offset: int) -> str:
-    from datetime import timedelta
-    return (date.today() + timedelta(days=offset)).isoformat()
+    return (_today() + timedelta(days=offset)).isoformat()
 
 
 # ---------------------------------------------------------------------------
@@ -181,8 +187,8 @@ class TestJsonParsing:
         assert entry["cape"] == 200.0
         assert "solar_radiation" not in entry
         assert entry["sunshine_duration"] == 28800.0
-        assert entry["sunrise"] == "2025-01-01T07:45"
-        assert entry["sunset"] == "2025-01-01T16:30"
+        assert entry["sunrise"] == "2025-01-01T06:45"  # Ortszeit → UTC wie bisher
+        assert entry["sunset"] == "2025-01-01T15:30"
         assert entry["precipitation_hours"] == 3.0
         assert entry["is_daytime"] is True
 
@@ -223,7 +229,7 @@ class TestJsonParsing:
 # ---------------------------------------------------------------------------
 
 def _hourly_for(day: str, values: list) -> dict:
-    """24 hourly cloud_cover values for one UTC day."""
+    """24 hourly cloud_cover values for one local day."""
     return {
         "time": [f"{day}T{hour:02d}:00" for hour in range(24)],
         "cloud_cover": values,
@@ -231,11 +237,12 @@ def _hourly_for(day: str, values: list) -> dict:
 
 
 class TestDaytimeCloudCover:
-    """lon 16.37: das Fenster 6–21 Uhr Ortssonnenzeit sind die UTC-Stunden 5–19."""
+    """lon 16.37: das Fenster 6–21 Uhr Ortssonnenzeit sind die UTC-Stunden 5–19,
+    bei einem Versatz von 1 h also 6–20 Uhr der Antwort."""
 
     async def test_uses_daytime_mean_instead_of_24h_mean(self):
         day = _today_plus(1)
-        values = [0] * 5 + [90] * 15 + [0] * 4
+        values = [0] * 6 + [90] * 15 + [0] * 3
         response = _make_daily_response([day], weather_code=[3], cloud_cover_mean=[56.0])
         response["hourly"] = _hourly_for(day, values)
         session = _make_session(response)
@@ -338,19 +345,17 @@ class TestWmoMapping:
 
 class TestPastDateFilter:
     async def test_past_dates_excluded(self):
-        from datetime import timedelta
-        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        yesterday = (_today() - timedelta(days=1)).isoformat()
         days = [yesterday, _today_plus(0)]
         session = _make_session(_make_daily_response(days, weather_code=[0, 0]))
 
         result = await fetch_open_meteo_daily(session, 48.21, 16.37)
 
         assert len(result) == 1
-        assert datetime.fromisoformat(result[0]["datetime"]).date() == date.today()
+        assert datetime.fromisoformat(result[0]["datetime"]).date() == _today()
 
     async def test_all_past_returns_empty(self):
-        from datetime import timedelta
-        days = [(date.today() - timedelta(days=i)).isoformat() for i in range(1, 4)]
+        days = [(_today() - timedelta(days=i)).isoformat() for i in range(1, 4)]
         session = _make_session(_make_daily_response(days, weather_code=[0] * 3))
 
         result = await fetch_open_meteo_daily(session, 48.21, 16.37)
@@ -388,7 +393,70 @@ class TestErrorPropagation:
 
     async def test_missing_daily_key_raises_key_error(self):
         """Response without 'daily' key propagates KeyError to the coordinator."""
-        session = _make_session({"latitude": 48.21})  # no 'daily' key
+        session = _make_session({"latitude": 48.21, "utc_offset_seconds": 3600})  # no 'daily' key
 
         with pytest.raises(KeyError):
             await fetch_open_meteo_daily(session, 48.21, 16.37)
+
+
+# ---------------------------------------------------------------------------
+# Österreichische Kalendertage (#156)
+# ---------------------------------------------------------------------------
+
+class TestLocalDays:
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        class _Clock(datetime):
+            current = None
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current
+
+        monkeypatch.setattr(open_meteo_api, "datetime", _Clock)
+        return lambda text: setattr(
+            _Clock, "current", datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+        )
+
+    async def test_requests_local_days(self):
+        session = _make_session(_make_daily_response([], weather_code=[]))
+        await fetch_open_meteo_daily(session, 48.21, 16.37)
+        assert session.get.call_args.kwargs["params"]["timezone"] == "Europe/Vienna"
+
+    @pytest.mark.parametrize(("now", "first"), [
+        ("2026-07-14T22:30", "2026-07-15"),  # 0:30 Uhr Sommerzeit
+        ("2026-07-14T21:30", "2026-07-14"),
+        ("2027-01-14T23:30", "2027-01-15"),  # 0:30 Uhr Winterzeit
+        ("2027-01-14T22:30", "2027-01-14"),
+    ])
+    async def test_today_is_the_local_day(self, clock, now, first):
+        clock(now)
+        days = [f"{first[:8]}{day}" for day in ("14", "15", "16")]
+        session = _make_session(_make_daily_response(days, weather_code=[0, 0, 0]))
+        result = await fetch_open_meteo_daily(session, 48.21, 16.37)
+        assert result[0]["datetime"][:10] == first
+
+    @pytest.mark.parametrize("offset_hours", [1, 2])
+    async def test_window_and_sun_times_use_the_offset(self, offset_hours):
+        """Das Fenster sind die UTC-Stunden 5–19, unabhängig vom Versatz der Antwort."""
+        day = _today_plus(1)
+        values = [90 if 5 <= hour - offset_hours <= 19 else 0 for hour in range(24)]
+        response = _make_daily_response(
+            [day], weather_code=[3], cloud_cover_mean=[56.0],
+            sunrise=[f"{day}T05:10"], sunset=[None],
+        )
+        response["utc_offset_seconds"] = offset_hours * 3600
+        response["hourly"] = _hourly_for(day, values)
+        [entry] = await fetch_open_meteo_daily(_make_session(response), 48.21, 16.37)
+        assert entry["cloud_coverage"] == 90
+        assert entry["sunrise"] == f"{day}T0{5 - offset_hours}:10"
+        assert "sunset" not in entry
+
+    @pytest.mark.parametrize("offset", [None, "3600", True, "fehlt"])
+    async def test_unusable_offset_is_an_error(self, offset):
+        response = _make_daily_response([_today_plus(0)], weather_code=[0])
+        response["utc_offset_seconds"] = offset
+        if offset == "fehlt":
+            del response["utc_offset_seconds"]
+        with pytest.raises(ValueError, match="utc_offset_seconds"):
+            await fetch_open_meteo_daily(_make_session(response), 48.21, 16.37)

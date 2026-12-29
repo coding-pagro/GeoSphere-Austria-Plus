@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections import defaultdict
 from datetime import date, datetime, timezone, timedelta
-from zoneinfo import ZoneInfo
 from typing import Any, cast
 
 from astral import Observer
@@ -57,14 +55,16 @@ from .const import (
     DEFAULT_FORECAST_MODEL,
     FORECAST_MODEL_LABELS,
     NOWCAST_PT_FREEZING_RAIN,
-    OPEN_METEO_DAY_COVERAGE_HOUR,
     OPEN_METEO_FORECAST_DAYS_DEFAULT,
 )
-from .daily_window import in_daily_window
+from .conditions import THUNDER_SY, WIND_STRONG_MS, coerce_sy, nwp_to_condition
+from .daily_forecast import DaySummary, summarize_days
+from .daily_window import local_day
 from .forecast_alignment import (
     Alignment,
     apply_alignment,
     compute_alignment,
+    hours_from,
     parse_time,
     temperature_series,
 )
@@ -78,7 +78,6 @@ from .coordinator import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-_TZ_VIENNA = ZoneInfo("Europe/Vienna")
 
 # Alle Daten werden zentral pro Coordinator abgerufen — Entities pollen nicht
 # selbst. Daher kein Limit auf parallele State-Updates nötig.
@@ -90,9 +89,7 @@ _HEAVY_RAIN_MM = 1.0           # > 1.0 mm/10min → Starkregen
 # Die Art des Niederschlags kommt aus der Feuchttemperatur (precipitation_phase).
 # Die Schneehöhe (SCHNEE) misst liegenden Schnee, nicht Schneefall.
 _NOWCAST_STEP = timedelta(minutes=15)
-_THUNDER_SY = range(26, 33)    # sy 26–32: Gewitter
 _FOG_VISIBILITY_HUM = 97       # RF > 97 % → potentiell Nebel
-_WIND_STRONG_MS = 10.0         # FF > 10 m/s → windig
 _CLOUD_FULL = 0.875            # Als bewölkt gilt > 87.5 % SO-Ausfall
 _SUN_SECONDS_MAX = 600         # SO max. 600 s Sonnenschein je 10-Minuten-Intervall
 # Sonnenhöhe, ab der SO etwas über die Bewölkung aussagt. Darunter ist SO auch
@@ -107,54 +104,6 @@ _CLOUD_COVER_MODELS = ("nwp", "ensemble")
 # Tag/Nacht einer Vorhersagestunde wird in ihrer Mitte beurteilt, damit eine
 # überwiegend dunkle Stunde als Nacht zählt.
 _HOURLY_ROW_MIDPOINT = timedelta(minutes=30)
-
-
-# Mapping from GeoSphere symbol codes (sy, 1–32) to HA weather conditions.
-# Source: https://github.com/Geosphere-Austria/dataset-api-docs/issues/30#issuecomment-2042539848
-_SY_CONDITION_MAP: dict[int, str] = {
-    # Codes 1–2: Cloudless / Fair
-    1: "sunny",
-    2: "sunny",
-    # Codes 3–5: Cloudy variations
-    3: "partlycloudy",
-    4: "cloudy",
-    5: "cloudy",
-    # Codes 6–7: Fog types
-    6: "fog",
-    7: "fog",
-    # Codes 8–10: Rain (increasing intensity)
-    8: "rainy",
-    9: "rainy",
-    10: "pouring",
-    # Codes 11–13: Rain-snow mix (continuous)
-    11: "snowy-rainy",
-    12: "snowy-rainy",
-    13: "snowy-rainy",
-    # Codes 14–16: Snow (increasing intensity)
-    14: "snowy",
-    15: "snowy",
-    16: "snowy",
-    # Codes 17–19: Showers (rain)
-    17: "rainy",
-    18: "rainy",
-    19: "pouring",
-    # Codes 20–22: Snow-rain showers
-    20: "snowy-rainy",
-    21: "snowy-rainy",
-    22: "snowy-rainy",
-    # Codes 23–25: Snow showers
-    23: "snowy",
-    24: "snowy",
-    25: "snowy",
-    # Codes 26–32: Thunderstorms (all variants)
-    26: "lightning-rainy",
-    27: "lightning-rainy",
-    28: "lightning-rainy",
-    29: "lightning-rainy",
-    30: "lightning-rainy",
-    31: "lightning-rainy",
-    32: "lightning-rainy",
-}
 
 
 def _parse_dt(ts: Any) -> datetime | None:
@@ -218,76 +167,6 @@ def _valid_data(coord: Any) -> Any:
     if coord is None or not coord.last_update_success:
         return None
     return coord.data
-
-
-def _coerce_sy(sy: Any) -> int | None:
-    """Coerce a raw sy value to int. Returns None for invalid or missing values."""
-    if sy is None:
-        return None
-    try:
-        return int(round(float(sy)))
-    except (TypeError, ValueError):
-        return None
-
-
-def _base_condition_from_sy(sy: int | float | None) -> str | None:
-    """Derive base HA condition from GeoSphere symbol code — no wind or night logic."""
-    code = _coerce_sy(sy)
-    if code is None:
-        return None
-    return _SY_CONDITION_MAP.get(code)
-
-
-def _base_condition_from_tcc(
-    tcc: float | None, rain_mm: float, snow_mm: float
-) -> str | None:
-    """Derive base HA condition from cloud cover and precipitation — no wind or night logic.
-
-    None when it is dry and the cloud cover is unknown: that is not a clear sky (#155).
-    """
-    if snow_mm > 0.1 and rain_mm > 0.1:
-        return "snowy-rainy"
-    if snow_mm > 0.1:
-        return "snowy"
-    if rain_mm > 5.0:
-        return "pouring"
-    if rain_mm > 0.1:
-        return "rainy"
-    if tcc is None:
-        return None
-    if tcc <= 0.5:
-        return "sunny"
-    if tcc <= 0.875:
-        return "partlycloudy"
-    return "cloudy"
-
-
-def nwp_to_condition(
-    tcc: float | None,
-    rain_mm: float,
-    snow_mm: float,
-    wind_ms: float,
-    is_day: bool,
-    sy: int | float | None = None,
-) -> str | None:
-    """Derive HA weather condition from NWP parameters.
-
-    Strong wind is known without the cloud cover, so it still gives "windy".
-    """
-    base = _base_condition_from_sy(sy) if sy is not None else None
-    if base is None:
-        base = _base_condition_from_tcc(tcc, rain_mm, snow_mm)
-
-    if wind_ms > _WIND_STRONG_MS:
-        if base is None or base == "sunny":
-            return "windy"
-        if base in ("partlycloudy", "cloudy"):
-            return "windy-variant"
-
-    if base == "sunny" and not is_day:
-        return "clear-night"
-
-    return base
 
 
 def _with_freezing_rain(condition: str | None, entry: dict[str, Any]) -> str | None:
@@ -667,12 +546,12 @@ class GeoSphereWeatherEntity(
             cloud_fraction = self._forecast_cloud_fraction_now()
         if cloud_fraction is not None:
             if cloud_fraction >= _CLOUD_FULL:
-                if ff >= _WIND_STRONG_MS:
+                if ff >= WIND_STRONG_MS:
                     return "windy-variant"
                 return "cloudy"
             if cloud_fraction >= 0.5:
                 return "partlycloudy"
-        if ff >= _WIND_STRONG_MS:
+        if ff >= WIND_STRONG_MS:
             return "windy"
         if cloud_fraction is None:
             return None
@@ -691,7 +570,7 @@ class GeoSphereWeatherEntity(
         Sonst entscheidet die Feuchttemperatur aus TL, TP (oder RF) und P der
         Station; ohne sie gilt Regen.
         """
-        if self._nwp_sy_now() in _THUNDER_SY:
+        if self._nwp_sy_now() in THUNDER_SY:
             return "lightning-rainy"
         if self._nowcast_pt_now() == NOWCAST_PT_FREEZING_RAIN:
             return "snowy-rainy"
@@ -748,7 +627,7 @@ class GeoSphereWeatherEntity(
         entry = _running_step(
             self._model_data("nwp"), datetime.now(timezone.utc), nowcast=False
         )
-        return _coerce_sy(entry.get("sy")) if entry else None
+        return coerce_sy(entry.get("sy")) if entry else None
 
     def _condition_from_forecast(self) -> str | None:
         """Aktuellen Zustand aus dem laufenden Vorhersageschritt ableiten.
@@ -879,7 +758,7 @@ class GeoSphereWeatherEntity(
         return compute_alignment(
             value,
             reported,
-            temperature_series(self._forecast_raw),
+            temperature_series(hours_from(self._forecast_raw, self.coordinator.running_hour)),
             "sensor",
             ALIGNMENT_MAX_OFFSET,
             timedelta(minutes=ALIGNMENT_EDGE_TOLERANCE),
@@ -1075,212 +954,73 @@ class GeoSphereWeatherEntity(
     # ------------------------------------------------------------------
 
     async def async_forecast_daily(self) -> list[Forecast] | None:
-        """Tägliche Zusammenfassung aus stündlichen NWP-Daten."""
+        """Tägliche Zusammenfassung aus den Stunden von NWP oder Ensemble."""
         if not self.coordinator.last_update_success:
             return None
         return self._build_daily_forecasts()
 
     def _build_daily_forecasts(self) -> list[Forecast]:
-        """Aggregate hourly GeoSphere data by day; extend tail via Open-Meteo."""
+        """Ganze GeoSphere-Tage ab heute; mit Open-Meteo füllt es die übrigen Tage."""
         now = datetime.now(timezone.utc)
-        today_key = now.strftime("%Y-%m-%d")
-
-        # --- GeoSphere: group entries by day, track last UTC hour per future day ---
-        days: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        day_last_utc_hour: dict[str, int] = {}
-
-        for entry in self._aligned_forecast():
-            ts_str = entry.get("datetime")
-            if not ts_str:
-                continue
-            try:
-                dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-            except ValueError:
-                continue
-            if dt < now - timedelta(hours=1):
-                continue
-            day_key = dt.strftime("%Y-%m-%d")
-            days[day_key].append(entry)
-            if day_key != today_key:
-                prev = day_last_utc_hour.get(day_key, -1)
-                if dt.hour > prev:
-                    day_last_utc_hour[day_key] = dt.hour
-
-        # --- GeoSphere: per-day aggregation ---
-        gs_days: dict[str, Forecast] = {}
-        for day_key in sorted(days.keys()):
-            entries = days[day_key]
-            temps = [e["t2m"] for e in entries if e.get("t2m") is not None]
-            rain_list = [e.get("rain_acc") or 0.0 for e in entries]
-            snow_list = [e.get("snow_acc") or 0.0 for e in entries]
-            rh_list: list[float] = [
-                e["rh2m"] for e in entries if e.get("rh2m") is not None
-            ]
-            tcc_list = [e["tcc"] for e in entries if e.get("tcc") is not None]
-            pressure_list: list[float] = [
-                e["pressure"] for e in entries if e.get("pressure") is not None
-            ]
-
-            # Tagesextreme aus stündlichen t2m-Werten (v2-Modelle liefern kein mxt2m/mnt2m)
-            t_max = max(temps) if temps else None
-            t_min = min(temps) if temps else None
-            # rain_acc/snow_acc sind bei allen Modellen Intervallwerte (mm/Zeitschritt):
-            # Direkte Summe ergibt die korrekte Tagessumme.
-            rain_total = sum(max(0.0, r) for r in rain_list)
-            snow_total = sum(max(0.0, s) for s in snow_list)
-            tcc_avg = sum(tcc_list) / len(tcc_list) if tcc_list else None
-            wind_speeds = [
-                wind_speed_from_uv(e.get("u10m") or 0.0, e.get("v10m") or 0.0)
-                for e in entries
-                if e.get("u10m") is not None or e.get("v10m") is not None
-            ]
-            wind_max: float | None = max(wind_speeds) if wind_speeds else None
-            gust_speeds = [
-                e["wind_gust_speed"]
-                for e in entries
-                if e.get("wind_gust_speed") is not None
-            ]
-            gust_max = max(gust_speeds) if gust_speeds else None
-
-            # For NWP: select daily condition from daytime sy codes and daytime tcc.
-            # Daytime-only filtering prevents clear-night hours from suppressing
-            # significant daytime conditions. Falls back to tcc/precip aggregate
-            # for Ensemble/Nowcast.
-            daytime_sy: list[int] = []
-            tcc_daytime_list: list[float] = []
-            for e in entries:
-                if self._entry_is_daytime(e):
-                    if "nwp" in self._model and (sy_val := _coerce_sy(e.get("sy"))) is not None:
-                        daytime_sy.append(sy_val)
-                    if (tcc_val := e.get("tcc")) is not None:
-                        tcc_daytime_list.append(float(tcc_val))
-            # Daytime-only tcc prevents clear nights from dragging the daily cloud
-            # cover down (Ensemble v2 delivers real night-time tcc, unlike the former
-            # sunshine-duration proxy which treated every night as overcast).
-            tcc_day = (
-                sum(tcc_daytime_list) / len(tcc_daytime_list)
-                if tcc_daytime_list
-                else tcc_avg
+        gs_days = {
+            summary.day: self._daily_forecast(summary)
+            for summary in summarize_days(
+                # Das Wettersymbol (sy) liefert nur NWP.
+                self._aligned_forecast(), now, self._lon, symbols="nwp" in self._model
             )
+        }
 
-            if daytime_sy:
-                max_sy = max(daytime_sy)
-                if max_sy >= 8:
-                    # At least one daytime hour carries a precipitation or thunderstorm
-                    # code. Use the worst code so significant events are not hidden by
-                    # surrounding clear hours. The precipitation-total overrides below
-                    # further refine rain/snow totals.
-                    cond = nwp_to_condition(tcc_avg, 0.0, 0.0, wind_max or 0.0, True, max_sy)
-                else:
-                    # All daytime codes are cloud/fog only (1–7). Averaging daytime tcc
-                    # gives a more representative daily condition than the worst-case sy
-                    # code: a few overcast afternoon hours should not override an otherwise
-                    # sunny day. Consistent with Pirate Weather / NWS / Meteoblue practice
-                    # of averaging cloud cover rather than maximising it for non-precipitation
-                    # days. Without any tcc the worst code is the only cloud information.
-                    cond = nwp_to_condition(
-                        tcc_day,
-                        0.0,
-                        0.0,
-                        wind_max or 0.0,
-                        True,
-                        max_sy if tcc_day is None else None,
-                    )
-            else:
-                # wind_max may be None (no wind vector available) → 0.0 as fallback
-                cond = nwp_to_condition(
-                    tcc_day,
-                    rain_total / max(len(entries), 1),
-                    snow_total / max(len(entries), 1),
-                    wind_max or 0.0,
-                    True,
-                )
-            # Accumulated precipitation overrides the symbol-code condition, but must
-            # not downgrade lightning-rainy (already the highest-priority outcome).
-            # Order is intentional: simultaneous rain AND snow above 2 mm each prefers
-            # "snowy-rainy" over "pouring" — more informative when snow is involved.
-            if cond != "lightning-rainy":
-                if rain_total > 2.0 and snow_total > 2.0:
-                    cond = "snowy-rainy"
-                elif rain_total > 10.0:
-                    cond = "pouring"
-                elif rain_total > 2.0:
-                    cond = "rainy"
-                elif snow_total > 2.0:
-                    cond = "snowy"
-
-            # Schneefallgrenze: Tagesminimum (= tiefster Punkt an dem Schneefall möglich ist)
-            snowlmt_list = [e["snowlmt"] for e in entries if e.get("snowlmt") is not None]
-            snowlmt_min = min(snowlmt_list) if snowlmt_list else None
-            # CAPE: Tagesmaximum (höchstes Gewitterpotenzial im Tagesverlauf)
-            cape_list = [e["cape"] for e in entries if e.get("cape") is not None]
-            cape_max = max(cape_list) if cape_list else None
-
-            dt_day = datetime.strptime(day_key, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-            daily_entry = Forecast(
-                datetime=dt_day.isoformat(),
-                condition=cond,
-                native_temperature=t_max,
-                native_templow=t_min,
-                native_precipitation=rain_total + snow_total,
-                humidity=sum(rh_list) / len(rh_list) if rh_list else None,
-                native_wind_speed=wind_max,
-                native_wind_gust_speed=gust_max,
-                native_pressure=(
-                    round(sum(pressure_list) / len(pressure_list), 1)
-                    if pressure_list
-                    else None
-                ),
-                cloud_coverage=round(tcc_day * 100) if tcc_day is not None else None,
-                is_daytime=True,
-            )
-            if snowlmt_min is not None:
-                daily_entry["snow_altitude"] = round(snowlmt_min)  # type: ignore[typeddict-unknown-key]
-            if cape_max is not None:
-                daily_entry["cape"] = round(cape_max)  # type: ignore[typeddict-unknown-key]
-            gs_days[day_key] = daily_entry
-
-        # --- Without Open-Meteo data: original behaviour (max 7 GeoSphere days) ---
-        # Also applies while Open-Meteo has not delivered yet: incomplete
-        # GeoSphere days must not be dropped when nothing can replace them.
         om_data = self._open_meteo_data
-        if not om_data:
-            return [gs_days[k] for k in sorted(gs_days.keys())[:7]]
-
-        # --- With Open-Meteo: drop incomplete GeoSphere days, then merge ---
-        # Today: always keep GeoSphere if any data exists.
-        # Future days: keep GeoSphere only when its last data point reaches 17:00 Vienna time.
-        complete_gs: dict[str, Forecast] = {}
-        for day_key, forecast in gs_days.items():
-            if day_key == today_key:
-                complete_gs[day_key] = forecast
-            else:
-                last_utc = day_last_utc_hour.get(day_key, 0)
-                d = date.fromisoformat(day_key)
-                if (datetime(d.year, d.month, d.day, last_utc, tzinfo=timezone.utc).astimezone(_TZ_VIENNA)
-                        >= datetime(d.year, d.month, d.day, OPEN_METEO_DAY_COVERAGE_HOUR, tzinfo=_TZ_VIENNA)):
-                    complete_gs[day_key] = forecast
-
-        # Build Open-Meteo day lookup keyed by YYYY-MM-DD
-        om_days: dict[str, dict[str, Any]] = {}
-        for om_entry in om_data:
-            dt_str = om_entry.get("datetime", "")
+        om_days: dict[date, dict[str, Any]] = {}
+        for om_entry in om_data or []:
             try:
-                om_key = datetime.fromisoformat(dt_str).strftime("%Y-%m-%d")
-                om_days[om_key] = om_entry
-            except (ValueError, AttributeError):
-                pass
+                om_day = datetime.fromisoformat(om_entry.get("datetime", "")).date()
+            except (ValueError, TypeError):
+                continue
+            om_days[om_day] = om_entry
 
-        # Merge: walk configured number of days from today, prefer GeoSphere, fall back to Open-Meteo
-        today_date = now.date()
+        # Je Tag zuerst GeoSphere, sonst Open-Meteo. Fehlt ein Tag in beiden Quellen,
+        # endet die Vorhersage davor statt mit einer Lücke.
+        today = local_day(now)
         result: list[Forecast] = []
-        for offset in range(self._open_meteo_forecast_days):
-            dk = (today_date + timedelta(days=offset)).strftime("%Y-%m-%d")
-            day_entry = complete_gs.get(dk) or om_days.get(dk)
+        for offset in range(self._open_meteo_forecast_days if om_data else 7):
+            day = today + timedelta(days=offset)
+            day_entry = gs_days.get(day) or om_days.get(day)
             if day_entry is not None:
                 result.append(day_entry)  # type: ignore[arg-type]
-
+            elif result:
+                break
         return result
+
+    @staticmethod
+    def _daily_forecast(summary: DaySummary) -> Forecast:
+        """Tageswerte als Forecast-Eintrag.
+
+        datetime trägt das Datum des Ortstags mit 0 Uhr UTC, wie bei Open-Meteo.
+        Die lokale Mitternacht läge in UTC am Vortag, und wer nur das Datum
+        abliest, bekäme den falschen Tag.
+        """
+        day = summary.day
+        entry = Forecast(
+            datetime=datetime(day.year, day.month, day.day, tzinfo=timezone.utc).isoformat(),
+            condition=summary.condition,
+            native_temperature=summary.temperature_max,
+            native_templow=summary.temperature_min,
+            native_precipitation=summary.precipitation,
+            humidity=summary.humidity,
+            native_wind_speed=summary.wind_speed,
+            native_wind_gust_speed=summary.wind_gust_speed,
+            native_pressure=summary.pressure,
+            cloud_coverage=(
+                round(summary.cloud_cover * 100) if summary.cloud_cover is not None else None
+            ),
+            is_daytime=True,
+        )
+        if summary.snow_altitude is not None:
+            entry["snow_altitude"] = round(summary.snow_altitude)  # type: ignore[typeddict-unknown-key]
+        if summary.cape is not None:
+            entry["cape"] = round(summary.cape)  # type: ignore[typeddict-unknown-key]
+        return entry
 
     # ------------------------------------------------------------------
     # Nowcast tcc resolution
@@ -1349,22 +1089,6 @@ class GeoSphereWeatherEntity(
     def _is_dt_daytime(self, dt: datetime) -> bool:
         """True, wenn die Sonne zum Zeitpunkt dt am Standort über dem Horizont steht."""
         return bool(solar_elevation(Observer(self._lat, self._lon), dt) > 0.0)
-
-    def _entry_is_daytime(self, entry: dict[str, Any]) -> bool:
-        """Return True if the entry falls into the daily-aggregation window.
-
-        Deliberately a fixed 6–21 h local-solar window rather than the sun's
-        position: the daily condition should reflect the hours people are up,
-        also on short winter days.
-        """
-        ts = entry.get("datetime")
-        if not ts:
-            return False
-        try:
-            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-        except ValueError:
-            return False
-        return in_daily_window(dt, self._lon)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

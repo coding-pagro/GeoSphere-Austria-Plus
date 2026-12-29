@@ -2,7 +2,7 @@
 import math
 
 import pytest
-from datetime import date, datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.geosphere_austria_plus.const import (
@@ -14,6 +14,8 @@ from custom_components.geosphere_austria_plus.const import (
     DATA_FORECASTS,
     DOMAIN,
 )
+from custom_components.geosphere_austria_plus import weather as weather_module
+from custom_components.geosphere_austria_plus.daily_window import day_start, local_day
 from custom_components.geosphere_austria_plus.weather import (
     GeoSphereWeatherEntity,
     _parse_dt,
@@ -573,7 +575,7 @@ class TestForecastCloudCoverage:
             + timedelta(days=1)
         )
         # lon=16.37: das Tagesfenster 6–21 Uhr Ortszeit sind die UTC-Stunden 5–19.
-        forecast_coord.data = [
+        forecast_coord.data = _whole_day([
             {
                 "datetime": (base + timedelta(hours=hour)).isoformat(),
                 "t2m": 15.0,
@@ -585,7 +587,7 @@ class TestForecastCloudCoverage:
                 "tcc": 0.8 if 5 <= hour <= 19 else 0.0,
             }
             for hour in range(24)
-        ]
+        ])
 
         assert entity._build_daily_forecasts()[0].cloud_coverage == 80
 
@@ -802,6 +804,32 @@ class TestBuildHourlyForecasts:
 # _build_daily_forecasts
 # ---------------------------------------------------------------------------
 
+@pytest.fixture
+def midday(monkeypatch):
+    """Feste Uhr für Tests und Entität: Zwischen 22 und 24 Uhr UTC wären der
+    UTC-Tag der Testdaten und der Ortstag sonst verschieden."""
+
+    moment = datetime(2026, 11, 16, 11, 20, tzinfo=timezone.utc)
+
+    class _Midday(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment
+
+    monkeypatch.setattr(weather_module, "datetime", _Midday)
+    monkeypatch.setitem(globals(), "datetime", _Midday)
+
+
+def _whole_day(entries: list[dict]) -> list[dict]:
+    """Fehlende Stunden des Ortstags ohne Werte anhängen, damit der Tag als ganzer zählt."""
+    day = local_day(datetime.fromisoformat(entries[0]["datetime"]))
+    start, end = day_start(day), day_start(day + timedelta(days=1))
+    present = {datetime.fromisoformat(e["datetime"]) for e in entries}
+    hours = (start + timedelta(hours=i) for i in range(int((end - start) / timedelta(hours=1))))
+    return [*entries, *({"datetime": h.isoformat()} for h in hours if h not in present)]
+
+
+@pytest.mark.usefixtures("midday")
 class TestBuildDailyForecasts:
     def _acc_entries(
         self,
@@ -818,7 +846,7 @@ class TestBuildDailyForecasts:
             datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
             + timedelta(days=day_offset)
         )
-        return [
+        return _whole_day([
             {
                 "datetime": (base_dt + timedelta(hours=i)).isoformat(),
                 "t2m": 10.0,
@@ -830,7 +858,7 @@ class TestBuildDailyForecasts:
                 "tcc": 0.3,
             }
             for i in range(count)
-        ]
+        ])
 
     def _day_entries(self, day_offset: int = 1, count: int = 24, **overrides) -> list:
         """Generate `count` hourly entries starting at midnight UTC on day+offset."""
@@ -853,7 +881,7 @@ class TestBuildDailyForecasts:
             }
             row.update(overrides)
             entries.append(row)
-        return entries
+        return _whole_day(entries)
 
     def test_returns_one_entry_per_day(self, entity, current_coord, forecast_coord):
         current_coord.data = {}
@@ -1017,7 +1045,7 @@ class TestBuildDailyForecasts:
                 "tcc": 0.75 if is_day_approx else 0.0,
                 "sy": 4 if is_day_approx else 1,
             })
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].condition == "partlycloudy"
 
@@ -1053,7 +1081,7 @@ class TestBuildDailyForecasts:
                 "tcc": 0.1 if (is_day_approx and sunny) else (0.9 if is_day_approx else 0.0),
                 "sy": 1 if (is_day_approx and sunny) else (5 if is_day_approx else 1),
             })
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].condition == "sunny"
 
@@ -1087,7 +1115,7 @@ class TestBuildDailyForecasts:
             })
         # One midday hour gets a rain-shower code
         entries[12]["sy"] = 9
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].condition == "rainy"
 
@@ -1201,6 +1229,7 @@ class TestBuildDailyForecasts:
 # _build_daily_forecasts – Ensemble model (per-period precipitation)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("midday")
 class TestBuildDailyForecastsEnsemble:
     """Verify that daily aggregation sums per-period ensemble values directly.
 
@@ -1251,7 +1280,7 @@ class TestBuildDailyForecastsEnsemble:
         )
         if snow_values is None:
             snow_values = [0.0] * len(rain_values)
-        return [
+        return _whole_day([
             {
                 "datetime": (base_dt + timedelta(hours=i)).isoformat(),
                 "t2m": 10.0,
@@ -1263,7 +1292,7 @@ class TestBuildDailyForecastsEnsemble:
                 "tcc": 0.5,
             }
             for i, (r, s) in enumerate(zip(rain_values, snow_values))
-        ]
+        ])
 
     def test_ensemble_daily_rain_is_direct_sum_not_delta(
         self, ensemble_entity, current_coord, forecast_coord
@@ -1438,6 +1467,7 @@ class TestHourlyForecastWindGust:
 # Wind gust in daily forecasts (max gust aggregation)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("midday")
 class TestDailyForecastWindGust:
     def _day_entries_with_gust(
         self, day_offset: int, gusts: list[float | None]
@@ -1462,7 +1492,7 @@ class TestDailyForecastWindGust:
             if gust is not None:
                 entry["wind_gust_speed"] = gust
             entries.append(entry)
-        return entries
+        return _whole_day(entries)
 
     def test_daily_gust_is_max_over_day(self, entity, current_coord, forecast_coord):
         """Daily wind_gust_speed is the maximum scalar gust across all hourly entries."""
@@ -1493,7 +1523,7 @@ class TestDailyForecastWindGust:
             }
             for i in range(4)
         ]
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
 
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].native_wind_gust_speed is None
@@ -1529,7 +1559,7 @@ class TestDailyForecastWindGust:
             }
             for i, g in enumerate([7.0, 12.0, 9.0])
         ]
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
 
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].native_wind_gust_speed == pytest.approx(12.0)
@@ -1552,7 +1582,7 @@ class TestDailyForecastWindGust:
             }
             for i in range(3)
         ]
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
 
         forecasts = entity._build_daily_forecasts()
         assert forecasts[0].native_wind_speed is None
@@ -1609,10 +1639,10 @@ class TestWindFromVector:
         noon = datetime.now(timezone.utc).replace(
             hour=11, minute=0, second=0, microsecond=0
         ) + timedelta(days=1)
-        forecast_coord.data = [
+        forecast_coord.data = _whole_day([
             _future_entry(datetime=(noon + timedelta(hours=i)).isoformat(), u10m=u, v10m=v)
             for i, (u, v) in enumerate(vectors)
-        ]
+        ])
         assert entity._build_daily_forecasts()[0].native_wind_speed == expected
 
 
@@ -1674,7 +1704,7 @@ class TestAsyncForecastMethods:
                     "tcc": 0.3,
                 }
             )
-        forecast_coord.data = entries
+        forecast_coord.data = _whole_day(entries)
 
         result = await entity.async_forecast_daily()
         assert isinstance(result, list)
@@ -1905,7 +1935,7 @@ def _om_coordinator(days: list[dict]) -> MagicMock:
 
 def _om_day(offset: int, condition: str = "sunny", t_max: float = 22.0) -> dict:
     """Build a minimal Open-Meteo daily entry (as returned by fetch_open_meteo_daily)."""
-    d = date.today() + timedelta(days=offset)
+    d = datetime.now(timezone.utc).date() + timedelta(days=offset)
     dt_utc = datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
     return {
         "datetime": dt_utc.isoformat(),
@@ -1917,6 +1947,7 @@ def _om_day(offset: int, condition: str = "sunny", t_max: float = 22.0) -> dict:
     }
 
 
+@pytest.mark.usefixtures("midday")
 class TestBuildDailyForecastsWithOpenMeteo:
     """Verify the GeoSphere + Open-Meteo blending logic in _build_daily_forecasts."""
 
@@ -1952,15 +1983,14 @@ class TestBuildDailyForecastsWithOpenMeteo:
         ]
 
     def test_gs_complete_day_preferred_over_om(self, forecast_coord):
-        """A GeoSphere day with ≥17h local coverage wins over the OM entry for that date."""
+        """A GeoSphere day with all of its local hours wins over the OM entry for that date."""
         om = _om_coordinator([_om_day(1, condition="pouring")])
         entity = self._entity_with_om(forecast_coord, om)
-        # 24 entries → last local hour ≈ 24 → complete
-        forecast_coord.data = self._gs_day_entries(day_offset=1, count=24)
+        forecast_coord.data = _whole_day(self._gs_day_entries(day_offset=1, count=24))
 
         forecasts = entity._build_daily_forecasts()
 
-        tomorrow_key = (date.today() + timedelta(days=1)).isoformat()
+        tomorrow_key = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
         match = [f for f in forecasts if f["datetime"].startswith(tomorrow_key)]
         assert len(match) == 1
         # GeoSphere's condition (cloudy/sunny/etc) was used, not "pouring" from OM
@@ -1968,36 +1998,27 @@ class TestBuildDailyForecastsWithOpenMeteo:
 
     def test_incomplete_gs_day_falls_through_to_om(self, forecast_coord):
         """A day with GeoSphere coverage only until 11:00 UTC (local ≈12h) uses OM."""
-        # 12 entries: hours 0-11 UTC. lon=16.37 → local ≈ 12.09 < 17 → incomplete.
         forecast_coord.data = self._gs_day_entries(day_offset=1, count=12)
         om = _om_coordinator([_om_day(1, condition="pouring")])
         entity = self._entity_with_om(forecast_coord, om)
 
         forecasts = entity._build_daily_forecasts()
 
-        tomorrow_key = (date.today() + timedelta(days=1)).isoformat()
+        tomorrow_key = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
         match = [f for f in forecasts if f["datetime"].startswith(tomorrow_key)]
         assert len(match) == 1
         assert match[0]["condition"] == "pouring"
 
-    def test_incomplete_gs_day_kept_while_om_has_no_data(self, forecast_coord):
-        """Open-Meteo is configured but has not delivered yet: nothing can replace
-        an incomplete GeoSphere day, so it must not be dropped."""
+    def test_incomplete_gs_day_dropped_while_om_has_no_data(self, forecast_coord):
+        """Fällt Open-Meteo aus, erscheint ein angebrochener Tag trotzdem nicht (#156)."""
         forecast_coord.data = self._gs_day_entries(day_offset=1, count=12)
         om = _om_coordinator([])
         om.data = None
-        entity = self._entity_with_om(forecast_coord, om)
 
-        forecasts = entity._build_daily_forecasts()
-
-        tomorrow_key = (date.today() + timedelta(days=1)).isoformat()
-        match = [f for f in forecasts if f["datetime"].startswith(tomorrow_key)]
-        assert len(match) == 1
+        assert self._entity_with_om(forecast_coord, om)._build_daily_forecasts() == []
 
     def test_today_always_uses_gs_even_with_one_entry(self, forecast_coord):
         """Today's GeoSphere data is always preferred, regardless of coverage hour."""
-        # Single recent entry (30 min ago) — passes the recency filter and represents today.
-        # Local hour well below 17, but today is always kept from GS.
         base = datetime.now(timezone.utc) - timedelta(minutes=30)
         forecast_coord.data = [{
             "datetime": base.isoformat(),
@@ -2010,7 +2031,7 @@ class TestBuildDailyForecastsWithOpenMeteo:
 
         forecasts = entity._build_daily_forecasts()
 
-        today_key = date.today().isoformat()
+        today_key = datetime.now(timezone.utc).date().isoformat()
         match = [f for f in forecasts if f["datetime"].startswith(today_key)]
         assert len(match) == 1
         assert match[0]["condition"] != "pouring"
@@ -2067,7 +2088,7 @@ class TestBuildDailyForecastsWithOpenMeteo:
 
     def test_om_absent_returns_gs_days(self, forecast_coord):
         """When OM coordinator has no data, result is GS days only (no crash)."""
-        forecast_coord.data = self._gs_day_entries(day_offset=1, count=24)
+        forecast_coord.data = _whole_day(self._gs_day_entries(day_offset=1, count=24))
         om = _om_coordinator([])  # empty data
         entity = self._entity_with_om(forecast_coord, om)
 
@@ -2078,7 +2099,7 @@ class TestBuildDailyForecastsWithOpenMeteo:
     def test_tail_days_filled_by_om(self, forecast_coord):
         """Days beyond GeoSphere's ~3-day horizon come from Open-Meteo."""
         # GS covers only day+1 (complete)
-        forecast_coord.data = self._gs_day_entries(day_offset=1, count=24)
+        forecast_coord.data = _whole_day(self._gs_day_entries(day_offset=1, count=24))
         # OM covers days 1-10
         om = _om_coordinator([_om_day(i, condition="cloudy") for i in range(1, 11)])
         entity = self._entity_with_om(forecast_coord, om)
@@ -2086,12 +2107,12 @@ class TestBuildDailyForecastsWithOpenMeteo:
         forecasts = entity._build_daily_forecasts()
 
         # day+1: GeoSphere (not "cloudy" from OM)
-        day1 = (date.today() + timedelta(days=1)).isoformat()
+        day1 = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
         day1_entries = [f for f in forecasts if f["datetime"].startswith(day1)]
         assert day1_entries[0]["condition"] != "cloudy"
 
         # days 2+ should come from OM and be "cloudy"
-        day2 = (date.today() + timedelta(days=2)).isoformat()
+        day2 = (datetime.now(timezone.utc).date() + timedelta(days=2)).isoformat()
         day2_entries = [f for f in forecasts if f["datetime"].startswith(day2)]
         assert len(day2_entries) == 1
         assert day2_entries[0]["condition"] == "cloudy"
@@ -2651,3 +2672,110 @@ class TestStaleCoordinatorData:
         assert ent._forecast_raw == []
         assert await ent.async_forecast_hourly() is None
         assert await ent.async_forecast_daily() is None
+
+
+# ---------------------------------------------------------------------------
+# Tagesvorhersage nach Ortszeit (#156)
+# ---------------------------------------------------------------------------
+
+class TestLocalDailyForecast:
+    """Mischung mit Open-Meteo zu festen Uhrzeiten; Tageswerte: test_daily_forecast.py."""
+
+    @pytest.fixture
+    def at(self, monkeypatch):
+        def _set(text):
+            moment = datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+
+            class _Clock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return moment
+
+            monkeypatch.setattr(weather_module, "datetime", _Clock)
+            return moment
+
+        return _set
+
+    @staticmethod
+    def _run(first, count=60):
+        start = datetime.fromisoformat(first).replace(tzinfo=timezone.utc)
+        return [
+            {"datetime": (start + timedelta(hours=i)).isoformat(), "t2m": 20.0, "tcc": 0.0}
+            for i in range(count)
+        ]
+
+    @staticmethod
+    def _om(first, count=16, missing=()):
+        start = datetime.fromisoformat(first).date()
+        return _om_coordinator([
+            {"datetime": f"{start + timedelta(days=i)}T00:00:00+00:00", "condition": "fog"}
+            for i in range(count) if i not in missing
+        ])
+
+    @staticmethod
+    def _forecast(coord, om=None):
+        return GeoSphereWeatherEntity(
+            current_coordinator=None, forecast_coordinator=coord, entry_id="e",
+            model="nwp-v2-1h-1km", location_name="Test", lon=16.37, open_meteo_coordinator=om,
+        )._build_daily_forecasts()
+
+    @pytest.mark.parametrize(("now", "run", "today", "own_days"), [
+        ("2026-07-14T21:30", "2026-07-13T22:00", "2026-07-14", 2),  # 23:30 Uhr
+        ("2026-07-14T22:30", "2026-07-14T18:00", "2026-07-15", 2),  # 0:30 Uhr
+        ("2026-07-15T10:00", "2026-07-15T06:00", "2026-07-15", 2),
+        ("2026-07-15T16:00", "2026-07-15T12:00", "2026-07-15", 3),
+        ("2027-01-14T23:30", "2027-01-14T18:00", "2027-01-15", 2),  # 0:30 Uhr Winterzeit
+        ("2027-03-27T12:00", "2027-03-27T09:00", "2027-03-27", 2),  # vor der Zeitumstellung
+    ])
+    def test_transition_without_gap_or_duplicate(
+        self, forecast_coord, at, now, run, today, own_days
+    ):
+        at(now)
+        forecast_coord.data = self._run(run)
+        result = self._forecast(forecast_coord, self._om(today))
+        first = datetime.fromisoformat(today)
+        assert [f["datetime"] for f in result] == [
+            f"{(first + timedelta(days=i)).date()}T00:00:00+00:00" for i in range(len(result))
+        ]
+        assert len(result) > own_days
+        assert [f["condition"] == "fog" for f in result] == [
+            i >= own_days for i in range(len(result))
+        ]
+        # Ohne Open-Meteo dieselben eigenen Tage, kein angebrochener dahinter
+        assert self._forecast(forecast_coord) == result[:own_days]
+
+    def test_day_with_a_gap_comes_from_open_meteo(self, forecast_coord, at):
+        at("2026-07-15T10:00")
+        entries = self._run("2026-07-15T06:00")
+        gap = datetime(2026, 7, 16, 12, tzinfo=timezone.utc).isoformat()
+        forecast_coord.data = [e for e in entries if e["datetime"] != gap]
+        result = self._forecast(forecast_coord, self._om("2026-07-15"))
+        assert [f["condition"] == "fog" for f in result[:3]] == [False, True, True]
+        assert [f["datetime"][8:10] for f in result[:3]] == ["15", "16", "17"]
+        assert len(self._forecast(forecast_coord)) == 1
+
+    @pytest.mark.parametrize("stamp", ["kaputt", None])
+    def test_broken_open_meteo_day_is_skipped(self, forecast_coord, at, stamp):
+        at("2026-07-15T10:00")
+        forecast_coord.data = self._run("2026-07-15T06:00")
+        om = self._om("2026-07-15")
+        om.data.insert(0, {"datetime": stamp, "condition": "pouring"})
+        assert self._forecast(forecast_coord, om) == self._forecast(
+            forecast_coord, self._om("2026-07-15")
+        )
+
+    def test_gap_without_open_meteo_ends_the_forecast(self, forecast_coord, at):
+        """Übermorgen ist vollständig, darf aber nicht direkt auf heute folgen."""
+        at("2026-07-15T16:00")
+        entries = self._run("2026-07-15T12:00")
+        forecast_coord.data = entries
+        assert len(self._forecast(forecast_coord)) == 3
+        gap = datetime(2026, 7, 16, 12, tzinfo=timezone.utc).isoformat()
+        forecast_coord.data = [e for e in entries if e["datetime"] != gap]
+        assert [f["datetime"][:10] for f in self._forecast(forecast_coord)] == ["2026-07-15"]
+
+    def test_missing_day_ends_the_forecast(self, forecast_coord, at):
+        at("2026-07-15T10:00")
+        forecast_coord.data = self._run("2026-07-15T06:00")
+        result = self._forecast(forecast_coord, self._om("2026-07-15", missing=[2]))
+        assert [f["datetime"][:10] for f in result] == ["2026-07-15", "2026-07-16"]

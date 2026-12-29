@@ -833,11 +833,15 @@ class GeoSphereApi:
         lat: float,
         lon: float,
         model: str,
+        start: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """
         Vorhersagedaten für einen Koordinatenpunkt abrufen.
         Gibt eine Liste von stündlichen Vorhersage-Dicts zurück.
         Nicht verfügbare Parameter werden automatisch aus der Anfrage entfernt.
+
+        Ohne start beginnt die Antwort mit der laufenden Stunde, sonst bei start,
+        frühestens aber mit dem Beginn des neuesten Modelllaufs (#156).
         """
         if "ensemble" in model:
             params = ENSEMBLE_PARAMS
@@ -845,11 +849,14 @@ class GeoSphereApi:
             params = NWP_PARAMS
         else:
             params = NOWCAST_PARAMS
+        start_query = (
+            f"&start={start.astimezone(timezone.utc):%Y-%m-%dT%H:%M}" if start else ""
+        )
 
         for _attempt in range(2):
             url = (
                 f"{API_BASE}/timeseries/forecast/{model}"
-                f"?parameters={params}&lat_lon={lat},{lon}&output_format=geojson"
+                f"?parameters={params}&lat_lon={lat},{lon}&output_format=geojson{start_query}"
             )
             try:
                 async with self._session.get(url, timeout=TIMEOUT) as resp:

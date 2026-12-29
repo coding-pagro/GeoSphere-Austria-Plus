@@ -60,6 +60,7 @@ if "homeassistant.helpers.update_coordinator" not in sys.modules:
         "homeassistant.helpers.event": MagicMock(),
         "homeassistant.helpers.issue_registry": MagicMock(),
         "homeassistant.helpers.selector": MagicMock(),
+        "homeassistant.helpers.storage": MagicMock(),
         "homeassistant.helpers.update_coordinator": _coordinator_mod,
         "homeassistant.util": MagicMock(),
         "homeassistant.util.dt": MagicMock(),
@@ -186,6 +187,27 @@ async def check_rain_nowcast(api, lat, lon):
         ok(f"12 steps up to {steps[-1].timestamp:%H:%M} UTC, {rain_outlook(steps, now)}")
 
 
+async def check_forecast_from_midnight(api, lat, lon, model, forecasts):
+    """The daily forecast needs the hours since local midnight (#156)."""
+    from datetime import datetime, timezone
+
+    from custom_components.geosphere_austria_plus.daily_forecast import summarize_days
+    from custom_components.geosphere_austria_plus.daily_window import day_start, local_day
+
+    now = datetime.now(timezone.utc)
+    start = day_start(local_day(now))
+    hours = await api.get_forecast(lat, lon, model, start)
+    first = datetime.fromisoformat(hours[0]["datetime"]) if hours else None
+    if first is None or first < start:
+        fail(f"start={start:%Y-%m-%dT%H:%M} not respected, first hour: {first}")
+    elif first > datetime.fromisoformat(forecasts[0]["datetime"]):
+        fail(f"start={start:%Y-%m-%dT%H:%M} returns fewer hours than without, first hour: {first}")
+    else:
+        days = summarize_days(hours, now, lon, symbols="nwp" in model)
+        ok(f"since local midnight: {len(hours)} timesteps, first: {first:%Y-%m-%dT%H:%M}, days: "
+           + ", ".join(f"{d.day} {d.condition} {d.temperature_max}°C" for d in days))
+
+
 async def run_tests():
     from custom_components.geosphere_austria_plus.api import GeoSphereApi
 
@@ -222,6 +244,8 @@ async def run_tests():
                     first = forecasts[0]
                     rain = first.get("rain_acc", 0.0)
                     ok(f"{len(forecasts)} timesteps, first: {first.get('datetime')}  t2m={first.get('t2m')}  rain_acc={rain}")
+                if "nowcast" not in model:
+                    await check_forecast_from_midnight(api, lat, lon, model, forecasts)
             except Exception as e:
                 fail(f"get_forecast: {e}")
 
