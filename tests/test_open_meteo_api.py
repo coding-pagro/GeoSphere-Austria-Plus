@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import aiohttp
 
 from custom_components.geosphere_austria_plus import open_meteo_api
+from custom_components.geosphere_austria_plus.daily_forecast import summarize_days
 from custom_components.geosphere_austria_plus.daily_window import local_day
 from custom_components.geosphere_austria_plus.open_meteo_api import fetch_open_meteo_daily
 from custom_components.geosphere_austria_plus.const import (
@@ -93,13 +94,14 @@ class TestRequestParameters:
         assert params["precipitation_unit"] == "mm"
         assert params["wind_speed_unit"] == "ms"
 
-    async def test_hourly_cloud_cover_requested(self):
+    async def test_values_for_the_day_condition_requested(self):
         session = _make_session(_make_daily_response([], weather_code=[]))
 
         await fetch_open_meteo_daily(session, 48.21, 16.37)
 
         params = session.get.call_args.kwargs["params"]
-        assert params["hourly"] == "cloud_cover"
+        assert params["hourly"] == "cloud_cover,weather_code"
+        assert "snowfall_sum" in params["daily"].split(",")
 
     async def test_lat_lon_passed(self):
         session = _make_session(_make_daily_response([], weather_code=[]))
@@ -170,7 +172,7 @@ class TestJsonParsing:
         result = await fetch_open_meteo_daily(session, 48.21, 16.37)
         entry = result[0]
 
-        assert entry["condition"] == "partlycloudy"
+        assert entry["condition"] == "rainy"  # 1,5 mm
         assert entry["native_temperature"] == 22.0
         assert entry["native_templow"] == 12.0
         assert entry["native_apparent_temperature"] == 21.0
@@ -337,6 +339,109 @@ class TestWmoMapping:
         result = await fetch_open_meteo_daily(session, 48.21, 16.37)
 
         assert result[0]["condition"] == "partlycloudy"
+
+
+# ---------------------------------------------------------------------------
+# Tagessymbol nach derselben Regel wie bei den GeoSphere-Tagen
+# ---------------------------------------------------------------------------
+
+class TestDayCondition:
+    """lon 16.37, Versatz 1 h: Das Tagesfenster sind die Stunden 6–20 der Antwort."""
+
+    @staticmethod
+    async def _condition(codes: dict[int, int], *, cloud: float = 10, **daily) -> str:
+        """codes: WMO-Code je Stunde, sonst 0. daily: Tageswerte."""
+        day = _today_plus(1)
+        hourly_codes = [codes.get(hour, 0) for hour in range(24)]
+        values = {"weather_code": max(hourly_codes), "precipitation_sum": 0.0, **daily}
+        response = _make_daily_response([day], **{key: [v] for key, v in values.items()})
+        response["hourly"] = _hourly_for(day, [cloud] * 24)
+        response["hourly"]["weather_code"] = hourly_codes
+        [entry] = await fetch_open_meteo_daily(_make_session(response), 48.21, 16.37)
+        return entry["condition"]
+
+    async def test_a_little_rain_at_night_does_not_make_a_rainy_day(self):
+        """St. Pölten, 1.1.2027: 0,2 mm um 22 und 23 Uhr, tagsüber Sonne."""
+        assert await self._condition({22: 51, 23: 51}, precipitation_sum=0.2) == "sunny"
+
+    @pytest.mark.parametrize(("hour", "expected"), [
+        (5, "sunny"), (6, "rainy"), (20, "rainy"), (21, "sunny"),
+    ])
+    async def test_drizzle_counts_during_the_day(self, hour, expected):
+        assert await self._condition({hour: 51}, precipitation_sum=0.2) == expected
+
+    async def test_a_wet_night_makes_a_rainy_day(self):
+        assert await self._condition({2: 61}, precipitation_sum=1.0) == "rainy"
+
+    async def test_thunderstorm_counts_at_night(self):
+        assert await self._condition({2: 95}, precipitation_sum=0.2) == "lightning-rainy"
+
+    @pytest.mark.parametrize(("total", "snowfall_cm", "expected"), [
+        (4.0, 2.8, "snowy"),         # 0,7 cm Schnee sind 1 mm Wasser
+        (18.2, 5.39, "snowy-rainy"),  # 7,7 mm Schnee, 10,5 mm Regen
+        (11.7, 0.0, "pouring"),
+        (5.6, 0.14, "rainy"),        # 0,2 mm Schnee fallen nicht ins Gewicht
+        (1.2, 0.28, "snowy-rainy"),  # genau ein Drittel Schnee
+        (1.0, 0.77, "snowy"),        # gerundet mehr Schnee als Summe
+        (1.2, None, "rainy"),
+    ])
+    async def test_total_splits_into_rain_and_snow(self, total, snowfall_cm, expected):
+        condition = await self._condition(
+            {12: 61}, precipitation_sum=total, snowfall_sum=snowfall_cm
+        )
+        assert condition == expected
+
+    @pytest.mark.parametrize(("cloud", "expected"), [
+        (50, "sunny"), (51, "partlycloudy"), (87, "partlycloudy"), (88, "cloudy"),
+    ])
+    async def test_dry_day_follows_the_daytime_cloud_cover(self, cloud, expected):
+        """Ein paar trübe oder neblige Stunden bestimmen das Symbol nicht."""
+        assert await self._condition({7: 45, 8: 3}, cloud=cloud) == expected
+
+    @pytest.mark.parametrize(("cloud", "expected"), [(10, "windy"), (95, "windy-variant")])
+    async def test_strong_wind_on_a_dry_day(self, cloud, expected):
+        assert await self._condition({}, cloud=cloud, wind_speed_10m_max=10.1) == expected
+
+    @pytest.mark.parametrize("hours", [
+        [None] * 24,
+        [0, 0] + [None] * 22,  # nur Nachtstunden
+    ])
+    async def test_daily_code_without_daytime_codes(self, hours):
+        assert await self._partial(hours, daily_code=61) == "rainy"
+
+    async def test_thunderstorm_in_a_missing_hour(self):
+        """Der Tagescode kennt das Gewitter, auch wenn seine Stunde fehlt."""
+        assert await self._partial([0] * 23 + [None], daily_code=95) == "lightning-rainy"
+
+    @staticmethod
+    async def _partial(hours: list, *, daily_code: int) -> str:
+        day = _today_plus(1)
+        response = _make_daily_response(
+            [day], weather_code=[daily_code], precipitation_sum=[0.4], cloud_cover_mean=[40]
+        )
+        response["hourly"] = _hourly_for(day, [40] * 24)
+        response["hourly"]["weather_code"] = hours
+        [entry] = await fetch_open_meteo_daily(_make_session(response), 48.21, 16.37)
+        return entry["condition"]
+
+    async def test_same_day_as_geosphere_gives_the_same_condition(self):
+        """Gleiche Stunden, einmal als sy und einmal als WMO-Code."""
+        day = date(2027, 1, 15)
+        start = datetime(2027, 1, 14, 23, tzinfo=timezone.utc)
+        for hour in range(24):
+            entries = [
+                {
+                    "datetime": (start + timedelta(hours=h)).isoformat(),
+                    "tcc": 0.6, "rain_acc": 0.3 if h == hour else 0.0, "snow_acc": 0.0,
+                    "sy": 8 if h == hour else 3, "u10m": 1.0, "v10m": 0.0,
+                }
+                for h in range(24)
+            ]
+            [summary] = [
+                s for s in summarize_days(entries, start, 16.37, symbols=True) if s.day == day
+            ]
+            condition = await self._condition({hour: 51}, cloud=60, precipitation_sum=0.3)
+            assert condition == summary.condition, hour
 
 
 # ---------------------------------------------------------------------------
