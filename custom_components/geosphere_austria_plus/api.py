@@ -5,7 +5,7 @@ import logging
 import math
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Final, NotRequired, TypedDict
 from urllib.parse import quote
 
 import aiohttp
@@ -105,19 +105,25 @@ def _warning_time(value: Any) -> int | None:
     return moment
 
 
+# Platzhalter: GeoSphere meldet eine Warnung, aber Plus kennt ihre Stufe nicht.
+UNREADABLE_WARNING: Final[dict[str, Any]] = {"level": None, "begin": None, "end": None}
+
+
 def _parse_warning(item: Any) -> dict[str, Any]:
     """Warnung normalisieren; wirft, wenn Stufe oder Zeiten nicht lesbar sind."""
     # Die Felder stehen unter properties. Die API-Beschreibung nennt sie direkt in
     # der Warnung, deshalb gilt auch diese Form.
     w = item.get("properties", item)
-    level = int(w["warnstufeid"])
-    if level < 1:
+    raw_level = w["warnstufeid"]
+    level = int(raw_level)
+    if isinstance(raw_level, bool) or level < 1 or level != float(raw_level):
         # Stufe 0 hieße bei den Sensoren „Keine Warnung“.
-        raise ValueError(f"unbekannte Warnstufe {level}")
+        raise ValueError(f"unbekannte Warnstufe {raw_level}")
+    type_id = w.get("warntypid")
     raw = w.get("rawinfo") or {}
     return {
         "id": w.get("warnid"),
-        "type_id": w.get("warntypid"),
+        "type_id": type_id if isinstance(type_id, int) else str(type_id),
         "level": level,
         "begin": _warning_time(raw.get("start")),
         "end": _warning_time(raw.get("end")),
@@ -157,10 +163,6 @@ class GeoSphereApiError(Exception):
 
 class GeoSphereOutOfDomainError(GeoSphereApiError):
     """Der angefragte Punkt liegt außerhalb des Datensatzes."""
-
-
-class GeoSphereUnreadableWarningError(GeoSphereApiError):
-    """GeoSphere meldet Warnungen, aber keine davon ist lesbar."""
 
 
 def _check_inca_bounds(detail: Any) -> None:
@@ -1051,16 +1053,13 @@ class GeoSphereApi:
                 result.append(_parse_warning(item))
             except RESPONSE_ERRORS as err:
                 unreadable = describe_error(err)
+                result.append(dict(UNREADABLE_WARNING))
         if unreadable is None:
             self._unreadable_logged = False
-        elif not result:
-            raise GeoSphereUnreadableWarningError(
-                f"Fehler beim Abrufen der Warnungen: nicht lesbar: {unreadable}"
-            )
         else:
             log = _LOGGER.debug if self._unreadable_logged else _LOGGER.warning
             self._unreadable_logged = True
-            log("Einzelne Wetterwarnungen sind nicht lesbar und fehlen: %s", unreadable)
+            log("Eine Wetterwarnung von GeoSphere ist nicht lesbar: %s", unreadable)
         return result
 
     # ------------------------------------------------------------------

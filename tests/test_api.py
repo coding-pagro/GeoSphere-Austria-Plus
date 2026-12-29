@@ -1342,10 +1342,6 @@ class TestMalformedAnswer:
         *((method, payload) for method in CALLS for payload in (None, ["x"], "Wartung")),
         ("get_stations", {"stations": [{"name": "ohne id"}]}),
         ("get_forecast", {"features": [{"properties": {"parameters": []}}], "timestamps": ["x"]}),
-        ("get_warnings", {"properties": {"warnings": [{"warnstufeid": "gelb"}]}}),
-        ("get_warnings", {"properties": {"warnings": [{"warnstufeid": float("inf")}]}}),
-        ("get_warnings", {"properties": {"warnings": [{"rawinfo": {"end": 1000000000000}}]}}),
-        ("get_warnings", {"properties": {"warnings": [{"rawinfo": {"start": 10**30}}]}}),
         # Ohne Warnungen liefert die API immer eine leere Liste (29.12.2026, 13 Orte).
         *(("get_warnings", payload) for payload in (
             {}, {"properties": None}, {"properties": {}}, {"properties": {"warnings": None}},
