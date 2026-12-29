@@ -563,7 +563,7 @@ automation:
 | Wetter-Entität fehlt | 0 Modelle in Konfiguration ausgewählt | In Optionen mindestens ein Forecast-Modell wählen |
 | Nowcast-Entität zeigt bei trockenem Wetter *„Unbekannt“* | Die Bewölkung ist nicht bekannt, der Nowcast liefert sie nicht | In Optionen zusätzlich NWP oder Ensemble wählen ([Details](#nowcast-braucht-nwp-oder-ensemble-für-die-bewölkung)) |
 | TAWES-Sensoren fehlen | Keine TAWES-Station konfiguriert | In Optionen Station auswählen |
-| Forecast hat keine Daten | API-Modell antwortet zu langsam beim ersten Setup | Integration neu laden — `ConfigEntryNotReady` triggert automatischen Retry |
+| Wetter-Entität ist nach dem Start "Nicht verfügbar", die übrigen Sensoren haben Werte | Ihr Vorhersagemodell ist gerade nicht erreichbar oder antwortet langsam | Kein Eingriff nötig: Der nächste Versuch folgt automatisch (nach 1 bis 30 min). Das Log nennt das Modell |
 | "Pressure (Reduced)" / "Global Radiation" / "Snow Height" / "Sunshine Duration" fehlen | Standardmäßig deaktiviert seit v2.10 | Im Entity-Register aktivieren (Einstellungen → Geräte & Dienste → Entität → Aktivieren) |
 | "Globalstrahlung (Standort)" fehlt | Standardmäßig deaktiviert | Im Entity-Register aktivieren (wie oben) |
 | Istwerte am Standort sind "Nicht verfügbar", die Analysezeit zeigt noch einen Wert | Die letzte INCA-Analyse ist älter als 3 Stunden, GeoSphere liefert gerade keine Analyse (auch wenn die letzte noch jung ist) oder die API ist länger nicht erreichbar | Kein Eingriff nötig, die Werte kommen mit der nächsten Analyse zurück. Die Ursache steht im Log |

@@ -8,6 +8,7 @@ import aiohttp
 import pytest
 
 from homeassistant.core import CoreState
+from homeassistant.exceptions import ConfigEntryNotReady
 
 import custom_components.geosphere_austria_plus as integration
 from custom_components.geosphere_austria_plus import coordinator as c
@@ -136,7 +137,7 @@ def _track(created):
     ([], asyncio.CancelledError()),
 ])
 async def test_failed_setup_leaves_nothing_behind(models, error):
-    """Ohne Fehler der Plattformen scheitert die Vorhersage (ConfigEntryNotReady)."""
+    """Ohne Fehler der Plattformen antwortet keine Quelle (ConfigEntryNotReady)."""
     hass, entry, created = _hass(), _entry(models), []
     timers = _Timers(hass)
     listeners_at_failure = []
@@ -150,12 +151,12 @@ async def test_failed_setup_leaves_nothing_behind(models, error):
         with pytest.raises(BaseException) as exc:
             await integration.async_setup_entry(hass, entry)
     if error is None:
-        assert str(exc.value) == "first refresh"
+        assert isinstance(exc.value, ConfigEntryNotReady)
     else:
         assert exc.value is error
         assert len(listeners_at_failure) == 1
 
-    assert len(created) == (3 if error is None else 4)
+    assert len(created) == (5 if error is None else 4)
     assert timers.delays == [1] * len(created)
     assert timers.pending == {}
     assert not hass.data.get(DOMAIN)
@@ -328,3 +329,104 @@ async def test_running_retry_is_cancelled():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert timers.pending == {}
+
+
+async def test_without_models_an_outage_does_not_abort_setup():
+    hass = _hass()
+    with patch.object(integration, "er") as er:
+        er.async_entries_for_config_entry.return_value = []
+        assert await integration.async_setup_entry(hass, _entry([])) is True
+
+
+class _SlowModel:
+    """Vorhersage, die erst nach `release` antwortet; die Einrichtung wartet kaum."""
+
+    def __init__(self):
+        self.started, self.release = asyncio.Event(), asyncio.Event()
+        self.hours = [{"datetime": "2026-12-29T12:00:00+00:00"}]
+
+    async def get_forecast(self, *_args):
+        self.started.set()
+        await self.release.wait()
+        return self.hours
+
+
+@pytest.fixture
+def slow():
+    with patch.object(c, "FORECAST_SETUP_WAIT", 0.01):
+        yield _SlowModel()
+
+
+async def test_slow_model_does_not_hold_up_the_setup(slow):
+    """Die Antwort nach Ablauf der Wartezeit wird trotzdem übernommen (#167)."""
+    hass = _hass()
+    timers = _Timers(hass)
+    forecast = c.GeoSphereForecastCoordinator(hass, 48.2, 16.4, "nowcast-v1-15min-1km")
+    forecast._api = slow
+    await forecast.async_first_refresh()
+    assert slow.started.is_set()
+    assert forecast.last_update_success is False
+    assert forecast.data is None
+
+    updated = MagicMock()
+    forecast.async_add_listener(updated)
+    task = forecast._pending_retry_task
+    slow.release.set()
+    await task
+    assert forecast.last_update_success is True
+    assert forecast.data == slow.hours
+    updated.assert_called_once_with()
+    assert timers.pending == {}
+
+
+async def test_fast_model_is_ready_after_the_first_refresh(slow):
+    forecast = c.GeoSphereForecastCoordinator(_hass(), 48.2, 16.4, "nowcast-v1-15min-1km")
+    forecast._api = slow
+    slow.release.set()
+    await forecast.async_first_refresh()
+    assert forecast.last_update_success is True
+    assert forecast.data == slow.hours
+
+
+async def test_failed_model_retries_after_a_minute():
+    hass = _hass()
+    timers = _Timers(hass)
+    forecast = c.GeoSphereForecastCoordinator(hass, 48.2, 16.4, MODEL)
+    await forecast.async_first_refresh()
+    assert forecast.last_update_success is False
+    assert timers.delays == [1]
+    assert len(timers.pending) == 1
+
+
+async def test_unload_cancels_a_first_fetch_that_is_still_running(slow):
+    hass = _hass()
+    timers = _Timers(hass)
+    forecast = c.GeoSphereForecastCoordinator(hass, 48.2, 16.4, MODEL)
+    forecast._api = slow
+    await forecast.async_first_refresh()
+    task = forecast._pending_retry_task
+    hass.data = {DOMAIN: {"id": {DATA_FORECASTS: {MODEL: forecast}}}}
+    await integration.async_unload_entry(hass, _entry([MODEL]))
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert forecast.data is None
+    assert timers.delays == []
+
+
+async def test_cancelled_setup_cancels_the_first_fetch():
+    """Bricht Home Assistant die Einrichtung ab, läuft kein Abruf weiter."""
+    hass, created, slow = _hass(), [], _SlowModel()
+    with (
+        _track(created),
+        patch.object(integration, "er"),
+        patch.object(c.GeoSphereApi, "get_forecast", slow.get_forecast),
+    ):
+        setup = asyncio.create_task(integration.async_setup_entry(hass, _entry([MODEL])))
+        await slow.started.wait()
+        task = created[-1]._pending_retry_task
+        setup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await setup
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert created[-1].shut_down

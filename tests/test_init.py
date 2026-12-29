@@ -62,15 +62,11 @@ def _make_hass():
 def _make_coordinator_mock(raises=False):
     """Erstellt einen Mock-Coordinator; optional mit fehlgeschlagenem ersten Abruf.
 
-    Vorhersage-Coordinatoren nutzen async_config_entry_first_refresh (wirft
-    ConfigEntryNotReady), optionale Quellen async_refresh (wirft nicht, setzt
-    last_update_success auf False).
+    Vorhersage-Coordinatoren nutzen async_first_refresh, die übrigen async_refresh.
+    Beide werfen nicht, sondern setzen last_update_success auf False.
     """
     mock = MagicMock()
-    if raises:
-        mock.async_config_entry_first_refresh = AsyncMock(side_effect=Exception("API down"))
-    else:
-        mock.async_config_entry_first_refresh = AsyncMock()
+    mock.async_first_refresh = AsyncMock()
     mock.async_refresh = AsyncMock()
     mock.async_shutdown = AsyncMock()
     mock.last_update_success = not raises
@@ -960,7 +956,6 @@ class TestFirstRefreshFailure:
             failing, _ = await self._setup(hass, entry, failing_class=class_name)
 
         failing.async_refresh.assert_awaited_once()
-        failing.async_config_entry_first_refresh.assert_not_awaited()
         assert hass.data[DOMAIN][entry.entry_id][data_key] is failing
         assert "nicht verfügbar" in caplog.text
 
@@ -1032,47 +1027,57 @@ class TestFirstRefreshFailure:
         fetch.assert_awaited_once()
         assert hass.data[DOMAIN][entry.entry_id][DATA_OPEN_METEO_DAILY].data == days
 
-    async def test_failed_forecast_refresh_still_aborts_setup(self):
-        """Vorhersagen sind Kernfunktion: Home Assistant wiederholt die Einrichtung."""
-        entry = _make_entry(data=_BASE_DATA)
-        hass = _make_hass()
-
-        with (
-            patch(
-                f"{_PATCH_BASE}.GeoSphereForecastCoordinator",
-                return_value=_make_coordinator_mock(raises=True),
-            ),
-            patch(f"{_PATCH_BASE}.er"),
-            pytest.raises(Exception, match="API down"),
-        ):
-            from custom_components.geosphere_austria_plus import async_setup_entry
-            await async_setup_entry(hass, entry)
-
-    async def test_failed_forecast_setup_does_not_leak_reset_timer(self):
-        """Scheitert der Forecast-Erstabruf, darf kein Rücksetz-Timer gestartet werden."""
+    async def _setup_with_failing(self, hass, **failing):
+        """Eintrag mit Station einrichten; failing nennt die gescheiterten Quellen."""
+        classes = {
+            "GeoSphereCurrentCoordinator": "current",
+            "GeoSpherePrecipitationTodayCoordinator": "precipitation",
+            "GeoSphereForecastCoordinator": "forecast",
+        }
+        mocks = {
+            key: _make_coordinator_mock(raises=failing.get(key, False))
+            for key in classes.values()
+        }
         entry = _make_entry(data={
             **_BASE_DATA,
             CONF_STATION_ID: "11035",
             CONF_ENABLE_WARNINGS: False,
             CONF_ENABLE_AIR_QUALITY: False,
         })
-        hass = _make_hass()
-        precip_mock = _make_coordinator_mock()
-
-        with (
-            patch(f"{_PATCH_BASE}.GeoSphereCurrentCoordinator", return_value=_make_coordinator_mock()),
-            patch(f"{_PATCH_BASE}.GeoSpherePrecipitationTodayCoordinator", return_value=precip_mock),
-            patch(
-                f"{_PATCH_BASE}.GeoSphereForecastCoordinator",
-                return_value=_make_coordinator_mock(raises=True),
-            ),
-            patch(f"{_PATCH_BASE}.er"),
-            pytest.raises(Exception, match="API down"),
-        ):
+        with ExitStack() as stack:
+            for name, key in classes.items():
+                stack.enter_context(patch(f"{_PATCH_BASE}.{name}", return_value=mocks[key]))
+            mock_er = stack.enter_context(patch(f"{_PATCH_BASE}.er"))
+            mock_er.async_entries_for_config_entry.return_value = []
             from custom_components.geosphere_austria_plus import async_setup_entry
-            await async_setup_entry(hass, entry)
+            try:
+                assert await async_setup_entry(hass, entry) is True
+            finally:
+                self.mocks = mocks
+        return hass.data[DOMAIN][entry.entry_id]
 
-        precip_mock.start_reset_listener.assert_not_called()
+    async def test_failed_forecast_does_not_abort_setup(self, caplog):
+        """Station und Warnungen laufen auch ohne das Vorhersagemodell (#167)."""
+        with caplog.at_level(logging.WARNING):
+            coordinators = await self._setup_with_failing(_make_hass(), forecast=True)
+
+        self.mocks["forecast"].async_first_refresh.assert_awaited_once_with()
+        assert coordinators["forecasts"] == {DEFAULT_FORECAST_MODEL: self.mocks["forecast"]}
+        warnings = [m for m in caplog.messages if "nicht verfügbar" in m]
+        assert len(warnings) == 1
+        assert warnings[0].startswith(f"Vorhersage {DEFAULT_FORECAST_MODEL} beim Start")
+
+    async def test_working_forecast_is_enough(self):
+        await self._setup_with_failing(_make_hass(), current=True, precipitation=True)
+
+    async def test_setup_is_retried_when_no_source_answers(self):
+        hass = _make_hass()
+        with pytest.raises(ConfigEntryNotReady) as exc:
+            await self._setup_with_failing(hass, current=True, precipitation=True, forecast=True)
+
+        assert exc.value.translation_key == "no_source_available"
+        self.mocks["precipitation"].start_reset_listener.assert_not_called()
+        hass.config_entries.async_forward_entry_setups.assert_not_awaited()
 
     async def test_successful_setup_starts_reset_timer_and_registers_unload(self):
         entry = _make_entry(data={
@@ -1465,7 +1470,7 @@ class TestForecastHistory:
         await self._setup(["nowcast-v1-15min-1km"])
         assert self.KEY not in Store.files
 
-    @pytest.mark.parametrize("error", [ConfigEntryNotReady("API"), asyncio.CancelledError()])
+    @pytest.mark.parametrize("error", [RuntimeError("Plattform"), asyncio.CancelledError()])
     async def test_failed_setup_waits_for_a_running_write(self, error):
         """Sonst schriebe das alte Setup in die Datei des nächsten oder nach dem Entfernen."""
         release, started, order = asyncio.Event(), asyncio.Event(), []
@@ -1482,11 +1487,15 @@ class TestForecastHistory:
                 merge = asyncio.create_task(history.async_merge("nwp-v2-1h-1km", hours, midnight))
                 await started.wait()
                 merge.cancel()
-                raise error
 
             mock = _make_coordinator_mock()
-            mock.async_config_entry_first_refresh = _refresh
+            mock.async_first_refresh = _refresh
             return mock
+
+        data = {**_BASE_DATA, CONF_ENABLE_WARNINGS: False, CONF_ENABLE_AIR_QUALITY: False}
+        hass = _make_hass()
+        hass.config_entries.async_forward_entry_setups.side_effect = error
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
 
         with (
             patch.object(Store, "async_save", _save),
@@ -1494,7 +1503,7 @@ class TestForecastHistory:
         ):
             from custom_components.geosphere_austria_plus import async_setup_entry
 
-            setup = asyncio.create_task(async_setup_entry(_make_hass(), _make_entry(data=_BASE_DATA)))
+            setup = asyncio.create_task(async_setup_entry(hass, _make_entry(data=data)))
             await started.wait()
             for _ in range(5):
                 await asyncio.sleep(0)

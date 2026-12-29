@@ -39,6 +39,7 @@ from .const import (
     AIR_QUALITY_MAX_CACHE_AGE,
     CURRENT_MAX_CACHE_AGE,
     FORECAST_MAX_CACHE_AGE,
+    FORECAST_SETUP_WAIT,
     NOWCAST_MAX_CACHE_AGE,
     NOWCAST_UPDATE_INTERVAL,
     OPEN_METEO_MAX_CACHE_AGE,
@@ -1059,6 +1060,22 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
     def station_forecast(self, value: list[dict[str, Any]] | None) -> None:
         self._station_forecast = value
         self._station_forecast_time = None if value is None else _monotonic()
+
+    async def async_first_refresh(self) -> None:
+        """Erster Abruf bei der Einrichtung; wartet höchstens FORECAST_SETUP_WAIT (#167).
+
+        Antwortet das Modell nicht rechtzeitig, läuft der Abruf im Hintergrund
+        weiter, und die Entität ist bis dahin nicht verfügbar. stop_retries bricht
+        ihn ab wie einen Retry.
+        """
+        task = self.hass.async_create_background_task(
+            self.async_refresh(), name=f"{DOMAIN} Erster Abruf {self.model}"
+        )
+        self._pending_retry_task = task
+        _, pending = await asyncio.wait({task}, timeout=FORECAST_SETUP_WAIT)
+        if pending:
+            # Home Assistant beginnt mit True, auch ohne Daten.
+            self.last_update_success = False
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         """Abrufe nacheinander ausführen.

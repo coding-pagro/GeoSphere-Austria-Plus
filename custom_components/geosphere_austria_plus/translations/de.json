@@ -170,6 +170,9 @@
     }
   },
   "exceptions": {
+    "no_source_available": {
+      "message": "Derzeit ist keine GeoSphere-Quelle erreichbar"
+    },
     "tawes_api_error": {
       "message": "GeoSphere-TAWES-Stations-API-Fehler: {error}"
     },

@@ -170,6 +170,9 @@
     }
   },
   "exceptions": {
+    "no_source_available": {
+      "message": "No GeoSphere source is reachable at the moment"
+    },
     "tawes_api_error": {
       "message": "GeoSphere TAWES station API error: {error}"
     },

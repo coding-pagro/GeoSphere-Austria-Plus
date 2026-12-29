@@ -9,6 +9,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -140,6 +141,11 @@ async def _async_refresh_optional(
     await coordinator.async_refresh()
     if isinstance(coordinator, IncaDomainMixin) and coordinator.out_of_domain:
         return  # Die konkrete Ursache wurde bereits protokolliert.
+    _warn_if_unavailable(coordinator, source)
+
+
+def _warn_if_unavailable(coordinator: DataUpdateCoordinator[Any], source: str) -> None:
+    """Melden, dass eine Quelle beim Start noch keine Daten geliefert hat."""
     if not coordinator.last_update_success:
         _LOGGER.warning(
             "%s beim Start nicht erreichbar – die Entitäten bleiben bis zum "
@@ -310,7 +316,7 @@ async def _async_setup_coordinators_and_platforms(
     )
 
     # Vorhersage-Koordinatoren (immer, basierend auf konfigurierten Koordinaten)
-    # ConfigEntryNotReady propagiert hier bewusst – Forecasts sind Kernfunktionalität
+    # Ein ausgefallenes Modell hält die übrigen Quellen nicht auf (#167).
     # Auch ohne passendes Modell laden, damit alte Stunden aus der Datei verschwinden.
     history = ForecastHistory(hass, entry.entry_id, lat, lon, models)
     coordinators[DATA_FORECAST_HISTORY] = history
@@ -320,7 +326,8 @@ async def _async_setup_coordinators_and_platforms(
             hass, lat, lon, model, station_point=station_point, history=history
         )
         coordinators[DATA_FORECASTS][model] = fc
-        await fc.async_config_entry_first_refresh()
+        await fc.async_first_refresh()
+        _warn_if_unavailable(fc, f"Vorhersage {model}")
 
     # Fehlt eine Stationsreihe (TAWES beim Start ohne Daten oder Abruf
     # gescheitert), holt jedes TAWES-Update sie nach statt erst der nächste
@@ -347,6 +354,15 @@ async def _async_setup_coordinators_and_platforms(
         om_coordinator = GeoSphereOpenMeteoDailyCoordinator(hass, lat, lon)
         coordinators[DATA_OPEN_METEO_DAILY] = om_coordinator
         await _async_refresh_optional(om_coordinator, "Open-Meteo")
+
+    # Ohne Modelle bleibt der Eintrag geladen, dort gab es nie einen Abbruch.
+    if models and not any(
+        coord.last_update_success and coord.data is not None
+        for coord in _iter_coordinators(coordinators)
+    ):
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN, translation_key="no_source_available"
+        )
 
     # Set für aktive Entity-Unique-IDs upfront initialisieren, damit Cleanup
     # auch dann robust läuft, wenn eine Plattform mid-setup eine Exception wirft.

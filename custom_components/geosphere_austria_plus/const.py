@@ -59,6 +59,7 @@ ATTRIBUTION = "Data provided by GeoSphere Austria"
 # Update-Intervalle
 CURRENT_UPDATE_INTERVAL = 10    # Minuten
 FORECAST_UPDATE_INTERVAL = 60   # Minuten
+FORECAST_SETUP_WAIT = 15        # Sekunden je Modell, die die Einrichtung wartet (#167)
 # Nowcast (#155): alle 15 min erscheint ein neuer Lauf
 NOWCAST_UPDATE_INTERVAL = 15    # Minuten
 WARNINGS_UPDATE_INTERVAL = 15   # Minuten
