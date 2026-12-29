@@ -721,7 +721,7 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         None (Ersteinrichtung) lässt einen Schalter weg. Bei den INCA-Schaltern
         hängt der Standardwert von der Station ab, die erst in diesem Formular
-        gewählt wird; der Regen-Nowcast ist ohne Auswahl an.
+        gewählt wird; der Regen-Nowcast ist ohne Auswahl aus.
         """
         location_fields: dict[Any, Any] = {
             vol.Optional(key, default=enabled): BooleanSelector()
