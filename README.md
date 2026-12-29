@@ -112,6 +112,17 @@ Der Vergleich mit TAWES (Oktober bis Dezember 2026, 25 Stationen) ergab im übli
 
 Die Idee, aktuelle Werte ohne Station aus INCA zu beziehen, stammt aus [GeoSphere Austria Next](https://github.com/slettmayer/ha-geosphere-next) von [slettmayer](https://github.com/slettmayer). Die Umsetzung in Plus ist eigenständig.
 
+### Windrichtung in der Langzeitstatistik
+
+Seit v3.5.0 mittelt Home Assistant die Sensoren **Windrichtung** und **Windrichtung (Standort)** als Winkel: 350° und 10° ergeben Nord. Vorher war es das einfache Mittel, also 180° und damit die Gegenrichtung. Diese Art der Statistik gibt es erst ab Home Assistant 2025.4.
+
+**Wer von einer Version vor v3.5.0 kommt und schon eine Statistik dieser Sensoren hat, muss sie einmal löschen.** Bis dahin schreibt Home Assistant für sie keine neue Statistik. Die alten Mittelwerte lassen sich nicht umrechnen. Zu löschen ist nur, wofür Home Assistant diesen Hinweis zeigt:
+
+1. **Einstellungen → System → Reparaturen** öffnen. Dort steht für jeden betroffenen Sensor *„Der Mittelwert-Typ von sensor.… hat sich geändert“*. Er kann bis zu einer Stunde nach dem Update erscheinen.
+2. Den Hinweis anklicken und das Löschen bestätigen. Das entfernt die gesamte Langzeitstatistik dieses Sensors endgültig, die Statistik der übrigen Sensoren bleibt. Wer die alten Werte noch braucht, sichert sie vorher.
+
+Danach beginnt die Statistik neu. Der aktuelle Wert und der Verlauf der letzten Tage sind nicht betroffen.
+
 ### Quelle der aktuellen Werte
 
 Die TAWES-Station ist optional. Woher die aktuellen Werte der Wetterentität kommen, hängt davon ab, ob eine Station konfiguriert ist:
@@ -239,6 +250,8 @@ Es können auch **0 Modelle** gewählt werden – in diesem Fall wird keine Wett
 
 <!-- ha-marketplace:exclude-start -->
 ## Installation
+
+Voraussetzung ist **Home Assistant 2025.4.0** oder neuer.
 
 ### Home Assistant ab 2026.11 (Marketplace)
 
@@ -556,6 +569,7 @@ automation:
 | Istwerte am Standort sind "Nicht verfügbar", die Analysezeit zeigt noch einen Wert | Die letzte INCA-Analyse ist älter als 3 Stunden, GeoSphere liefert gerade keine Analyse (auch wenn die letzte noch jung ist) oder die API ist länger nicht erreichbar | Kein Eingriff nötig, die Werte kommen mit der nächsten Analyse zurück. Die Ursache steht im Log |
 | Alle Istwerte am Standort samt Analysezeit sind "Nicht verfügbar" | Seit dem Start kam noch keine Analyse an, oder der Standort liegt außerhalb des INCA-Gebiets | Log prüfen. Außerhalb des Gebiets den Schalter in den Optionen ausschalten |
 | Log-Warnung "Rücksetzfrist von … min nach Mitternacht abgelaufen" | Der letzte Niederschlagswert des Vortags (TAWES: `00:00`, INCA: Stunde 23 bis 24 Uhr) war bis zur Frist nicht veröffentlicht | Kein Eingriff nötig. Die Tagessumme des Vortags bleibt um dieses Intervall zu klein; der Sensor läuft normal weiter |
+| Repair-Hinweis "Der Mittelwert-Typ von … hat sich geändert" bei der Windrichtung, keine neue Statistik | Seit v3.5.0 wird die Windrichtung als Winkel gemittelt | Alte Statistik über den Hinweis löschen ([Details](#windrichtung-in-der-langzeitstatistik)) |
 | Repair-Hinweis "Veraltete Einzel-Modell-Konfiguration" | Eintrag stammt aus älterer Plugin-Version | In den Optionen einmal speichern → migriert automatisch |
 
 Für tiefergehende Analyse: **Einstellungen → Geräte & Dienste → GeoSphere Austria Plus → Diagnose herunterladen** liefert ein JSON mit Coordinator-Status, Datenalter und Retry-Counter (ohne präzise Koordinaten und ohne Stations-ID). Ob die Endpunkte erreichbar sind, steht unter **Einstellungen → System → Reparaturen → ⋮ → Systeminformationen**.

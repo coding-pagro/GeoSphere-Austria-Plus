@@ -94,7 +94,7 @@ Three sensors share `GeoSphereWarningsCoordinator`: `warning_level` counts every
 
 - **Switching without a request:** a one-shot timer (`async_track_point_in_utc_time`) fires at the next `begin` or `end` of a valid warning and only calls `async_update_listeners()`. That method is overridden to plan the next boundary, so every fetch replaces the timer. It also works while the retry cache is served.
 - **Same moment for all:** `evaluation_time` is fixed during a notification, otherwise value and attributes could differ at a boundary. The next boundary is planned from that moment: one that passes during the notification fires right afterwards.
-- **`finally`:** HA 2024.11 passes on the exception of a listener and skips the remaining ones. Planning still happens; a failed sensor is updated with the next notification.
+- **`finally`:** HA 2025.4 passes on the exception of a listener and skips the remaining ones. Planning still happens; a failed sensor is updated with the next notification.
 - **No timer** before `start_boundary_listener()`, after `cancel_boundary_listener()` (a running fetch cannot plan a new one) and while `last_update_success` is false.
 
 ## Running Precipitation Total (`#116`)
@@ -119,7 +119,7 @@ The API returns past hours only back to the start of the newest run. `ForecastHi
 - **Discarding:** Another location or a deselected model is removed from the file on load, not only at the next successful fetch. Ended days go with the next merge, for all models. `async_remove_entry` deletes the file.
 - **Reading fails** (also a newer storage version): a warning, and nothing is written until the next reload.
 - **Writing:** HA writes in an executor thread that a cancelled fetch does not stop. Each write is therefore its own shielded task. `async_close` (unload, failed setup) blocks further writes and waits for the running one, even if it is cancelled itself. Otherwise it could overwrite the file of the reloaded entry or recreate a deleted one. While HA is stopping, nothing is written: HA would postpone the write beyond `async_close`, and the file from the last fetch is sufficient.
-- **Fetches of a forecast coordinator run one after the other** (`_update_lock`), including the retry of the station series. HA 2024.11 does not prevent parallel ones, and a late answer of an older run would replace newer hours.
+- **Fetches of a forecast coordinator run one after the other** (`_update_lock`), including the retry of the station series. HA 2025.4 does not prevent parallel ones, and a late answer of an older run would replace newer hours.
 - **An answer without a running or future hour is an error** (NWP, Ensemble), so cache and retry apply instead of an empty forecast.
 
 ## Resilience Layer (`_RetryMixin`)

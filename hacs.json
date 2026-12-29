@@ -1,6 +1,6 @@
 {
   "name": "GeoSphere Austria Plus",
   "country": "AT",
-  "homeassistant": "2024.11.0",
+  "homeassistant": "2025.4.0",
   "render_readme": true
 }

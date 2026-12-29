@@ -132,7 +132,8 @@ SENSORS: tuple[CurrentValueSensorDescription, ...] = (
         key="wind_direction",     translation_key="wind_direction",
         param="DD",
         native_unit_of_measurement=DEGREE,
-        state_class=SensorStateClass.MEASUREMENT,
+        # Als Winkel gemittelt: 350° und 10° ergeben 0°, nicht 180°.
+        state_class=SensorStateClass.MEASUREMENT_ANGLE,
         icon="mdi:compass-rose",
     ),
     CurrentValueSensorDescription(
