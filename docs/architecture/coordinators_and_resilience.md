@@ -4,7 +4,7 @@ Detailed reference for `coordinator.py`, `__init__.py`, and daily precipitation 
 
 ## Data Flow
 
-1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings, air quality, the rain nowcast and the Open-Meteo tail in `config_flow.py`.
+1. User configures location (lat/lon), an optional **TAWES station ID**, **0–3 forecast models**, and toggles for warnings, air quality, the rain nowcast and the Open-Meteo tail in `config_flow.py`. The initial setup creates no entry until GeoSphere has answered once in the dialog (station list, error `cannot_connect`, retried on submit); options and reconfigure still save during an outage.
 2. `__init__.py` creates up to nine coordinator kinds (`current`, `precipitation_today`, `precipitation_today_location`, `location_current`, `rain_nowcast`, `forecast×N`, `warnings`, `air_quality`, `open_meteo`) and registers the weather entity plus sensors.
 3. **`GeoSphereCurrentCoordinator`** (`coordinator.py`) — fetches real-time TAWES station data every **10 minutes**. Optional; only created if a station is configured.
 4. **`GeoSpherePrecipitationTodayCoordinator`** (`coordinator.py`) — fetches historical 10-minute TAWES `RR` readings since the **previous** local midnight every **10 minutes** (see delayed reset below) to compute daily precipitation totals (`state_class=TOTAL` + `last_reset`). Optional; only created if a station is configured. Marks stale readings (> 60 min) as unavailable.

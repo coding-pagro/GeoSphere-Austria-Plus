@@ -561,6 +561,7 @@ automation:
 
 | Symptom | Ursache | Lösung |
 |---|---|---|
+| Die Einrichtung meldet *„GeoSphere antwortet gerade nicht“* | Der GeoSphere DataHub ist nicht erreichbar | In einigen Minuten erneut auf *Absenden* klicken, die Eingaben bleiben erhalten. Kommt die Meldung dauerhaft, die Internetverbindung von Home Assistant prüfen |
 | Sensoren bleiben auf "Nicht verfügbar" | API hat noch keinen erfolgreichen Refresh geschafft, oder der Ausfall dauert länger als das Höchstalter des Caches | Im Log nach `geosphere_austria_plus` filtern; der nächste Versuch folgt automatisch (Wiederholversuche nach 1 bis 30 min, sonst im regulären Abrufintervall von 10 bis 60 min) |
 | Wetter-Entität fehlt | 0 Modelle in Konfiguration ausgewählt | In Optionen mindestens ein Forecast-Modell wählen |
 | Nowcast-Entität zeigt bei trockenem Wetter *„Unbekannt“* | Die Bewölkung ist nicht bekannt, der Nowcast liefert sie nicht | In Optionen zusätzlich NWP oder Ensemble wählen ([Details](#nowcast-braucht-nwp-oder-ensemble-für-die-bewölkung)) |
