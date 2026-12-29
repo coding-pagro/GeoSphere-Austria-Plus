@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from custom_components.geosphere_austria_plus import weather as weather_module
+from custom_components.geosphere_austria_plus.api import GeoSphereApi
 from custom_components.geosphere_austria_plus.weather import (
     GeoSphereWeatherEntity,
     _running_step,
@@ -241,6 +242,16 @@ class TestNowcastCondition:
         entity = _entity(NOWCAST, _quarters(_at(10), **values), **no_cloud_cover)
         assert entity.condition == condition
 
+    @pytest.mark.parametrize("dd", [217.0, None])
+    @pytest.mark.parametrize(("ff", "condition"), [(9.9, None), (10.1, "windy")])
+    def test_wind_from_the_raw_api_fields(self, ff, dd, condition):
+        """Die API liefert ff und dd; der Wind zählt auch ohne Windrichtung."""
+        entity = _entity(NOWCAST, GeoSphereApi._normalize_nowcast_params([
+            {"datetime": _at(10, 45).isoformat(), "rr": 0.0, "pt": 255, "ff": ff, "dd": dd},
+        ]))
+        assert entity.condition == condition
+        assert entity._build_hourly_forecasts()[0].condition == condition
+
     def test_unknown_at_night_too(self, clock):
         clock(NIGHT)
         assert _nowcast().condition is None
@@ -429,19 +440,21 @@ class TestStepBoundaryTimer:
         )
         assert track.return_value in removers
 
-    async def test_writes_the_state_without_forecast_push(self):
+    async def test_writes_the_state_and_pushes_the_forecast(self):
         entity, track, _ = await self._added(NOWCAST)
         action = track.call_args.args[1]
         # Ohne @callback liefe der Zeitgeber im Executor-Thread (#53)
         assert getattr(action, "_hass_callback", False) is True
         action(NOON)
         entity.async_write_ha_state.assert_called_once_with()
-        entity._push_forecast_listeners.assert_not_called()
+        entity._push_forecast_listeners.assert_called_once_with()
 
-    def test_state_changes_at_the_boundary_without_new_data(self, clock):
+    def test_state_and_forecast_change_at_the_boundary_without_new_data(self, clock):
         steps = _quarters(_at(10, 45), 4)
         steps[0].update(rain_acc=0.8, pt=1)
         entity = _entity(NOWCAST, steps, nwp=_coord(_hours(_at(10), [1.0])))
         assert entity.condition == "rainy"
+        assert entity._build_hourly_forecasts()[0].condition == "rainy"
         clock(_at(10, 45) + timedelta(milliseconds=50))
         assert entity.condition == "cloudy"
+        assert entity._build_hourly_forecasts()[0].condition == "cloudy"

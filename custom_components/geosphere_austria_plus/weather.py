@@ -1313,7 +1313,7 @@ class GeoSphereWeatherEntity(
              no directional information.
 
         4. Neither available
-           → None: a dry entry then has no condition (#155).
+           → None: a dry, calm entry then has no condition (#155).
         """
         nwp_data, tcc_tawes = context
         _NOWCAST_HORIZON_S = 3 * 3600  # 3 hours in seconds
@@ -1417,11 +1417,11 @@ class GeoSphereWeatherEntity(
 
     @callback
     def _handle_step_boundary(self, _now: datetime) -> None:
-        """Ein neuer Zeitschritt beginnt: Zustand ohne Abruf neu berechnen (#155).
+        """Ein neuer Zeitschritt beginnt: ohne Abruf neu berechnen (#155).
 
-        Nur der Zustand: Die Vorhersage ändert sich erst mit neuen Daten.
+        Auch die Vorhersage, denn sie lässt den beendeten Schritt weg.
         """
-        self.async_write_ha_state()
+        self._handle_secondary_update()
 
     # HA liefert Vorhersagen an abonnierte Karten (weather/subscribe_forecast)
     # nur über async_update_listeners aus — ein reines State-Update reicht nicht.

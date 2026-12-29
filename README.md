@@ -334,7 +334,7 @@ Ist keine TAWES-Station konfiguriert, wird die Condition aus dem laufenden Zeits
 Der Nowcast liefert keine Bewölkung. Ist auch **NWP** gewählt, nimmt die Nowcast-Entität sie von dort; Ensemble reicht dafür nicht. Ohne bekannte Bewölkung gilt:
 
 - **Aktuelle Bedingung ohne Station:** Bei trockenem Wetter ist sie `unknown`, bei Wind über 10 m/s `windy`. Regen und Schnee zeigt sie weiter an.
-- **Stündliche Vorhersage:** Sie beginnt mit der laufenden Viertelstunde. Trockene Einträge haben keine Bedingung, die Wetterkarte zeigt dort kein Symbol. Mit Station hilft tagsüber die gemessene Sonnenscheindauer aus.
+- **Stündliche Vorhersage:** Sie beginnt mit der laufenden Viertelstunde. Trockene Einträge haben keine Bedingung, die Wetterkarte zeigt dort kein Symbol. Bei Wind über 10 m/s steht auch hier `windy`. Mit Station hilft tagsüber die gemessene Sonnenscheindauer aus.
 
 Früher stand in beiden Fällen `sunny` oder `clear-night`, auch bei bedecktem Himmel. Automationen, die bei der Nowcast-Entität auf diese Zustände warten, brauchen zusätzlich das NWP-Modell.
 
@@ -434,7 +434,7 @@ Die Integration ist ein reines **Cloud-Polling**-Modul — sie hält keine offen
 | Luftqualität (chem-v2-1h-3km) | **60 Minuten** | Modell publiziert stündlich |
 | Open-Meteo (optional) | **60 Minuten** | Tagesverlängerung |
 
-Die Wetterentitäten berechnen ihren Zustand zusätzlich zu Beginn jedes Zeitschritts neu, ohne Abruf: NWP und Ensemble zur vollen Stunde, der Nowcast zu jeder Viertelstunde.
+Die Wetterentitäten berechnen Zustand und Vorhersage zusätzlich zu Beginn jedes Zeitschritts neu, ohne Abruf: NWP und Ensemble zur vollen Stunde, der Nowcast zu jeder Viertelstunde.
 
 Bei API-Fehlern liefern alle Koordinatoren die letzten erfolgreichen Daten bis zu einem Höchstalter weiter und versuchen einen beschleunigten Refresh mit Fibonacci-Backoff (siehe [Robustheit](#robustheit-gegen-api-ausfälle)).
 
