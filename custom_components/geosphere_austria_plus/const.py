@@ -30,6 +30,7 @@ DATA_PRECIPITATION_LOCATION = "precipitation_today_location"
 DATA_LOCATION_CURRENT = "location_current"
 DATA_RAIN_NOWCAST = "rain_nowcast"
 DATA_FORECASTS = "forecasts"
+DATA_FORECAST_HISTORY = "forecast_history"
 DATA_WARNINGS = "warnings"
 DATA_AIR_QUALITY = "air_quality"
 
@@ -273,7 +274,6 @@ OPEN_METEO_FORECAST_DAYS_MIN = 3
 OPEN_METEO_FORECAST_DAYS_MAX = 14
 OPEN_METEO_FORECAST_DAYS_DEFAULT = 7
 OPEN_METEO_MODEL = "geosphere_seamless"
-OPEN_METEO_DAY_COVERAGE_HOUR = 17  # local hour; GeoSphere days reaching this threshold are considered complete
 OPEN_METEO_ATTRIBUTION = "Daily forecast extension by Open-Meteo (CC-BY 4.0)"
 
 OPEN_METEO_DAILY_PARAMS = (

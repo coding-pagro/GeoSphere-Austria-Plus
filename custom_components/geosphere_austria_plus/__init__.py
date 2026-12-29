@@ -32,6 +32,7 @@ from .const import (
     DATA_PRECIPITATION_TODAY,
     DATA_RAIN_NOWCAST,
     CONF_FORECAST_ALIGNMENT,
+    DATA_FORECAST_HISTORY,
     DATA_FORECASTS,
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
@@ -52,6 +53,7 @@ from .coordinator import (
     GeoSphereAirQualityCoordinator,
     GeoSphereOpenMeteoDailyCoordinator,
 )
+from .forecast_history import ForecastHistory, async_remove_history
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -267,10 +269,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Vorhersage-Koordinatoren (immer, basierend auf konfigurierten Koordinaten)
     # ConfigEntryNotReady propagiert hier bewusst – Forecasts sind Kernfunktionalität
-    for model in models:
-        fc = GeoSphereForecastCoordinator(hass, lat, lon, model, station_point=station_point)
-        await fc.async_config_entry_first_refresh()
-        coordinators[DATA_FORECASTS][model] = fc
+    # Auch ohne passendes Modell laden, damit alte Stunden aus der Datei verschwinden.
+    history = ForecastHistory(hass, entry.entry_id, lat, lon, models)
+    coordinators[DATA_FORECAST_HISTORY] = history
+    try:
+        await history.async_load()
+        for model in models:
+            fc = GeoSphereForecastCoordinator(
+                hass, lat, lon, model, station_point=station_point, history=history
+            )
+            await fc.async_config_entry_first_refresh()
+            coordinators[DATA_FORECASTS][model] = fc
+    except BaseException:
+        # Auch bei Abbruch: Ein laufendes Schreiben darf der nächsten Einrichtung
+        # oder dem Entfernen nicht in die Quere kommen.
+        await history.async_close()
+        raise
 
     # Fehlt eine Stationsreihe (TAWES beim Start ohne Daten oder Abruf
     # gescheitert), holt jedes TAWES-Update sie nach statt erst der nächste
@@ -400,4 +414,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 cancel = getattr(coord, name, None)
                 if callable(cancel):
                     cancel()
+        history: ForecastHistory | None = coordinators.get(DATA_FORECAST_HISTORY)
+        if history is not None:
+            await history.async_close()
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Eintrag entfernen: gespeicherte Vorhersagestunden löschen."""
+    await async_remove_history(hass, entry.entry_id)

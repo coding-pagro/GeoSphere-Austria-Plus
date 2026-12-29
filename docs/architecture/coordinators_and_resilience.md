@@ -9,7 +9,7 @@ Detailed reference for `coordinator.py`, `__init__.py`, and daily precipitation 
 3. **`GeoSphereCurrentCoordinator`** (`coordinator.py`) — fetches real-time TAWES station data every **10 minutes**. Optional; only created if a station is configured.
 4. **`GeoSpherePrecipitationTodayCoordinator`** (`coordinator.py`) — fetches historical 10-minute TAWES `RR` readings since the **previous** local midnight every **10 minutes** (see delayed reset below) to compute daily precipitation totals (`state_class=TOTAL` + `last_reset`). Optional; only created if a station is configured. Marks stale readings (> 60 min) as unavailable.
 5. **`GeoSpherePrecipitationLocationCoordinator`** (`coordinator.py`, subclass of `GeoSpherePrecipitationTodayCoordinator`) — daily precipitation total at the configured coordinates from the INCA analysis (`inca-v2-1h-1km`, hourly `tp` = `INCA_PRECIPITATION_PARAM`; `inca-v1-1h-1km` with `RR` until GeoSphere shuts it down at the end of December 2026), polled every **15 minutes**.
-6. **`GeoSphereForecastCoordinator`** (`coordinator.py`) — fetches forecast data for the configured coordinates every **60 minutes** (NWP, Ensemble) or **15 minutes** (Nowcast, which publishes a run every 15 minutes, `#155`). One instance per selected model.
+6. **`GeoSphereForecastCoordinator`** (`coordinator.py`) — fetches forecast data for the configured coordinates every **60 minutes** (NWP, Ensemble) or **15 minutes** (Nowcast, which publishes a run every 15 minutes, `#155`). One instance per selected model. NWP and Ensemble are requested from local midnight and completed with stored hours (`#156`, see below).
 7. **`GeoSphereWarningsCoordinator`** (`coordinator.py`) — fetches active weather warnings every **15 minutes** from `warnungen.zamg.at`.
 8. **`GeoSphereAirQualityCoordinator`** (`coordinator.py`) — fetches the chemical-forecast model (`chem-v2-1h-3km`) every **60 minutes** for NO₂, O₃, PM10, PM2.5.
 9. **`GeoSphereOpenMeteoDailyCoordinator`** (`coordinator.py`, client in `open_meteo_api.py`) — fetches the Open-Meteo daily forecast every **60 minutes** to extend the daily forecast beyond the GeoSphere horizon (tail days). Optional; only created when Open-Meteo is enabled (`enable_open_meteo`).
@@ -108,6 +108,19 @@ Three sensors share `GeoSphereWarningsCoordinator`: `warning_level` counts every
 - State is stored as `ExtraStoredData` (total, booked, source key) and validated on load.
 - `available` deliberately skips `CoordinatorEntity.available`: unavailable until sums have been booked since the entity was added (HA dumps restore states only every 15 min, a stale smaller total after a crash must not be shown), then it keeps its value during outages. `has_rr=False` → unavailable.
 - Cached and repeated results book nothing twice.
+
+## Stored Forecast Hours (`#156`)
+
+The API returns past hours only back to the start of the newest run. `ForecastHistory` (`forecast_history.py`) keeps the earlier ones, so that today stays a whole day in the daily forecast, also after a restart.
+
+- **One `Store` per config entry** (`geosphere_austria_plus.<entry_id>.forecast_hours`), shared by NWP and Ensemble. The Nowcast has no daily forecast and no history. Content: coordinates and, per model, the finished entries from `api.py`: raw model values without alignment, interval values already moved to the start of their hour. Merging must not move them again.
+- **Merging** (`merge_hours`): stored hours from local midnight up to the first fresh one, then the fresh run. The day start is determined again after the request, which may have crossed midnight.
+- **The whole series is stored**, not only today. After an outage across midnight, the first hours of the new day come from the last run before it.
+- **Discarding:** Another location or a deselected model is removed from the file on load, not only at the next successful fetch. Ended days go with the next merge, for all models. `async_remove_entry` deletes the file.
+- **Reading fails** (also a newer storage version): a warning, and nothing is written until the next reload.
+- **Writing:** HA writes in an executor thread that a cancelled fetch does not stop. Each write is therefore its own shielded task. `async_close` (unload, failed setup) blocks further writes and waits for the running one. Otherwise it could overwrite the file of the reloaded entry or recreate a deleted one. While HA is stopping, nothing is written: HA would postpone the write beyond `async_close`, and the file from the last fetch is sufficient.
+- **Fetches of a forecast coordinator run one after the other** (`_update_lock`). HA 2024.11 does not prevent parallel ones, and a late answer of an older run would replace newer hours.
+- **An answer without usable hours is an error** (NWP, Ensemble), so cache and retry apply instead of an empty forecast.
 
 ## Resilience Layer (`_RetryMixin`)
 

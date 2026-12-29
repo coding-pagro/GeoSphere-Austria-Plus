@@ -51,6 +51,9 @@ from .const import (
     OPEN_METEO_UPDATE_INTERVAL,
     ALIGNMENT_SAME_POINT_DEG,
 )
+from .daily_window import day_start, local_day
+from .forecast_alignment import hours_from
+from .forecast_history import ForecastHistory
 from .open_meteo_api import fetch_open_meteo_daily
 from .rain_nowcast import RainOutlook, RainStep, rain_outlook
 
@@ -944,7 +947,16 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
     Modells (_max_cache_age) erhalten; danach verfällt sie, damit veraltete
     Modellstände keine neue Vorhersage verfälschen. Der Abruf wird beim
     nächsten TAWES-Update nachgeholt (async_retry_station_forecast).
+
+    Mit history (NWP und Ensemble) reichen die Daten bis zur letzten Mitternacht
+    zurück, soweit schon einmal abgerufen (#156).
     """
+
+    # Klassenattribute, damit Koordinatoren ohne __init__ (Tests) sie auch haben
+    _history: ForecastHistory | None = None
+    _update_lock: asyncio.Lock | None = None
+    # Stunde, die beim letzten Abruf lief; None beim Nowcast
+    running_hour: datetime | None = None
 
     def __init__(
         self,
@@ -953,6 +965,7 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         lon: float,
         model: str = DEFAULT_FORECAST_MODEL,
         station_point: Callable[[], tuple[float, float] | None] | None = None,
+        history: ForecastHistory | None = None,
     ) -> None:
         self.lat = lat
         self.lon = lon
@@ -966,6 +979,8 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         self._api = GeoSphereApi(async_get_clientsession(hass))
         self._last_good_data: list[dict[str, Any]] | None = None
         is_nowcast = "nowcast" in model
+        # Der Nowcast hat keine Tagesvorhersage und braucht nur die Zukunft.
+        self._history = None if is_nowcast else history
         super().__init__(
             hass,
             _LOGGER,
@@ -1014,19 +1029,42 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         self._station_forecast_time = None if value is None else _monotonic()
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
+        """Abrufe nacheinander ausführen.
+
+        HA 2024.11 sperrt parallele Abrufe nicht (Zeitplan und Retry). Eine
+        verspätete Antwort aus einem älteren Lauf ersetzte sonst neuere Stunden,
+        auch in der gespeicherten Reihe.
+        """
+        if self._update_lock is None:
+            self._update_lock = asyncio.Lock()
+        async with self._update_lock:
+            return await self._async_fetch_forecast()
+
+    async def _async_fetch_forecast(self) -> list[dict[str, Any]]:
         # Die Stationsreihe läuft parallel zum Hauptabruf, damit sie die
         # Vorhersage nicht um einen zweiten Abruf (bis 30 s Timeout) verzögert.
         kind, point = self._station_target()
         series: Any = _NOT_FETCHED
         data: list[dict[str, Any]]
+        history = self._history
+        requested = dt_util.utcnow()
+        start = day_start(local_day(requested)) if history is not None else None
         try:
             if kind == "fetch" and point is not None:
                 data, series = await asyncio.gather(
-                    self._api.get_forecast(self.lat, self.lon, self.model),
+                    self._api.get_forecast(self.lat, self.lon, self.model, start),
                     self._fetch_station_series(point),
                 )
             else:
-                data = await self._api.get_forecast(self.lat, self.lon, self.model)
+                data = await self._api.get_forecast(self.lat, self.lon, self.model, start)
+            if history is not None:
+                # Neu bestimmt: Der Abruf kann über Mitternacht gelaufen sein.
+                today = day_start(local_day(dt_util.utcnow()))
+                data = await history.async_merge(self.model, data, today)
+                if not data:
+                    # Als Fehler, sonst verdrängte die leere Antwort den Zwischenspeicher.
+                    raise GeoSphereApiError("Antwort ohne Vorhersagestunden")
+                self.running_hour = requested.replace(minute=0, second=0, microsecond=0)
             self._retry_on_success(data)
         except GeoSphereApiError as err:
             cached = self._retry_on_failure(f"GeoSphere Vorhersage ({self.model})", err)
@@ -1089,7 +1127,7 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             self.station_forecast = None
             self._station_forecast_stale = True
         elif kind == "same":
-            self._station_forecast = data
+            self._station_forecast = hours_from(data, self.running_hour)
             last_good_time = getattr(self, "_last_good_time", None)
             self._station_forecast_time = (
                 float(last_good_time)

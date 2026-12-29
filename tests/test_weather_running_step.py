@@ -399,18 +399,13 @@ class TestDailyForecastWithoutCloudCover:
     @pytest.mark.parametrize(("values", "condition"), [
         ({}, None),
         ({"u10m": 10.5}, "windy"),
-        ({"rain_acc": 0.05}, None),
-        ({"rain_acc": 0.09}, "rainy"),   # Tagessumme 2,16 mm
+        ({"rain_acc": 0.03}, None),      # Tagessumme rund 0,7 mm
+        ({"rain_acc": 0.05}, "rainy"),   # rund 1,2 mm
         ({"rain_acc": 0.5}, "pouring"),  # Tagessumme 12 mm
         ({"snow_acc": 0.5}, "snowy"),
     ])
     def test_ensemble(self, values, condition):
         assert self._day(ENSEMBLE, **values).condition == condition
-
-    def test_mean_precipitation_counts_below_the_daily_total(self):
-        """Wenige Einträge mit je 0,2 mm: Summe unter 2 mm, Durchschnitt über 0,1 mm."""
-        steps = [_step(self.TOMORROW + timedelta(hours=h), rain_acc=0.2) for h in range(6)]
-        assert _entity(ENSEMBLE, steps)._build_daily_forecasts()[0].condition == "rainy"
 
 
 # ---------------------------------------------------------------------------

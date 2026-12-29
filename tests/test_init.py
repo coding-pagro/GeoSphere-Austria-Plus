@@ -1,4 +1,6 @@
 """Tests für async_setup_entry in __init__.py (bedingte Coordinator-Erstellung)."""
+import asyncio
+import json
 import logging
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -7,6 +9,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.const import Platform
+from homeassistant.exceptions import ConfigEntryNotReady
 
 from custom_components.geosphere_austria_plus.const import (
     CONF_FORECAST_MODEL,
@@ -20,6 +23,7 @@ from custom_components.geosphere_austria_plus.const import (
     CONF_LATITUDE,
     CONF_LONGITUDE,
     CONF_STATION_ID,
+    DATA_FORECAST_HISTORY,
     DATA_FORECASTS,
     DATA_WARNINGS,
     DATA_AIR_QUALITY,
@@ -32,6 +36,7 @@ from custom_components.geosphere_austria_plus.const import (
     DOMAIN,
     DEFAULT_FORECAST_MODEL,
 )
+from custom_components.geosphere_austria_plus.forecast_history import Store
 
 
 # ---------------------------------------------------------------------------
@@ -1401,3 +1406,114 @@ class TestAsyncMigrateEntry:
 
         assert result is False
         hass.config_entries.async_update_entry.assert_not_called()
+
+
+class TestForecastHistory:
+    """Gespeicherte Vorhersagestunden: laden, weitergeben, schließen, löschen (#156)."""
+
+    KEY = f"{DOMAIN}.test_entry_id.forecast_hours"
+
+    async def _setup(self, models):
+        entry = _make_entry(data={**_BASE_DATA, CONF_FORECAST_MODELS: models})
+        hass = _make_hass()
+        with (
+            patch(f"{_PATCH_BASE}.er") as mock_er,
+            patch(
+                f"{_PATCH_BASE}.GeoSphereForecastCoordinator",
+                side_effect=lambda *_args, **_kwargs: _make_coordinator_mock(),
+            ) as forecast,
+            patch(f"{_PATCH_BASE}.GeoSphereWarningsCoordinator",
+                  side_effect=lambda *_args, **_kwargs: _make_coordinator_mock()),
+            patch(f"{_PATCH_BASE}.GeoSphereAirQualityCoordinator",
+                  side_effect=lambda *_args, **_kwargs: _make_coordinator_mock()),
+            patch(f"{_PATCH_BASE}.GeoSphereOpenMeteoDailyCoordinator",
+                  side_effect=lambda *_args, **_kwargs: _make_coordinator_mock()),
+        ):
+            from custom_components.geosphere_austria_plus import async_setup_entry
+
+            mock_er.async_entries_for_config_entry.return_value = []
+            assert await async_setup_entry(hass, entry) is True
+        return hass, entry, forecast
+
+    async def test_all_models_share_one_loaded_history(self):
+        Store.files[self.KEY] = json.dumps({
+            "lat": 48.21, "lon": 16.37,
+            "models": {"nwp-v2-1h-1km": [{"datetime": "2026-12-29T00:00+00:00"}]},
+        })
+        hass, entry, forecast = await self._setup(["nwp-v2-1h-1km", "ensemble-v2-1h-1km"])
+        histories = [call.kwargs["history"] for call in forecast.call_args_list]
+        assert len(histories) == 2
+        assert histories[0] is histories[1]
+        assert histories[0] is hass.data[DOMAIN][entry.entry_id][DATA_FORECAST_HISTORY]
+        assert list(histories[0]._hours) == ["nwp-v2-1h-1km"]
+
+    async def test_only_nowcast_removes_the_file(self):
+        Store.files[self.KEY] = json.dumps({
+            "lat": 48.21, "lon": 16.37,
+            "models": {"nwp-v2-1h-1km": [{"datetime": "2026-12-29T00:00+00:00"}]},
+        })
+        await self._setup(["nowcast-v1-15min-1km"])
+        assert self.KEY not in Store.files
+
+    @pytest.mark.parametrize("error", [ConfigEntryNotReady("API"), asyncio.CancelledError()])
+    async def test_failed_setup_waits_for_a_running_write(self, error):
+        """Sonst schriebe das alte Setup in die Datei des nächsten oder nach dem Entfernen."""
+        release, started, order = asyncio.Event(), asyncio.Event(), []
+
+        async def _save(_self, _data):
+            started.set()
+            await release.wait()
+            order.append("geschrieben")
+
+        def _coordinator(*_args, history, **_kwargs):
+            async def _refresh():
+                hours = [{"datetime": "2026-12-29T12:00:00+00:00"}]
+                midnight = datetime(2026, 12, 28, 23, tzinfo=timezone.utc)
+                merge = asyncio.create_task(history.async_merge("nwp-v2-1h-1km", hours, midnight))
+                await started.wait()
+                merge.cancel()
+                raise error
+
+            mock = _make_coordinator_mock()
+            mock.async_config_entry_first_refresh = _refresh
+            return mock
+
+        with (
+            patch.object(Store, "async_save", _save),
+            patch(f"{_PATCH_BASE}.GeoSphereForecastCoordinator", side_effect=_coordinator),
+        ):
+            from custom_components.geosphere_austria_plus import async_setup_entry
+
+            setup = asyncio.create_task(async_setup_entry(_make_hass(), _make_entry(data=_BASE_DATA)))
+            await started.wait()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert not setup.done()
+            release.set()
+            with pytest.raises(type(error)):
+                await setup
+        assert order == ["geschrieben"]
+
+    async def test_unload_closes_and_remove_deletes(self):
+        from custom_components.geosphere_austria_plus import (
+            async_remove_entry,
+            async_unload_entry,
+        )
+
+        hass, entry, _ = await self._setup(["nwp-v2-1h-1km"])
+        history = hass.data[DOMAIN][entry.entry_id][DATA_FORECAST_HISTORY]
+        hours = [{"datetime": "2026-12-29T12:00:00+00:00"}]
+        midnight = datetime(2026, 12, 28, 23, tzinfo=timezone.utc)
+        await history.async_merge("nwp-v2-1h-1km", hours, midnight)
+        assert self.KEY in Store.files
+
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=False)
+        assert await async_unload_entry(hass, entry) is False
+        assert history._closed is False
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+        assert await async_unload_entry(hass, entry) is True
+        assert history._closed is True
+
+        await async_remove_entry(hass, entry)
+        await history.async_merge("nwp-v2-1h-1km", hours, midnight)
+        assert self.KEY not in Store.files

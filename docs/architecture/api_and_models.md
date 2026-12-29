@@ -1,6 +1,6 @@
 # API Endpoints, Forecast Models & Weather Condition Derivation
 
-Detailed reference for `api.py`, `const.py`, `weather.py`, `precipitation_phase.py`, and `daily_window.py`.
+Detailed reference for `api.py`, `const.py`, `weather.py`, `conditions.py`, `daily_forecast.py`, `precipitation_phase.py`, and `daily_window.py`.
 
 ## API Endpoints
 
@@ -69,7 +69,19 @@ Beyond standard HA `Forecast` fields (`native_temperature`, `native_precipitatio
 | `snow_altitude` | m | from `snowlmt` | day-minimum |
 | `cape` | m²/s² | from `cape` | day-maximum |
 
-Daily aggregation uses `daily_window.in_daily_window` (6–21 h local-solar window) for both GeoSphere days and Open-Meteo tail days (cloud cover is the window mean on both sides).
+Cloud cover is the mean over `daily_window.in_daily_window` (6–21 h local-solar window) for both GeoSphere days and Open-Meteo tail days.
+
+## Daily Forecast (`#156`)
+
+`daily_forecast.summarize_days` (HA-free) turns the hourly entries into `DaySummary` objects; `weather._build_daily_forecasts` only converts them and mixes in Open-Meteo.
+
+- **A day is the calendar day in `Europe/Vienna`**, fixed and independent of the Home Assistant time zone (`daily_window.local_day` / `day_start`). Boundaries are computed from dates, never as ± 24 h, so clock-change days have 23 or 25 hours.
+- **Today covers the whole day**, including ended hours. They come from the request with `start` and from the stored hours (see `coordinators_and_resilience.md`). Missing hours at the start of the day are not checked: on the day of installation the values cover the hours there are.
+- **A future day must reach midnight** (last entry + 1 h ≥ next `day_start`), with and without Open-Meteo. A run has 60 usable hours, so the day after tomorrow is complete from the 12 UTC run on.
+- **Day condition**, first match wins: any thunderstorm `sy` of the day (also at night) → total of rain and snow ≥ `WET_DAY_MM` (1 mm; mixed if the smaller share is at least 1 mm or a third) → highest daytime `sy` ≥ 8, even below 1 mm → mean daytime cloud cover. Totals are rounded to 6 digits only to remove float residue.
+- **`datetime` stays `<local day>T00:00:00+00:00`.** The date in the text is the local day. Local midnight in UTC would carry the previous date and break templates that cut it off.
+- **Mixing:** per local day GeoSphere first, then Open-Meteo. If a day is missing in both, the forecast ends there instead of showing a gap.
+- **Open-Meteo** is requested with `timezone=Europe/Vienna`. It applies the UTC offset of the request to all days, so days behind an upcoming clock change are shifted by one hour. `utc_offset_seconds` converts the hourly stamps for the daily window and `sunrise`/`sunset` back to naive UTC; a missing offset is an error.
 
 ## Weather Condition Derivation
 
@@ -99,4 +111,4 @@ Without valid station data, `_condition_from_forecast` and the model values read
 
 ### Forecast Conditions (NWP / Ensemble)
 
-The GeoSphere symbol code `sy` is preferred when present (32 codes covering thunderstorms, fog, all rain/snow/mix variants). Falls back to a derived chain over `tcc` (cloud cover), `rain_acc`/`snow_acc` (per-interval precipitation), and `u10m`/`v10m` (wind vector). Daily forecasts upgrade to `lightning-rainy` if any hourly entry carries a thunderstorm `sy` code (`26–32`).
+The GeoSphere symbol code `sy` is preferred when present (32 codes covering thunderstorms, fog, all rain/snow/mix variants). Falls back to a derived chain over `tcc` (cloud cover), `rain_acc`/`snow_acc` (per-interval precipitation), and `u10m`/`v10m` (wind vector). The daily condition has its own order, see [Daily Forecast](#daily-forecast-156).

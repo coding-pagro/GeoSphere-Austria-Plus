@@ -37,6 +37,7 @@ from custom_components.geosphere_austria_plus.forecast_alignment import (
     apply_alignment,
     compute_alignment,
     decay_weight,
+    hours_from,
     interpolate,
     parse_time,
     temperature_series,
@@ -131,7 +132,11 @@ class TestPureFunctions:
 
     def test_decay_weight(self):
         assert decay_weight(timedelta(0), 12) == 1.0
-        assert decay_weight(timedelta(hours=-2), 12) == 1.0
+        # Laufende Stunde zählt voll, beendete Stunden klingen ebenfalls ab (#156)
+        assert decay_weight(timedelta(minutes=-59), 12) == 1.0
+        assert decay_weight(timedelta(hours=-1), 12) == 1.0
+        assert decay_weight(timedelta(hours=-2), 12) == pytest.approx(math.exp(-1 / 12))
+        assert decay_weight(timedelta(hours=-13), 12) == pytest.approx(math.exp(-1))
         assert decay_weight(timedelta(hours=12), 12) == pytest.approx(math.exp(-1))
         assert decay_weight(timedelta(hours=1), 0) == 0.0
 
@@ -182,6 +187,7 @@ def _coord(data, station_forecast=None):
     coord.data = data
     coord.last_update_success = True
     coord.station_forecast = station_forecast
+    coord.running_hour = None
     return coord
 
 
@@ -544,7 +550,7 @@ class TestStationForecast:
         coord._retry_on_success = MagicMock()
         home, station = [{"t2m": -8.0}], [{"t2m": -6.0}]
         coord._api.get_forecast = AsyncMock(
-            side_effect=lambda lat, lon, model: home if lat == 48.2 else station
+            side_effect=lambda lat, lon, model, *_: home if lat == 48.2 else station
         )
         assert await coord._async_update_data() is home
         assert coord.station_forecast is station
@@ -556,7 +562,7 @@ class TestStationForecast:
         coord._retry_on_success = MagicMock()
         home = [{"t2m": -8.0}]
 
-        async def _get(lat, lon, model):
+        async def _get(lat, lon, model, *_):
             if lat == 48.2:
                 return home
             raise TypeError("kaputt")
@@ -663,13 +669,13 @@ class TestStationForecast:
 
         with patch.object(coordinator_module, "_monotonic", return_value=t0):
             coord._api.get_forecast = AsyncMock(
-                side_effect=lambda lat, lon, model: home_v1 if lat == 48.2 else station_v1
+                side_effect=lambda lat, lon, model, *_: home_v1 if lat == 48.2 else station_v1
             )
             assert await coord._async_update_data() is home_v1
             assert coord.station_forecast is station_v1
 
         # Knapp vor Ablauf: Fehler beim Stationsabruf behält die alte Reihe
-        async def _station_fails(lat, lon, model):
+        async def _station_fails(lat, lon, model, *_):
             if lat == 48.2:
                 return home_v2
             raise GeoSphereApiError("500")
@@ -704,7 +710,7 @@ class TestStationForecast:
             return_value=t0 + (FORECAST_MAX_CACHE_AGE + 10) * 60,
         ):
             coord._api.get_forecast = AsyncMock(
-                side_effect=lambda lat, lon, model: home_v2 if lat == 48.2 else station_v2
+                side_effect=lambda lat, lon, model, *_: home_v2 if lat == 48.2 else station_v2
             )
             assert await coord._async_update_data() is home_v2
             assert coord.station_forecast is station_v2
@@ -1036,3 +1042,48 @@ class TestDiagnostics:
         section = diag["forecast_alignment"]["nwp-v2-1h-1km"]
         assert section["source"] == "sensor"
         assert section["offset"] == pytest.approx(7.0)
+
+
+# ---------------------------------------------------------------------------
+# Stunden seit Mitternacht (#156)
+# ---------------------------------------------------------------------------
+
+class TestHoursSinceMidnight:
+    def test_evening_offset_fades_towards_midday(self):
+        """Ein Versatz vom Abend verschiebt den Höchstwert vom Mittag nur abgeschwächt."""
+        evening = T0 + timedelta(hours=8, minutes=30)
+        al = Alignment(offset=-6.0, measured=0.0, model=6.0, reference_time=evening, source="tawes")
+        out = [e["t2m"] for e in apply_alignment(_hourly(T0, [20.0] * 12), al, 12.0)]
+        assert out[8] == 14.0  # laufende Stunde
+        # Abstand vom Ende der Stunde: 7,5 h bis zum Mittag
+        assert out[0] == round(20.0 - 6.0 * math.exp(-7.5 / 12), 1)
+        assert out[:9] == sorted(out[:9], reverse=True)
+        assert out[9] == round(20.0 - 6.0 * math.exp(-0.5 / 12), 1)
+
+    def test_measurement_before_the_running_hour_uses_its_first_value(self):
+        """Station am selben Punkt: Die Stunde davor zählt für den Versatz nicht mit."""
+        now = _now_hour()
+        series = _hourly(now - timedelta(hours=3), [0.0, 0.0, 0.0, 6.0, 6.0])
+        assert hours_from(series, now) == series[3:]
+        assert hours_from(series, None) is series
+        measured = now - timedelta(minutes=10)
+        full, trimmed = (
+            compute_alignment(
+                8.0, measured, temperature_series(rows), "tawes", 10.0, timedelta(minutes=30)
+            )
+            for rows in (series, hours_from(series, now))
+        )
+        assert trimmed.offset == 2.0
+        assert full.offset == 3.0  # so wäre es mit der ganzen Reihe
+
+    def test_own_sensor_ignores_the_hours_before_the_fetch(self):
+        """Fehlt der Wert der laufenden Stunde, zählt nicht die Stunde davor."""
+        now = _now_hour()
+        rows = _hourly(now - timedelta(hours=1), [0.0, 0.0, 6.0, 6.0])
+        rows[1]["t2m"] = None
+        ent = _entity(rows, sensor_state=_sensor_state("8.0"))
+        ent.coordinator.running_hour = now
+        alignment = ent.current_alignment()
+        assert alignment is None or alignment.model == 6.0
+        ent.coordinator.running_hour = None
+        assert ent.current_alignment().model < 6.0

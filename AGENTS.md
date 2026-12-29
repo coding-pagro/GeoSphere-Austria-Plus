@@ -32,6 +32,9 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 | `open_meteo_api.py` | Optional Open-Meteo fallback/tail forecast client. |
 | `coordinator.py` | Nine `DataUpdateCoordinator` subclasses + `_RetryMixin` (cache, max cache age, Fibonacci backoff). |
 | `weather.py` | `GeoSphereWeatherEntity`: current condition logic, hourly/daily forecasts, typed forecast extras (`solar_irradiance`, `snow_altitude`, `cape`). |
+| `conditions.py` | Pure (HA-free) `nwp_to_condition` and the `sy` code mapping. |
+| `daily_forecast.py` | Pure (HA-free) daily values and day condition from hourly entries (`#156`). |
+| `forecast_history.py` | Stored forecast hours of today per entry and model (`#156`). |
 | `sensor.py` | 13 TAWES sensors (gust = `FFX`, snow depth = `SCHNEE` — `FX`/`SH` do not exist), INCA current values at the location, daily precipitation (TAWES & INCA), air quality + AQI, warnings (all, current, upcoming). |
 | `binary_sensor.py` | "Rain expected" from the rain nowcast (`#131`). |
 | `config_flow.py` | Config, options, and reconfigure UI flows; station validation. |
@@ -39,7 +42,7 @@ All integration code lives in `custom_components/geosphere_austria_plus/`:
 | `precipitation_phase.py` | Pure (HA-free) wet-bulb temperature and snow/sleet/rain thresholds. |
 | `precipitation_total.py` | Pure (HA-free) booking logic of the running precipitation total (`#116`). |
 | `rain_nowcast.py` | Pure (HA-free) rain start, end, 60-min amount and rain-expected rules from nowcast steps (`#131`). |
-| `daily_window.py` | Pure 6–21 h local-solar window helper shared by GeoSphere and Open-Meteo daily aggregation. |
+| `daily_window.py` | Pure local calendar days (`Europe/Vienna`) and the 6–21 h local-solar window, shared by GeoSphere and Open-Meteo daily aggregation. |
 | `wind.py` | Pure (HA-free) wind speed and direction from u/v components. |
 | `forecast_alignment.py` | Pure (HA-free) experimental temperature alignment helpers (`#92`). |
 | `diagnostics.py`, `system_health.py` | HA diagnostics (incl. `alignment_diagnostics()`) and system health reporting. |
@@ -68,7 +71,9 @@ Outside the integration, at the repository root:
 - `test_rain_nowcast_coordinator.py`, `test_rain_nowcast_entities.py` — rain nowcast (#131): request/parsing, run age, older runs; entity states, diagnostics.
 - `test_wind.py` — wind speed and direction from u/v.
 - `test_forecast_alignment.py` — alignment helpers, reference selection, decay, throttled push, station-point forecast, options, diagnostics.
-- `test_daily_window.py` — 6–21 h local-solar window.
+- `test_daily_window.py` — local day boundaries incl. clock changes, 6–21 h local-solar window.
+- `test_daily_forecast.py` — daily values, complete days, day condition (#156); modules stay HA-free.
+- `test_forecast_history.py` — stored hours (#156): merging, discarding, writing/closing, coordinator requests.
 - `test_open_meteo_api.py` — Open-Meteo daily client (`fetch_open_meteo_daily`).
 - `test_sensor.py` — sensor descriptions, `native_value` extraction.
 - `test_air_quality.py` — AQI aggregation, EU-index breakpoints.
@@ -94,8 +99,8 @@ Outside the integration, at the repository root:
 
 Do **not** preload these for unrelated tasks; read the relevant file only when working in that subsystem:
 
-- `docs/architecture/coordinators_and_resilience.md` — Coordinator data flow, `_RetryMixin` cache ages & Fibonacci backoff, daily precipitation delayed reset (`#101`), INCA location precipitation, INCA current values (`#113`), rain nowcast (`#131`), and current/upcoming warnings (`#138`).
-- `docs/architecture/api_and_models.md` — API endpoints, INCA current-value mapping, NWP/Ensemble/Nowcast parameter normalisation & v1→v2 migration, weather condition derivation, and typed forecast attributes.
+- `docs/architecture/coordinators_and_resilience.md` — Coordinator data flow, `_RetryMixin` cache ages & Fibonacci backoff, daily precipitation delayed reset (`#101`), INCA location precipitation, INCA current values (`#113`), rain nowcast (`#131`), stored forecast hours (`#156`), and current/upcoming warnings (`#138`).
+- `docs/architecture/api_and_models.md` — API endpoints, INCA current-value mapping, NWP/Ensemble/Nowcast parameter normalisation & v1→v2 migration, weather condition derivation, daily forecast (`#156`), and typed forecast attributes.
 - `docs/architecture/forecast_alignment.md` — Experimental temperature alignment (`#92`), reference selection, decay weighting, station-point forecasts, and throttled pushes.
 
 Keep `AGENTS.md` lean: document detailed behavior of new features or subsystems under `docs/architecture/` and add only a one-line pointer here.
