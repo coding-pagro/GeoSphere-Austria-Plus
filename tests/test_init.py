@@ -67,7 +67,7 @@ def _make_coordinator_mock(raises=False):
     """
     mock = MagicMock()
     mock.async_first_refresh = AsyncMock()
-    mock.async_wait_first_refresh = AsyncMock()
+    mock.running_first_refresh = None
     mock.async_refresh = AsyncMock()
     mock.async_shutdown = AsyncMock()
     mock.last_update_success = not raises

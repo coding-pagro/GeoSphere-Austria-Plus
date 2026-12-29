@@ -237,6 +237,7 @@ class _RetryMixin:
         self._retry_step = 0
         self._serving_cache = False
         self._expiry_logged = False
+        self._report_failure = False
 
     def _retry_on_success(self, data: Any) -> Any:
         """Daten cachen, Retry-Zähler zurücksetzen, geplante Retries abbrechen."""
@@ -1085,10 +1086,11 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
             self.last_update_success = False
             self._report_failure = True
 
-    async def async_wait_first_refresh(self) -> None:
-        """Das Ende des ersten Abrufs abwarten, ohne ihn bei einem Abbruch mitzunehmen."""
-        if self._first_refresh_task is not None:
-            await asyncio.wait({self._first_refresh_task})
+    @property
+    def running_first_refresh(self) -> asyncio.Task[None] | None:
+        """Der erste Abruf, solange er noch läuft."""
+        task = self._first_refresh_task
+        return None if task is None or task.done() else task
 
     def stop_retries(self) -> None:
         """Zusätzlich den ersten Abruf abbrechen, falls er noch läuft."""

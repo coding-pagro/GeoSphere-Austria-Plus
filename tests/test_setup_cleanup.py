@@ -466,6 +466,27 @@ async def test_slow_model_as_only_source_is_waited_for(slow):
     assert hass.data[DOMAIN]["id"][DATA_FORECASTS][NOWCAST].data == slow.hours
 
 
+async def test_first_answer_of_several_slow_models_is_enough(slow):
+    """Ein hängendes Modell hält das andere nicht auf, sobald es liefert (#167)."""
+    hass, created, hanging = _hass(), [], "nowcast-v2"
+
+    async def _get(_self, _lat, _lon, model, *_args):
+        if model == hanging:
+            await asyncio.Event().wait()
+        return await slow.get_forecast()
+
+    _, setup = _setup(hass, created, _get, [hanging, NOWCAST])
+    await slow.started.wait()
+    await asyncio.sleep(0.05)
+    assert not setup.done()
+    slow.release.set()
+    assert await asyncio.wait_for(setup, 1) is True
+    forecasts = hass.data[DOMAIN]["id"][DATA_FORECASTS]
+    assert forecasts[NOWCAST].data == slow.hours
+    assert forecasts[hanging].running_first_refresh is not None
+    integration._stop_coordinators(hass.data[DOMAIN]["id"])
+
+
 async def test_setup_goes_on_without_the_slow_model_if_another_source_works(slow):
     hass, created = _hass(), []
     _, setup = _setup(hass, created, slow.get_forecast, [NOWCAST], warnings_up=True)
@@ -473,8 +494,9 @@ async def test_setup_goes_on_without_the_slow_model_if_another_source_works(slow
     forecast = hass.data[DOMAIN]["id"][DATA_FORECASTS][NOWCAST]
     assert forecast.last_update_success is False
     slow.release.set()
-    await forecast.async_wait_first_refresh()
+    await asyncio.wait({forecast._first_refresh_task})
     assert forecast.last_update_success is True
+    assert forecast._report_failure is False
 
 
 async def test_failure_after_the_wait_is_logged_with_its_cause(slow, caplog):
@@ -490,7 +512,7 @@ async def test_failure_after_the_wait_is_logged_with_its_cause(slow, caplog):
     forecast._api = MagicMock(get_forecast=_late_failure)
     await forecast.async_first_refresh()
     slow.release.set()
-    await forecast.async_wait_first_refresh()
+    await asyncio.wait({forecast._first_refresh_task})
     causes = [r for r in caplog.records if "503" in r.getMessage()]
     assert [r.levelname for r in causes] == ["WARNING"]
     assert "48.20817" not in caplog.text
@@ -509,7 +531,7 @@ async def test_setup_failing_after_the_wait_cancels_the_first_fetch(slow):
     with pytest.raises(RuntimeError, match="Plattform"):
         await setup
     (forecast,) = [x for x in created if isinstance(x, c.GeoSphereForecastCoordinator)]
-    await forecast.async_wait_first_refresh()
+    await asyncio.wait({forecast._first_refresh_task})
     assert forecast._first_refresh_task.cancelled()
     assert forecast.data is None
 

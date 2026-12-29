@@ -1,6 +1,7 @@
 """GeoSphere Austria Plus – Custom Integration mit Conditions & Forecast."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Iterator
 from functools import partial
@@ -356,11 +357,8 @@ async def _async_setup_coordinators_and_platforms(
         await _async_refresh_optional(om_coordinator, "Open-Meteo")
 
     # Ohne Modelle bleibt der Eintrag geladen, dort gab es nie einen Abbruch.
-    if models and not _any_source_delivered(coordinators):
-        # Läuft noch ein erster Abruf, dessen Ende abwarten: Ein Abbruch begänne ihn
-        # von vorn, und ein langsames Modell als einzige Quelle startete nie.
-        for fc in coordinators[DATA_FORECASTS].values():
-            await fc.async_wait_first_refresh()
+    if models:
+        await _async_wait_for_first_source(coordinators)
         if not _any_source_delivered(coordinators):
             raise ConfigEntryNotReady(
                 translation_domain=DOMAIN, translation_key="no_source_available"
@@ -412,6 +410,21 @@ def _any_source_delivered(coordinators: dict[str, Any]) -> bool:
         coord.last_update_success and coord.data is not None
         for coord in _iter_coordinators(coordinators)
     )
+
+
+async def _async_wait_for_first_source(coordinators: dict[str, Any]) -> None:
+    """Ohne Daten auf noch laufende erste Abrufe warten, bis einer liefert (#167).
+
+    Ein Abbruch der Einrichtung begänne sie von vorn, und ein langsames Modell als
+    einzige Quelle startete nie.
+    """
+    pending = {
+        fc.running_first_refresh
+        for fc in coordinators[DATA_FORECASTS].values()
+        if fc.running_first_refresh is not None
+    }
+    while pending and not _any_source_delivered(coordinators):
+        _, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
 
 
 def _station_point_getter(
