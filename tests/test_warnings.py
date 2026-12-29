@@ -351,6 +351,16 @@ class TestWarningSensorMetadata:
 # GeoSphereWarningSensor – abgelaufene Warnungen (#74)
 # ---------------------------------------------------------------------------
 
+class TestUnrecordedAttributes:
+    """Die Warntexte stehen am Zustand, aber nicht in der Datenbank (#162)."""
+
+    def test_warnings(self):
+        for cls in GeoSphereWarningSensor, *GeoSphereWarningSensor.__subclasses__():
+            assert cls._unrecorded_attributes == {"warnings"}
+        assert len(GeoSphereWarningSensor.__subclasses__()) == 2
+        assert set(_make_sensor([]).extra_state_attributes) == {"warnings"}
+
+
 class TestWarningSensorExpiredWarnings:
     """Liefert der Coordinator bei einem Ausfall den Cache weiter, dürfen
     Warnungen, deren Ende erreicht ist, nicht mehr zählen."""

@@ -114,4 +114,4 @@ mockt alle benötigten Home-Assistant-Module. Home Assistant wird ausschließlic
 dem CI-Lauf; `asyncio` und `pytest_cov` müssen deshalb explizit über `-p` geladen
 werden.
 
-Coverage-Schwelle liegt bei 80 % (`--cov-fail-under=80`).
+Coverage-Schwelle liegt bei 95 % (`--cov-fail-under=95`).

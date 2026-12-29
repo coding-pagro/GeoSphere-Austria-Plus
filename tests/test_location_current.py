@@ -402,22 +402,24 @@ class TestCoordinator:
             await _run(coord, EMPTY)
             assert len(_warnings(caplog)) == 2
 
-    async def test_failure_after_stale_schedules_no_retry(self):
+    async def test_only_a_failure_after_stale_schedules_a_retry(self):
         coord = _make_coordinator()
         await _run(coord, _reading(H11))
         await _run(coord, EMPTY)
+        coord.hass.async_call_later.assert_not_called()
         with pytest.raises(_UpdateFailed) as exc:
             await _run(coord, DOWN)
         assert exc.value.translation_key == "location_current_api_error"
-        coord.hass.async_call_later.assert_not_called()
+        coord.hass.async_call_later.assert_called_once()
+        assert coord.hass.async_call_later.call_args.args[0] == 60
         assert coord._serving_cache is False
         assert coord.analysis_time == H11
 
-    async def test_first_failure_schedules_no_retry(self):
+    async def test_first_failure_schedules_a_retry(self):
         coord = _make_coordinator()
         with pytest.raises(_UpdateFailed):
             await _run(coord, DOWN)
-        coord.hass.async_call_later.assert_not_called()
+        coord.hass.async_call_later.assert_called_once()
         assert coord.analysis_time is None
 
     async def test_failure_serves_the_cache_until_the_analysis_expires(self):
@@ -444,7 +446,8 @@ class TestCoordinator:
         assert (coord._retry_step, coord._expiry_logged) == (0, False)
         with pytest.raises(_UpdateFailed):
             await _run(coord, DOWN, late)
-        coord.hass.async_call_later.assert_called_once()
+        # Je Ausfall ein Versuch nach 1 Minute; die veraltete Antwort dazwischen plant keinen.
+        assert [c.args[0] for c in coord.hass.async_call_later.call_args_list] == [60, 60]
 
     async def test_malformed_answer_keeps_cache_and_retries(self):
         coord = _make_coordinator()

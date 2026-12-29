@@ -259,6 +259,55 @@ def _parse_user_input(user_input: dict[str, Any], default_name: str) -> dict[str
     return data
 
 
+def _location_unique_id(lat: float, lon: float) -> str:
+    """Kennung eines Standorts, zugleich unique_id des Eintrags."""
+    return f"{round(lat, 5)}_{round(lon, 5)}"
+
+
+def _entry_location_id(entry: config_entries.ConfigEntry) -> str | None:
+    """Kennung des Orts, an dem ein Eintrag wirklich steht (Options vor Data).
+
+    Sie kann von seiner unique_id abweichen: Bis v3.4 blieb diese beim
+    Verschieben über die Optionen unverändert.
+    """
+    coords = _valid_coords(*(
+        entry.options.get(key, entry.data.get(key)) for key in (CONF_LATITUDE, CONF_LONGITUDE)
+    ))
+    return None if coords is None else _location_unique_id(*coords)
+
+
+def _location_taken(
+    hass: HomeAssistant, location_id: str, own_entry_id: str | None = None
+) -> bool:
+    """Gehört der Ort einem anderen Eintrag, nach unique_id oder nach Koordinaten?"""
+    return any(
+        location_id in (entry.unique_id, _entry_location_id(entry))
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.entry_id != own_entry_id
+    )
+
+
+def _move_blocked(
+    hass: HomeAssistant, entry: config_entries.ConfigEntry, location_id: str
+) -> bool:
+    """Würde der Eintrag an einen belegten Ort verschoben?
+
+    Zwei Einträge, die schon am selben Ort stehen, bleiben änderbar.
+    """
+    return location_id != _entry_location_id(entry) and _location_taken(
+        hass, location_id, entry.entry_id
+    )
+
+
+def _new_unique_id(
+    hass: HomeAssistant, entry: config_entries.ConfigEntry, location_id: str
+) -> str | None:
+    """unique_id beim Speichern: die des Orts, bei einem Doppel die bisherige."""
+    if _location_taken(hass, location_id, entry.entry_id):
+        return entry.unique_id
+    return location_id
+
+
 async def _outside_inca_domain(hass: HomeAssistant, data: dict[str, Any]) -> bool:
     """Nur eine eindeutige Gebietsantwort darf die Auswahl ändern."""
     if not any(
@@ -283,8 +332,8 @@ async def _outside_inca_domain(hass: HomeAssistant, data: dict[str, Any]) -> boo
     return False
 
 
-def _defaults_without_inca(data: dict[str, Any]) -> dict[str, Any]:
-    """Die übrigen Eingaben für die Bestätigung in beiden Formularen erhalten."""
+def _form_defaults(data: dict[str, Any]) -> dict[str, Any]:
+    """Eingaben für ein erneut gezeigtes Formular (Optionen, Neu konfigurieren)."""
     return {
         "name": data[CONF_NAME],
         "lat": data[CONF_LATITUDE],
@@ -297,8 +346,8 @@ def _defaults_without_inca(data: dict[str, Any]) -> dict[str, Any]:
         "open_meteo_forecast_days": data[CONF_OPEN_METEO_FORECAST_DAYS],
         "enable_alignment": data[CONF_FORECAST_ALIGNMENT],
         "reference_sensor": data[CONF_REFERENCE_SENSOR],
-        "enable_precipitation_location": False,
-        "enable_location_current": False,
+        "enable_precipitation_location": data.get(CONF_ENABLE_PRECIPITATION_LOCATION, False),
+        "enable_location_current": data.get(CONF_ENABLE_LOCATION_CURRENT, False),
         "enable_rain_nowcast": data.get(CONF_ENABLE_RAIN_NOWCAST, DEFAULT_ENABLE_RAIN_NOWCAST),
     }
 
@@ -320,15 +369,30 @@ class GeoSphereOptionsFlowHandler(config_entries.OptionsFlow):
             data = _parse_user_input(user_input, self.config_entry.title)
             for key in _INCA_SWITCHES:
                 data[key] = inca_location_enabled(data.get(key), data[CONF_STATION_ID])
-            if await _outside_inca_domain(self.hass, data):
+            location_id = _location_unique_id(data[CONF_LATITUDE], data[CONF_LONGITUDE])
+            error: str | None = None
+            if _move_blocked(self.hass, self.config_entry, location_id):
+                error = "already_configured"
+            elif await _outside_inca_domain(self.hass, data):
+                data.update(dict.fromkeys(_INCA_SWITCHES, False))
+                error = "inca_out_of_domain"
+            elif _move_blocked(self.hass, self.config_entry, location_id):
+                # Ein anderer Flow war während der INCA-Abfrage schneller.
+                error = "already_configured"
+            if error is not None:
                 return self.async_show_form(
                     step_id="init",
-                    data_schema=self._build_schema(**_defaults_without_inca(data)),
-                    errors={"base": "inca_out_of_domain"},
+                    data_schema=self._build_schema(**_form_defaults(data)),
+                    errors={"base": error},
                 )
-            if data[CONF_NAME] != self.config_entry.title:
-                self.hass.config_entries.async_update_entry(self.config_entry, title=data[CONF_NAME])
-
+            # Alles in einem Aufruf, damit der Eintrag nur einmal neu lädt: Beim
+            # Abschluss des Flows findet Home Assistant keine Änderung mehr.
+            self.hass.config_entries.async_update_entry(
+                self.config_entry,
+                title=data[CONF_NAME],
+                unique_id=_new_unique_id(self.hass, self.config_entry, location_id),
+                options=data,
+            )
             return self.async_create_entry(title="", data=data)
 
         # Aktuelle Werte — Options haben Vorrang vor Data
@@ -512,12 +576,16 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             data = _parse_user_input(user_input, self.hass.config.location_name)
-            await self.async_set_unique_id(
-                f"{round(data[CONF_LATITUDE], 5)}_{round(data[CONF_LONGITUDE], 5)}"
-            )
+            location_id = _location_unique_id(data[CONF_LATITUDE], data[CONF_LONGITUDE])
+            await self.async_set_unique_id(location_id)
             self._abort_if_unique_id_configured()
+            if _location_taken(self.hass, location_id):
+                return self.async_abort(reason="already_configured")
             if await _outside_inca_domain(self.hass, data):
                 data.update(dict.fromkeys(_INCA_SWITCHES, False))
+            # Ein anderer Flow kann während der INCA-Abfrage schneller gewesen sein.
+            if _location_taken(self.hass, location_id):
+                return self.async_abort(reason="already_configured")
             return self.async_create_entry(title=data[CONF_NAME], data=data)
 
         return self.async_show_form(
@@ -544,24 +612,28 @@ class GeoSphereAustriaPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             data = _parse_user_input(user_input, entry.title)
-            # unique_id auf neuen Koordinaten setzen; Kollision mit *anderen*
-            # Einträgen verhindern (gleicher Eintrag ist erlaubt).
-            new_unique = f"{round(data[CONF_LATITUDE], 5)}_{round(data[CONF_LONGITUDE], 5)}"
-            existing = await self.async_set_unique_id(new_unique)
-            if existing is not None and existing.entry_id != entry.entry_id:
+            location_id = _location_unique_id(data[CONF_LATITUDE], data[CONF_LONGITUDE])
+            # Weist nur gleichzeitige Flows zum selben Ort ab. Ob ein anderer
+            # Eintrag dort steht, entscheidet _move_blocked.
+            await self.async_set_unique_id(location_id)
+            if _move_blocked(self.hass, entry, location_id):
                 return self.async_abort(reason="reconfigure_unique_id_mismatch")
             if await _outside_inca_domain(self.hass, data):
+                data.update(dict.fromkeys(_INCA_SWITCHES, False))
                 return self.async_show_form(
                     step_id="reconfigure",
-                    data_schema=self._schema_from_defaults(**_defaults_without_inca(data)),
+                    data_schema=self._schema_from_defaults(**_form_defaults(data)),
                     errors={"base": "inca_out_of_domain"},
                 )
+            # Ein anderer Flow kann während der INCA-Abfrage schneller gewesen sein.
+            if _move_blocked(self.hass, entry, location_id):
+                return self.async_abort(reason="reconfigure_unique_id_mismatch")
             # Überall haben Options Vorrang vor Data. Hat der Options-Flow
             # schon Werte gespeichert, müssen sie mitgezogen werden, sonst
             # bliebe die Rekonfiguration wirkungslos.
             changed = self.hass.config_entries.async_update_entry(
                 entry,
-                unique_id=new_unique,
+                unique_id=_new_unique_id(self.hass, entry, location_id),
                 data=data,
                 title=data[CONF_NAME],
                 options={

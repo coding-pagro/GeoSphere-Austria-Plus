@@ -67,8 +67,7 @@ jobs:
         # PYTEST_DISABLE_PLUGIN_AUTOLOAD keeps the environment deterministic and
         # matches local development on Windows. asyncio and pytest_cov must
         # therefore be loaded explicitly via -p.
-        # --cov-fail-under=80 acts as a guardrail (baseline ~86 % at time of
-        # introduction) — raise it when fresh tests genuinely lift the floor.
+        # --cov-fail-under=95 acts as a guardrail (measured: 99 %).
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
         run: |
@@ -76,7 +75,7 @@ jobs:
             --cov=custom_components/geosphere_austria_plus \
             --cov-report=term-missing \
             --cov-report=xml \
-            --cov-fail-under=80
+            --cov-fail-under=95
 
       - name: Upload coverage to Codecov
         # Only from the Python 3.14 matrix entry to avoid double-counting.

@@ -285,11 +285,21 @@ class TestCoordinator:
         await _update(coord, _run_of(at(12)), at(13, 20))
         assert _usable(coord, at(13, 29)) and not _usable(coord, at(13, 30))
 
-    async def test_first_failure_schedules_no_retry(self):
+    async def test_first_failure_schedules_a_retry(self):
         coord = _make_coordinator()
         with pytest.raises(_UpdateFailed):
             await _update(coord, DOWN, at(12))
+        coord.hass.async_call_later.assert_called_once()
+
+    async def test_only_a_failure_after_stale_schedules_a_retry(self):
+        coord = _make_coordinator()
+        await _update(coord, _run_of(at(12)), at(12, 31))
+        assert await _update(coord, _run_of(at(12)), at(13, 31)) == []
         coord.hass.async_call_later.assert_not_called()
+        with pytest.raises(_UpdateFailed):
+            await _update(coord, DOWN, at(13, 46))
+        assert coord.hass.async_call_later.call_args.args[0] == 60
+        assert coord._serving_cache is False
 
     async def test_stale_ends_the_error_phase_and_warns_once(self, caplog):
         coord = _make_coordinator()

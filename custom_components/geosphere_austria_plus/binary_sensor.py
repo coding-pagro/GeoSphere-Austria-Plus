@@ -39,7 +39,7 @@ async def async_setup_entry(
 class RainExpectedBinarySensor(
     CoordinatorEntity[GeoSphereRainNowcastCoordinator], BinarySensorEntity
 ):
-    """Ein, wenn einer der nächsten vier Schritte mindestens 0,1 mm bringt."""
+    """Ein, wenn einer der nächsten vier Schritte mindestens 0,02 mm bringt."""
 
     _attr_has_entity_name = True
     _attr_attribution = ATTRIBUTION

@@ -32,6 +32,7 @@ from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
+from .api import describe_error
 from .const import (
     ATTRIBUTION,
     DOMAIN,
@@ -688,7 +689,7 @@ class GeoSpherePrecipitationTotalSensor(
                     "%s: Gespeicherter Zählerstand ist nicht lesbar, der Zähler "
                     "beginnt bei 0: %s",
                     self.entity_id,
-                    err,
+                    describe_error(err),
                 )
         await super().async_added_to_hass()
         self._book()
@@ -757,6 +758,8 @@ class GeoSphereWarningSensor(
     _attr_has_entity_name = True
     _attr_attribution = ATTRIBUTION
     _attr_translation_key = "warning_level"
+    # Lange Texte, die sich kaum ändern: nur am Zustand, nicht in der Datenbank
+    _unrecorded_attributes = frozenset({"warnings"})
 
     def __init__(
         self,
@@ -903,6 +906,8 @@ class AirQualitySensor(_AirQualityBase):
 
     # Narrow the inherited attribute type so mypy sees the custom .param field.
     entity_description: AirQualitySensorDescription
+    # 24 Werte je Zustand: nur am Zustand, nicht in der Datenbank
+    _unrecorded_attributes = frozenset({"forecast"})
 
     def __init__(
         self,
@@ -963,32 +968,24 @@ class AirQualityIndexSensor(_AirQualityBase):
         self._attr_unique_id = f"geosphere_plus_{entry_id}_aqi"
         self._attr_device_info = _make_device_info(entry_id, location_name)
 
+    def _levels(self) -> dict[str, int]:
+        """EU-Luftqualitätsstufe je Schadstoff, der für die laufende Stunde einen Wert hat."""
+        data = self.coordinator.data or {}
+        idx = self._current_index()
+        if idx is None:
+            return {}
+        return {
+            param: _compute_aqi_level(values[idx], param)
+            for param in AQI_BREAKPOINTS
+            if (values := data.get(param)) and idx < len(values) and values[idx] is not None
+        }
+
     @property
     def native_value(self) -> int | None:
         """Höchster EU-Luftqualitätsindex aller Schadstoffe (1=Gut, 6=Extrem schlecht)."""
-        data = self.coordinator.data
-        if not data:
-            return None
-        idx = self._current_index()
-        if idx is None:
-            return None
-        indices = []
-        for param in AQI_BREAKPOINTS:
-            values = data.get(param)
-            if values and idx < len(values):
-                indices.append(_compute_aqi_level(values[idx], param))
-        return max(indices) if indices else None
+        return max(self._levels().values(), default=None)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """EU-Luftqualitätsstufe je Schadstoff."""
-        data = self.coordinator.data or {}
-        idx = self._current_index()
-        attrs: dict[str, Any] = {}
-        if idx is None:
-            return attrs
-        for param, attr_key in _AQI_ATTR_KEY.items():
-            values = data.get(param)
-            if values and idx < len(values):
-                attrs[attr_key] = _compute_aqi_level(values[idx], param)
-        return attrs
+        return {_AQI_ATTR_KEY[param]: level for param, level in self._levels().items()}

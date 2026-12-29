@@ -23,6 +23,7 @@ from .const import (
     DATA_WARNINGS,
     DOMAIN,
 )
+from .coordinator import rounded_location
 
 # Vollredaktion für Felder, die nicht für Diagnose nötig sind.
 TO_REDACT = {"station_id"}
@@ -48,14 +49,15 @@ def _seconds(value: Any) -> int | None:
 
 
 def _name_without_location(coord: Any) -> Any:
-    """Name des Coordinators ohne die exakten Koordinaten bzw. die Stations-ID am Ende."""
+    """Name des Coordinators ohne die Koordinaten bzw. die Stations-ID am Ende."""
     name = getattr(coord, "name", None)
     if not isinstance(name, str):
         return name
     lat, lon = getattr(coord, "lat", None), getattr(coord, "lon", None)
-    return name.removesuffix(f"_{lat}_{lon}").removesuffix(
-        f"_{getattr(coord, 'station_id', None)}"
-    )
+    if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+        rounded_lat, rounded_lon = rounded_location(lat, lon)
+        name = name.removesuffix(f"_{rounded_lat}_{rounded_lon}")
+    return name.removesuffix(f"_{getattr(coord, 'station_id', None)}")
 
 
 def _coordinator_snapshot(coord: Any) -> dict[str, Any]:

@@ -419,12 +419,13 @@ class TestIncaDomain:
         coord._cancel_reset_listener = None
         tasks = []
 
-        def schedule(coro):
+        def schedule(coro, name=None):
             task = asyncio.create_task(coro)
             tasks.append(task)
             return task
 
         coord.hass.async_create_task.side_effect = schedule
+        coord.hass.async_create_background_task.side_effect = schedule
         coord.data = coord._last_good_data = {
             "day_start": PREV_START_LOCAL, "day_sums": {"2026-12-06": 2.0},
             "has_rr": True, "available": True, "value": 2.0, "last_valid_ts": DAY_START_UTC,
@@ -456,7 +457,7 @@ class TestIncaDomain:
             for trigger in (retry, reset):
                 trigger(now)
                 await tasks[-1]
-            assert coord.hass.async_create_task.call_count == 2
+            assert len(tasks) == 2
             assert coord.update_interval is None
             assert fetch.await_count == 2
             coord.hass.async_call_later.assert_called_once()
