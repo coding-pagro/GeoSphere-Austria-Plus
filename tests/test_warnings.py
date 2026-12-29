@@ -135,16 +135,6 @@ class TestGetWarnings:
         [warning] = await GeoSphereApi(session).get_warnings(48.21, 16.37)
         assert (warning["type_id"], warning["level"]) == (1, 2)
 
-    @pytest.mark.parametrize("warning", [
-        {}, {"type": "Warning", "properties": {}}, {"type": "Warning", "data": _SAMPLE_WARNING},
-    ])
-    async def test_unknown_format_is_an_error(self, warning):
-        """Nie „Keine Warnung“ zeigen, wenn GeoSphere eine Warnung meldet."""
-        payload = {"properties": {"warnings": [warning]}}
-        session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
-        with pytest.raises(GeoSphereApiError, match="Fehler beim Abrufen der Warnungen"):
-            await GeoSphereApi(session).get_warnings(48.21, 16.37)
-
     async def test_empty_warnings_list(self):
         session = MagicMock()
         session.get = MagicMock(return_value=_make_mock_response(_EMPTY_RESPONSE))
@@ -518,11 +508,14 @@ class TestCurrentAndUpcomingWarnings:
 class TestUnreadableWarnings:
     """Meldet GeoSphere eine Warnung, darf Plus nie „Keine Warnung“ zeigen."""
 
-    LEVELS = (None, "", False, 0, -1, 0.9, "gelb")
+    PAST = {"start": "1", "end": "2"}
+    CURRENT = {"start": "1", "end": "4000000000"}
+    UPCOMING = {"start": "3000000000", "end": "4000000000"}
 
     @staticmethod
-    def _warning(level, **fields):
-        return {"type": "Warning", "properties": {**_SAMPLE_WARNING, "warnstufeid": level, **fields}}
+    def _warning(level=3, times=CURRENT, **fields):
+        fields = {**_SAMPLE_WARNING, "warnstufeid": level, "rawinfo": times, **fields}
+        return {"type": "Warning", "properties": fields}
 
     @staticmethod
     async def _refresh(coordinator, *warnings):
@@ -530,36 +523,70 @@ class TestUnreadableWarnings:
         session = MagicMock(get=MagicMock(return_value=_make_mock_response(payload)))
         coordinator._api._session = session
         await coordinator.async_refresh()
+        assert coordinator.last_update_success is True
+
+    @staticmethod
+    def _states(coordinator):
+        """Warnstufe, aktuell, angekündigt; die Attribute müssen lesbar bleiben."""
+        sensors = [cls(coordinator, "e", "Wien") for cls in (
+            GeoSphereWarningSensor, GeoSphereCurrentWarningSensor, GeoSphereUpcomingWarningSensor,
+        )]
+        assert all(None not in [w["level"] for w in s.extra_state_attributes["warnings"]]
+                   for s in sensors)
+        return [s.native_value for s in sensors]
 
     @pytest.fixture
     def coordinator(self):
         return GeoSphereWarningsCoordinator(MagicMock(), 48.2, 16.4)
 
-    @pytest.mark.parametrize("level", LEVELS)
-    @pytest.mark.parametrize("cached", [[], [{"start": "1", "end": "2"}]])
-    async def test_no_all_clear_from_the_cache(self, coordinator, level, cached):
-        """Leer oder nur mit abgelaufenen Warnungen."""
-        await self._refresh(coordinator, *(self._warning(2, rawinfo=raw) for raw in cached))
-        assert coordinator.last_update_success is True
-        await self._refresh(coordinator, self._warning(level))
-        assert coordinator.last_update_success is False
+    BROKEN = [
+        None, "x", {}, {"type": "Warning", "data": _SAMPLE_WARNING}, {"properties": None},
+        *({"properties": {"warnstufeid": level}}
+          for level in (None, "", False, True, 0, -1, 0.9, 1.9, "gelb", float("inf"))),
+        *({"properties": {"warnstufeid": 3, "rawinfo": times}}
+          for times in ({"end": 1000000000000}, {"start": 10**30}, {"start": "morgen"})),
+    ]
+
+    @pytest.mark.parametrize("broken", BROKEN)
+    async def test_unknown_instead_of_all_clear(self, coordinator, broken):
         await self._refresh(coordinator)
-        assert (coordinator.last_update_success, coordinator.data) == (True, [])
+        assert self._states(coordinator) == [0, 0, 0]
+        await self._refresh(coordinator, broken)
+        assert self._states(coordinator) == [None, None, None]
+        await self._refresh(coordinator)
+        assert self._states(coordinator) == [0, 0, 0]
 
-    async def test_known_warnings_bridge_the_error(self, coordinator):
-        await self._refresh(coordinator, self._warning(2, rawinfo={"start": "1", "end": "4000000000"}))
-        await self._refresh(coordinator, self._warning(None))
-        assert coordinator.last_update_success is True
-        assert [w["level"] for w in coordinator.data] == [2]
+    @pytest.mark.parametrize(("times", "expected"), [
+        (PAST, [None, None, None]), (CURRENT, [3, 3, None]), (UPCOMING, [3, None, 3]),
+    ])
+    async def test_readable_warnings_survive(self, coordinator, times, expected):
+        await self._refresh(coordinator, {}, self._warning(3, times))
+        assert self._states(coordinator) == expected
 
-    @pytest.mark.parametrize("broken", [None, "x", {}, {"properties": None}])
-    async def test_readable_warnings_survive(self, coordinator, broken, caplog):
-        for _ in range(2):
-            await self._refresh(coordinator, broken, self._warning(3))
-            assert [w["level"] for w in coordinator.data] == [3]
+    async def test_stays_unknown_when_the_readable_warning_ends(self, coordinator):
+        """Auch ohne neuen Abruf und während eines Ausfalls."""
+        await self._refresh(coordinator, {}, self._warning())
+        coordinator._api.get_warnings = AsyncMock(side_effect=GeoSphereApiError("503"))
+        await coordinator.async_refresh()
+        assert self._states(coordinator) == [3, 3, None]
+        coordinator._evaluation_time = 4000000000
+        assert self._states(coordinator) == [None, None, None]
+
+    async def test_logged_once(self, coordinator, caplog):
+        for warnings in ([{}], [{}], [], [{}]):
+            await self._refresh(coordinator, *warnings)
         logged = [r.levelname for r in caplog.records if "nicht lesbar" in r.message]
-        assert logged == ["WARNING"]  # nicht bei jedem Abruf
+        assert logged == ["WARNING", "WARNING"]
 
     async def test_missing_times_keep_the_warning(self, coordinator):
-        await self._refresh(coordinator, self._warning(3, rawinfo=None))
-        assert [(w["level"], w["begin"], w["end"]) for w in coordinator.data] == [(3, None, None)]
+        await self._refresh(coordinator, self._warning(times=None))
+        assert self._states(coordinator) == [3, 3, 0]
+
+    @pytest.mark.parametrize("type_id", [[], {}, None, "neu", 99])
+    async def test_unknown_type_keeps_the_level(self, coordinator, type_id):
+        await self._refresh(coordinator, self._warning(warntypid=type_id))
+        assert self._states(coordinator) == [3, 3, 0]
+
+    async def test_higher_level_than_documented(self, coordinator):
+        await self._refresh(coordinator, self._warning("4"))
+        assert self._states(coordinator) == [4, 4, 0]

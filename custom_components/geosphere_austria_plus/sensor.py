@@ -787,15 +787,21 @@ class GeoSphereWarningSensor(
         now = self.coordinator.evaluation_time
         return [
             w for w in (self.coordinator.data or [])
-            if (w.get("end") is None or w["end"] > now) and self._includes(w, now)
+            if w["level"] is not None
+            and (w.get("end") is None or w["end"] > now) and self._includes(w, now)
         ]
 
     @property
-    def native_value(self) -> int:
-        """Höchste Stufe der Warnungen dieses Sensors (0 ohne Warnung)."""
+    def native_value(self) -> int | None:
+        """Höchste Stufe der Warnungen dieses Sensors (0 ohne Warnung).
+
+        „Unbekannt“, wenn nur eine nicht lesbare Warnung vorliegt: Sie könnte für
+        diesen Sensor gelten, 0 wäre eine falsche Entwarnung.
+        """
         warnings = self._active_warnings()
         if not warnings:
-            return 0
+            unreadable = any(w["level"] is None for w in self.coordinator.data or [])
+            return None if unreadable else 0
         return int(max(w["level"] for w in warnings))
 
     @property

@@ -214,6 +214,7 @@ GeoSphere warnt bis zu vier Tage voraus. Drei Sensoren zeigen deshalb die höchs
 - **Attribute:** Jeder Sensor listet seine Warnungen mit Typ, Stufe, Zeitraum, Auswirkungen und Empfehlungen auf. Die Liste zeigt nur den aktuellen Stand und wird nicht im Verlauf gespeichert.
 - **Genauer Wechsel:** Die Sensoren schalten zum Beginn und zum Ende einer Warnung um, nicht erst beim nächsten Abruf. Das gilt auch, wenn die Warnungs-API kurz ausfällt.
 - **Fehlende Zeiten:** Eine Warnung ohne Beginn gilt als laufend, eine ohne Ende bleibt gültig, solange GeoSphere sie liefert.
+- **Unbekannt:** Meldet GeoSphere eine Warnung, die Plus nicht lesen kann, zeigen die Sensoren *Unbekannt* statt *Keine Warnung*, solange keine lesbare Warnung vorliegt.
 
 Unterstützte Warntypen: Sturm, Regen, Schnee, Glatteis, Gewitter, Hitze, Kälte.
 
