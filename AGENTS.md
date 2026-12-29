@@ -99,9 +99,9 @@ Outside the integration, at the repository root:
 - **Failed sources at setup:** Never drop a coordinator (TAWES, INCA, rain nowcast, forecast models, warnings, air quality, Open-Meteo) when its first refresh fails (`_async_refresh_optional` and, for forecasts, `async_first_refresh`); entities must be created unavailable so stale-entity cleanup does not delete them. Setup aborts (`ConfigEntryNotReady`) only if forecast models are selected and no source at all delivers data (`#167`).
 - **No exact coordinates in logs:** Raise `GeoSphereApiError` with `from None`, log exceptions through `describe_error()`, and log or name a location through `rounded_location()` (HA logs coordinator names and, on debug, whole exception chains).
 - **Setup cleanup:** Put a coordinator into `coordinators` before its first refresh; `async_setup_entry` stops everything in there when setup fails.
-- **DataHub requests go through `GeoSphereApi._get`:** It applies the limit shared by all entries. Never call `self._session.get` directly for `API_BASE`.
 - **Stale cache handling:** When cache age expires, `coordinator.data` still holds the old payload. Always read coordinator data through `_valid_data` (checks `last_update_success`) in `weather.py`.
 - **Coordinator subclasses tested without `__init__`:** Anything read by shared update paths (e.g., `GeoSpherePrecipitationLocationCoordinator`) must remain a class attribute or method, not `__init__`-only instance state.
+- **DataHub requests go through `GeoSphereApi._get`:** It applies the limit shared by all entries. Never call `self._session.get` directly for `API_BASE`.
 
 ## Deep-Dive Docs (Read Only When Relevant)
 
