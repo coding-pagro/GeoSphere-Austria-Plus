@@ -467,3 +467,11 @@ _coordinator_module.async_call_later = _forward_async_call_later
 def _empty_store():
     """Start every test without stored files."""
     _MockStore.files.clear()
+
+
+@_pytest.fixture(autouse=True)
+def _fresh_request_limit(monkeypatch):
+    """Eigene Drossel je Test, damit frühere Anfragen keinen Test bremsen (#174)."""
+    from custom_components.geosphere_austria_plus import api, request_limit
+
+    monkeypatch.setattr(api, "DATAHUB_LIMIT", request_limit.RequestLimit(per_second=1000))
