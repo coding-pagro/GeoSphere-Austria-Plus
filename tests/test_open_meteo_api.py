@@ -402,15 +402,27 @@ class TestDayCondition:
     async def test_strong_wind_on_a_dry_day(self, cloud, expected):
         assert await self._condition({}, cloud=cloud, wind_speed_10m_max=10.1) == expected
 
-    async def test_daily_code_without_hourly_codes(self):
+    @pytest.mark.parametrize("hours", [
+        [None] * 24,
+        [0, 0] + [None] * 22,  # nur Nachtstunden
+    ])
+    async def test_daily_code_without_daytime_codes(self, hours):
+        assert await self._partial(hours, daily_code=61) == "rainy"
+
+    async def test_thunderstorm_in_a_missing_hour(self):
+        """Der Tagescode kennt das Gewitter, auch wenn seine Stunde fehlt."""
+        assert await self._partial([0] * 23 + [None], daily_code=95) == "lightning-rainy"
+
+    @staticmethod
+    async def _partial(hours: list, *, daily_code: int) -> str:
         day = _today_plus(1)
         response = _make_daily_response(
-            [day], weather_code=[61], precipitation_sum=[0.4], cloud_cover_mean=[40]
+            [day], weather_code=[daily_code], precipitation_sum=[0.4], cloud_cover_mean=[40]
         )
         response["hourly"] = _hourly_for(day, [40] * 24)
-        response["hourly"]["weather_code"] = [None] * 24
+        response["hourly"]["weather_code"] = hours
         [entry] = await fetch_open_meteo_daily(_make_session(response), 48.21, 16.37)
-        assert entry["condition"] == "rainy"
+        return entry["condition"]
 
     async def test_same_day_as_geosphere_gives_the_same_condition(self):
         """Gleiche Stunden, einmal als sy und einmal als WMO-Code."""

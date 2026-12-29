@@ -374,9 +374,9 @@ Ein Tag ist der ganze Kalendertag in österreichischer Ortszeit, von Mitternacht
 - **Letzter Tag:** Ein künftiger Tag erscheint nur, wenn alle Stunden bis Mitternacht vorliegen. Ohne Open-Meteo sind das heute und morgen, übermorgen kommt mit dem Modelllauf von 12 Uhr UTC am Nachmittag dazu.
 - **Tagessymbol:** Es gilt der erste zutreffende Punkt.
   1. Gewitter zu irgendeiner Stunde des Tages, auch nachts (nur NWP und Open-Meteo).
-  2. Ab **1 mm** Niederschlag am Tag Regen, Schnee oder beides, ab mehr als 10 mm Regen `pouring`.
+  2. Ab **1 mm** Niederschlag am Tag Regen, Schnee oder beides (`snowy-rainy`). Bei mehr als 10 mm Regen ohne nennenswerten Schnee `pouring`.
   3. Ein Niederschlagssymbol des Modells am Tag, auch bei weniger als 1 mm (nur NWP und Open-Meteo).
-  4. Die mittlere Bewölkung am Tag, bei starkem Wind `windy`.
+  4. Die mittlere Bewölkung am Tag, bei starkem Wind `windy` oder `windy-variant`.
 
   „Am Tag“ heißt hier 6 bis 21 Uhr Sonnenzeit. Auf der Uhr sind das in Wien im Winter die Stunden von 6 bis 21 Uhr und im Sommer die von 7 bis 22 Uhr.
 - **Open-Meteo-Tage nach einer Zeitumstellung:** Open-Meteo rechnet alle Tage mit dem Zeitversatz von heute. Tage nach einer bevorstehenden Zeitumstellung sind dort um eine Stunde verschoben. Die GeoSphere-Tage sind nicht betroffen.

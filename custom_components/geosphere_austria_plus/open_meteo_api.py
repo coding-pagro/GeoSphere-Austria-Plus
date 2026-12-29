@@ -60,7 +60,6 @@ async def fetch_open_meteo_daily(
     times: list[str] = daily["time"]
     hourly: dict[str, Any] = data.get("hourly") or {}
     daytime_cloud_cover = _hourly_by_day(hourly, "cloud_cover", lon, utc_offset)
-    codes = _hourly_by_day(hourly, "weather_code")
     daytime_codes = _hourly_by_day(hourly, "weather_code", lon, utc_offset)
     result: list[dict[str, Any]] = []
 
@@ -82,12 +81,13 @@ async def fetch_open_meteo_daily(
         clouds = daytime_cloud_cover.get(day_str)
         cloud_cover = sum(clouds) / len(clouds) if clouds else _v("cloud_cover_mean")
         rain, snow = _rain_and_snow(_v("precipitation_sum"), _v("snowfall_sum"))
-        # Der Tagescode ist der höchste aller 24 Stunden. Er allein machte aus etwas
-        # Regen in der Nacht einen Regentag und gilt nur, wenn die Stunden fehlen.
+        # Der Tagescode ist der höchste aller 24 Stunden und zeigt damit jedes Gewitter.
+        # Für den Niederschlag gelten die Stunden am Tag: Mit dem Tagescode machte
+        # etwas Regen in der Nacht einen Regentag. Er gilt nur, wenn sie alle fehlen.
         daily_code = [_v("weather_code")]
         condition = day_condition(
-            all_sy=_to_sy(codes.get(day_str, daily_code)),
-            daytime_sy=_to_sy(daytime_codes.get(day_str, []) if day_str in codes else daily_code),
+            all_sy=_to_sy(daily_code),
+            daytime_sy=_to_sy(daytime_codes.get(day_str, daily_code)),
             rain=rain,
             snow=snow,
             cloud_cover=None if cloud_cover is None else cloud_cover / 100,
@@ -136,18 +136,15 @@ def _utc_offset(data: dict[str, Any]) -> timedelta:
 
 
 def _hourly_by_day(
-    hourly: dict[str, Any],
-    key: str,
-    lon: float | None = None,
-    utc_offset: timedelta = timedelta(0),
+    hourly: dict[str, Any], key: str, lon: float, utc_offset: timedelta
 ) -> dict[str, list[float]]:
-    """Vorhandene Stundenwerte je Tag der Antwort, mit lon nur jene im Tagesfenster."""
+    """Vorhandene Stundenwerte im Tagesfenster je Tag der Antwort."""
     by_day: dict[str, list[float]] = defaultdict(list)
     for time_str, value in zip(hourly.get("time", []), hourly.get(key, [])):
         if value is None:
             continue
         dt = datetime.fromisoformat(time_str)
-        if lon is None or in_daily_window(dt - utc_offset, lon):
+        if in_daily_window(dt - utc_offset, lon):
             by_day[dt.date().isoformat()].append(float(value))
     return by_day
 
