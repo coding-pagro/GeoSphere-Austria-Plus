@@ -189,8 +189,11 @@ class _RetryMixin:
     _max_cache_age: timedelta
     _serving_cache: bool
     _expiry_logged: bool
-    # Klassenattribut, weil Tests Koordinatoren ohne __init__ bauen
+    # Klassenattribute, weil Tests Koordinatoren ohne __init__ bauen
     _retries_stopped: bool = False
+    # True, wenn der nächste Fehler selbst zu melden ist: Home Assistant schweigt,
+    # sobald last_update_success schon False ist.
+    _report_failure: bool = False
 
     if TYPE_CHECKING:
         # Nur für mypy: Zur Laufzeit stünde die Methode in der MRO vor
@@ -276,8 +279,10 @@ class _RetryMixin:
         delay = _RETRY_INTERVALS[self._retry_step]
         self._retry_step = min(self._retry_step + 1, len(_RETRY_INTERVALS) - 1)
         if not has_cache:
-            # Nur Debug: Den Fehler selbst meldet schon Home Assistant.
-            _LOGGER.debug(
+            # Sonst nur Debug: Den Fehler selbst meldet schon Home Assistant.
+            log = _LOGGER.warning if self._report_failure else _LOGGER.debug
+            self._report_failure = False
+            log(
                 "%s nicht erreichbar, noch keine Daten zum Überbrücken (Retry in %d min): %s",
                 label, delay, describe_error(err),
             )
@@ -990,6 +995,8 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
     _update_lock: asyncio.Lock | None = None
     # Stunde, die beim letzten Abruf lief; None beim Nowcast
     running_hour: datetime | None = None
+    # Eigener Verweis: _pending_retry_task wird schon geleert, bevor der Abruf endet.
+    _first_refresh_task: asyncio.Task[None] | None = None
 
     def __init__(
         self,
@@ -1066,16 +1073,28 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
 
         Antwortet das Modell nicht rechtzeitig, läuft der Abruf im Hintergrund
         weiter, und die Entität ist bis dahin nicht verfügbar. stop_retries bricht
-        ihn ab wie einen Retry.
+        ihn ab.
         """
         task = self.hass.async_create_background_task(
             self.async_refresh(), name=f"{DOMAIN} Erster Abruf {self.model}"
         )
-        self._pending_retry_task = task
+        self._first_refresh_task = task
         _, pending = await asyncio.wait({task}, timeout=FORECAST_SETUP_WAIT)
         if pending:
             # Home Assistant beginnt mit True, auch ohne Daten.
             self.last_update_success = False
+            self._report_failure = True
+
+    async def async_wait_first_refresh(self) -> None:
+        """Das Ende des ersten Abrufs abwarten, ohne ihn bei einem Abbruch mitzunehmen."""
+        if self._first_refresh_task is not None:
+            await asyncio.wait({self._first_refresh_task})
+
+    def stop_retries(self) -> None:
+        """Zusätzlich den ersten Abruf abbrechen, falls er noch läuft."""
+        super().stop_retries()
+        if self._first_refresh_task is not None:
+            self._first_refresh_task.cancel()
 
     async def _async_update_data(self) -> list[dict[str, Any]]:
         """Abrufe nacheinander ausführen.
@@ -1104,10 +1123,12 @@ class GeoSphereForecastCoordinator(_RetryMixin, DataUpdateCoordinator[list[dict[
         start = day_start(local_day(requested)) if history is not None else None
         try:
             if kind == "fetch" and point is not None:
-                data, series = await asyncio.gather(
-                    self._api.get_forecast(self.lat, self.lon, self.model, start),
-                    self._fetch_station_series(point),
-                )
+                station = asyncio.ensure_future(self._fetch_station_series(point))
+                try:
+                    data = await self._api.get_forecast(self.lat, self.lon, self.model, start)
+                    series = await station
+                finally:
+                    station.cancel()  # Scheitert der Hauptabruf, liefe er sonst weiter.
             else:
                 data = await self._api.get_forecast(self.lat, self.lon, self.model, start)
             if history is not None:

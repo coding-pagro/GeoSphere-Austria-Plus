@@ -356,13 +356,15 @@ async def _async_setup_coordinators_and_platforms(
         await _async_refresh_optional(om_coordinator, "Open-Meteo")
 
     # Ohne Modelle bleibt der Eintrag geladen, dort gab es nie einen Abbruch.
-    if models and not any(
-        coord.last_update_success and coord.data is not None
-        for coord in _iter_coordinators(coordinators)
-    ):
-        raise ConfigEntryNotReady(
-            translation_domain=DOMAIN, translation_key="no_source_available"
-        )
+    if models and not _any_source_delivered(coordinators):
+        # Läuft noch ein erster Abruf, dessen Ende abwarten: Ein Abbruch begänne ihn
+        # von vorn, und ein langsames Modell als einzige Quelle startete nie.
+        for fc in coordinators[DATA_FORECASTS].values():
+            await fc.async_wait_first_refresh()
+        if not _any_source_delivered(coordinators):
+            raise ConfigEntryNotReady(
+                translation_domain=DOMAIN, translation_key="no_source_available"
+            )
 
     # Set für aktive Entity-Unique-IDs upfront initialisieren, damit Cleanup
     # auch dann robust läuft, wenn eine Plattform mid-setup eine Exception wirft.
@@ -402,6 +404,14 @@ async def _async_setup_coordinators_and_platforms(
             ent_reg.async_remove(reg_entry.entity_id)
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+
+
+def _any_source_delivered(coordinators: dict[str, Any]) -> bool:
+    """True, wenn mindestens ein Coordinator gültige Daten hat."""
+    return any(
+        coord.last_update_success and coord.data is not None
+        for coord in _iter_coordinators(coordinators)
+    )
 
 
 def _station_point_getter(

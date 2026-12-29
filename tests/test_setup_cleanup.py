@@ -370,7 +370,7 @@ async def test_slow_model_does_not_hold_up_the_setup(slow):
 
     updated = MagicMock()
     forecast.async_add_listener(updated)
-    task = forecast._pending_retry_task
+    task = forecast._first_refresh_task
     slow.release.set()
     await task
     assert forecast.last_update_success is True
@@ -404,7 +404,7 @@ async def test_unload_cancels_a_first_fetch_that_is_still_running(slow):
     forecast = c.GeoSphereForecastCoordinator(hass, 48.2, 16.4, MODEL)
     forecast._api = slow
     await forecast.async_first_refresh()
-    task = forecast._pending_retry_task
+    task = forecast._first_refresh_task
     hass.data = {DOMAIN: {"id": {DATA_FORECASTS: {MODEL: forecast}}}}
     await integration.async_unload_entry(hass, _entry([MODEL]))
     with pytest.raises(asyncio.CancelledError):
@@ -423,10 +423,152 @@ async def test_cancelled_setup_cancels_the_first_fetch():
     ):
         setup = asyncio.create_task(integration.async_setup_entry(hass, _entry([MODEL])))
         await slow.started.wait()
-        task = created[-1]._pending_retry_task
+        task = created[-1]._first_refresh_task
         setup.cancel()
         with pytest.raises(asyncio.CancelledError):
             await setup
         with pytest.raises(asyncio.CancelledError):
             await task
     assert created[-1].shut_down
+
+
+NOWCAST = "nowcast-v1-15min-1km"
+
+
+def _setup(hass, created, get_forecast, models, *, warnings_up=False, **data):
+    """Einrichtung mit echten Coordinatoren; nur die Vorhersage antwortet nach Vorgabe."""
+    entry = _entry(models, forecast_alignment=False, **data)
+
+    async def _run():
+        with (
+            _track(created),
+            patch.object(integration, "er") as er,
+            patch.object(c.GeoSphereApi, "get_forecast", get_forecast),
+        ):
+            er.async_entries_for_config_entry.return_value = []
+            if not warnings_up:
+                return await integration.async_setup_entry(hass, entry)
+            with patch.object(c.GeoSphereApi, "get_warnings", AsyncMock(return_value=[])):
+                return await integration.async_setup_entry(hass, entry)
+
+    return entry, asyncio.create_task(_run())
+
+
+async def test_slow_model_as_only_source_is_waited_for(slow):
+    """Ein Abbruch nach der Wartezeit begänne den Abruf bei jedem Versuch von vorn (#167)."""
+    hass, created = _hass(), []
+    _, setup = _setup(hass, created, slow.get_forecast, [NOWCAST])
+    await slow.started.wait()
+    await asyncio.sleep(0.05)
+    assert not setup.done()
+    slow.release.set()
+    assert await setup is True
+    assert hass.data[DOMAIN]["id"][DATA_FORECASTS][NOWCAST].data == slow.hours
+
+
+async def test_setup_goes_on_without_the_slow_model_if_another_source_works(slow):
+    hass, created = _hass(), []
+    _, setup = _setup(hass, created, slow.get_forecast, [NOWCAST], warnings_up=True)
+    assert await setup is True
+    forecast = hass.data[DOMAIN]["id"][DATA_FORECASTS][NOWCAST]
+    assert forecast.last_update_success is False
+    slow.release.set()
+    await forecast.async_wait_first_refresh()
+    assert forecast.last_update_success is True
+
+
+async def test_failure_after_the_wait_is_logged_with_its_cause(slow, caplog):
+    """Home Assistant meldet ihn nicht mehr, weil die Quelle schon als ausgefallen gilt."""
+    hass = _hass()
+    timers = _Timers(hass)
+    forecast = c.GeoSphereForecastCoordinator(hass, 48.20817, 16.37386, MODEL)
+
+    async def _late_failure(*_args):
+        await slow.release.wait()
+        raise c.GeoSphereApiError("503 bei 48.20817")
+
+    forecast._api = MagicMock(get_forecast=_late_failure)
+    await forecast.async_first_refresh()
+    slow.release.set()
+    await forecast.async_wait_first_refresh()
+    causes = [r for r in caplog.records if "503" in r.getMessage()]
+    assert [r.levelname for r in causes] == ["WARNING"]
+    assert "48.20817" not in caplog.text
+    assert timers.delays == [1]
+
+    with caplog.at_level("DEBUG"):
+        timers.fire()
+        await forecast._pending_retry_task
+    assert [r.levelname for r in caplog.records if "503" in r.getMessage()] == ["WARNING", "DEBUG"]
+
+
+async def test_setup_failing_after_the_wait_cancels_the_first_fetch(slow):
+    hass, created = _hass(), []
+    hass.config_entries.async_forward_entry_setups.side_effect = RuntimeError("Plattform")
+    _, setup = _setup(hass, created, slow.get_forecast, [NOWCAST], warnings_up=True)
+    with pytest.raises(RuntimeError, match="Plattform"):
+        await setup
+    (forecast,) = [x for x in created if isinstance(x, c.GeoSphereForecastCoordinator)]
+    await forecast.async_wait_first_refresh()
+    assert forecast._first_refresh_task.cancelled()
+    assert forecast.data is None
+
+
+async def test_one_failing_model_keeps_the_other_and_recovers():
+    hass, created, down = _hass(), [], {NOWCAST}
+    timers = _Timers(hass)
+    hours = [{"datetime": "2026-12-29T12:00:00+00:00"}]
+
+    async def _get(_self, _lat, _lon, model, *_args):
+        if model in down:
+            raise c.GeoSphereApiError("503")
+        return hours
+
+    other = "nowcast-v2"
+    _, setup = _setup(
+        hass, created, _get, [NOWCAST, other],
+        station_id="", enable_warnings=False, enable_air_quality=False,
+        enable_precipitation_location=False, enable_location_current=False,
+    )
+    assert await setup is True
+    forecasts = hass.data[DOMAIN]["id"][DATA_FORECASTS]
+    assert (forecasts[NOWCAST].last_update_success, forecasts[other].last_update_success) == (
+        False, True,
+    )
+    down.clear()
+    with patch.object(c.GeoSphereApi, "get_forecast", _get):
+        timers.fire()
+        await forecasts[NOWCAST]._pending_retry_task
+    assert forecasts[NOWCAST].last_update_success is True
+    assert forecasts[NOWCAST].data == hours
+
+
+@pytest.mark.parametrize("unload", [False, True])
+async def test_station_series_ends_with_the_main_fetch(unload):
+    """Weder ein Fehler des Hauptabrufs noch das Entladen lässt den Zusatzabruf laufen."""
+    hass, cancelled, started = _hass(), [], asyncio.Event()
+    _Timers(hass)
+    forecast = c.GeoSphereForecastCoordinator(
+        hass, 48.2, 16.4, NOWCAST, station_point=lambda: (47.0, 15.0)
+    )
+
+    async def _get(lat, *_args):
+        if lat == 48.2 and not unload:
+            await started.wait()
+            raise c.GeoSphereApiError("503")
+        if lat != 48.2:
+            started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(lat)
+            raise
+
+    forecast._api = MagicMock(get_forecast=_get)
+    first = asyncio.create_task(forecast.async_first_refresh())
+    await started.wait()
+    if unload:
+        forecast.stop_retries()
+    await first
+    await asyncio.sleep(0)
+    assert sorted(cancelled) == ([47.0, 48.2] if unload else [47.0])
