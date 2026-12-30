@@ -68,7 +68,7 @@ Fällt GeoSphere kurz aus, bleiben die letzten Werte stehen. Dauert der Ausfall 
 - **Open-Meteo fällt länger aus:** Die Tagesvorhersage endet mit den GeoSphere-Tagen.
 - **Ausfall beim Start:** Die Entitäten der betroffenen Quelle sind *Nicht verfügbar* und kommen von selbst zurück. Nur wenn Vorhersagemodelle gewählt sind und gar keine Quelle antwortet, wiederholt Home Assistant die ganze Einrichtung.
 
-Die Idee, alte Werte nur begrenzt weiterzuverwenden, stammt aus [GeoSphere Austria Next](https://github.com/slettmayer/ha-geosphere-next/blob/main/docs/tech/ARCHITECTURE.md) von [slettmayer](https://github.com/slettmayer). Die Umsetzung in Plus ist eigenständig.
+Die Idee, alte Werte nur begrenzt weiterzuverwenden, stammt aus [Austria Weather (GeoSphere)](https://github.com/slettmayer/ha-geosphere-next/blob/main/docs/tech/ARCHITECTURE.md) von [slettmayer](https://github.com/slettmayer). Die Umsetzung in Plus ist eigenständig.
 
 ## Anfragelimit von GeoSphere
 

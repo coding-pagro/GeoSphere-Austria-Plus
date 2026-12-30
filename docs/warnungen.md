@@ -18,7 +18,7 @@ Hinter dem Text steht eine Zahl: 0 = keine, 1 = gelb, 2 = orange, 3 = rot.
 
 - **Automation:** „Ab Orange“ ist ein numerischer Auslöser mit „über 1“. Ein fertiges Beispiel steht unter [Automationen](automationen.md#warnung-ab-orange-aufs-handy).
 - **Vorlage:** Der Zustand muss erst in eine Zahl umgewandelt werden: `{{ states('sensor.wien_warnstufe_aktuell') | int(0) > 1 }}`. Ein nicht verfügbarer Sensor zählt dabei als 0, also wie „Keine Warnung“.
-- **Sichere Entwarnung:** `{{ is_state('sensor.wien_warnstufe_aktuell', '0') }}` ist nur wahr, wenn wirklich keine Warnung gilt.
+- **Sichere Entwarnung:** `{{ is_state('sensor.wien_warnstufe_aktuell', '0') }}` ist nur wahr, wenn GeoSphere keine Warnung meldet, nicht bei *Unbekannt* oder *Nicht verfügbar*. Fällt GeoSphere aus, kann dieser Stand bis zu 2 Stunden alt sein.
 
 ## Attribute
 

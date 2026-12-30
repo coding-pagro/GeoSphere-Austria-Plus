@@ -73,7 +73,7 @@ Verglichen mit 25 Wetterstationen (Oktober bis Dezember 2026, vorläufig):
 
 Methode und alle Ergebnisse: [`tools/inca_current/`](../tools/inca_current/README.md).
 
-Die Idee, aktuelle Werte ohne Station aus INCA zu beziehen, stammt aus [GeoSphere Austria Next](https://github.com/slettmayer/ha-geosphere-next) von [slettmayer](https://github.com/slettmayer). Die Umsetzung in Plus ist eigenständig.
+Die Idee, aktuelle Werte ohne Station aus INCA zu beziehen, stammt aus [Austria Weather (GeoSphere)](https://github.com/slettmayer/ha-geosphere-next) von [slettmayer](https://github.com/slettmayer). Die Umsetzung in Plus ist eigenständig.
 
 ## Niederschlag
 
