@@ -56,10 +56,9 @@ Neben den üblichen Werten enthält die Vorhersage:
 | `solar_irradiance` | Globalstrahlung in W/m² | ✅ | – |
 | `snow_altitude` | Schneefallgrenze in m | ✅ | tiefster Wert |
 | `cape` | Gewitterpotenzial in J/kg. Über 1000 sind Gewitter möglich, über 2500 schwere | ✅ | höchster Wert |
-| `uv_index` | UV-Index | – | höchster Wert, nur an Open-Meteo-Tagen |
 
-- **NWP und Ensemble** liefern die ersten drei Werte, der Nowcast nicht.
-- **Open-Meteo-Tage** enthalten `cape` und `uv_index`, dazu gefühlte Temperatur, Taupunkt und Regenwahrscheinlichkeit.
+- **NWP und Ensemble** liefern alle drei Werte, der Nowcast keinen.
+- **Open-Meteo-Tage** enthalten von diesen Werten nur `cape`, dazu gefühlte Temperatur, Taupunkt und Regenwahrscheinlichkeit.
 - **So liest du sie aus:** Vorhersagewerte sind keine Attribute der Wetterentität, `state_attr()` findet sie nicht. In Automationen und Vorlagen-Sensoren liefert sie die Aktion `weather.get_forecasts`. Ein Beispiel steht unter [Automationen](automationen.md#gewitter-in-den-nächsten-stunden).
 
 ## Woher die aktuellen Werte kommen
