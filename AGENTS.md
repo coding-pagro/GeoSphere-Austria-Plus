@@ -55,6 +55,8 @@ Outside the integration, at the repository root:
 |------|---------------|
 | `tests/` | Unit tests mirroring module/feature names; HA is mocked in `tests/conftest.py`. |
 | `tools/` | Offline calibration/logging utilities (`forecast_log/`, `inca_current/`, `precipitation_phase/`). |
+| `README.md` | Short German landing page (about 1000 words) with links to `docs/`. No details, measurements or version history here. |
+| `docs/*.md` | German user documentation, one topic per file. Update it whenever behaviour, options, defaults or entities change. |
 | `docs/architecture/` | Deep-dive docs (see below). |
 
 ### Test Files
